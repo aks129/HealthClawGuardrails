@@ -7,6 +7,19 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- CareAgents: `CARE_ROLE=all` runs the web server and the durable worker in one
+  container (`careagents/supervisor.py`), for platforms that run one container
+  and one port per agent. `web` and `worker` are unchanged.
+- CareAgents: a model gateway that refuses a call on policy (Agent Manager's
+  guardrails answer 422, or 200 with a guardrail body) is shown as "A safety
+  rule stopped this answer" and counted as `model_policy`, not as "Something
+  went wrong on our side".
+- Tracing: with OpenTelemetry present, a chat turn is one trace across the web
+  and the worker (`traceparent` rides on the queued run), and AuditEvents record
+  the request's W3C trace id (`audit_events.trace_id`, migration
+  `0015_audit_trace_id`, shown as an extension on the FHIR AuditEvent).
+- Example: `examples/agent-manager-healthclaw/` puts CareAgents and HealthClaw's
+  MCP server under WSO2 Agent Manager. README: a "Works with" section.
 - Engine: the run queue's routes (`/command-center/api/runs`) and tables,
   and the conversation tables, are registered by the core, not by
   `bundled_extensions.py`. An out-of-tree extension that still registers
