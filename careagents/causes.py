@@ -13,6 +13,7 @@ from careagents.healthclaw import HealthClawError
 
 MODEL_AUTH = "model_auth"            # the model host refused the key: 401/403
 MODEL_QUOTA = "model_quota"          # out of credit, or rate limited past retry
+MODEL_POLICY = "model_policy"        # a gateway guardrail refused the call
 MODEL_TIMEOUT = "model_timeout"
 MODEL_OTHER = "model_other"
 ENGINE_UNAVAILABLE = "engine_unavailable"   # no answer, 5xx, 408, 429
@@ -20,7 +21,7 @@ ENGINE_REFUSED = "engine_refused"           # any other 4xx
 DEADLINE = "deadline"
 INTERNAL = "internal"
 
-CAUSES = (MODEL_AUTH, MODEL_QUOTA, MODEL_TIMEOUT, MODEL_OTHER,
+CAUSES = (MODEL_AUTH, MODEL_QUOTA, MODEL_POLICY, MODEL_TIMEOUT, MODEL_OTHER,
           ENGINE_UNAVAILABLE, ENGINE_REFUSED, DEADLINE, INTERNAL)
 
 
@@ -33,6 +34,8 @@ def cause_of(exc: BaseException) -> str:
         return MODEL_TIMEOUT
     if isinstance(exc, (llm.LLMOutOfCredit, llm.LLMRateLimited)):
         return MODEL_QUOTA
+    if isinstance(exc, llm.LLMPolicyBlocked):
+        return MODEL_POLICY     # before LLMError: its status is a 4xx too
     if isinstance(exc, llm.LLMError):
         return MODEL_AUTH if exc.status in (401, 403) else MODEL_OTHER
     if isinstance(exc, HealthClawError):
