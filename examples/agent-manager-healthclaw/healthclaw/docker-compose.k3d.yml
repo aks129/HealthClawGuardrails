@@ -1,0 +1,7 @@
+# Agent Manager's local k3d dev stack (AMP_LOCAL_K3D=true): also publish HealthClaw on the k3d bridge address, so an
+# internal agent's pod reaches it as http://host.k3d.internal:${HEALTHCLAW_PORT}. That address is on the container
+# VM's private bridge, not on the host's network.
+services:
+  healthclaw:
+    ports:
+      - "${K3D_GATEWAY_IP:?}:${HEALTHCLAW_PORT:-5050}:5000"

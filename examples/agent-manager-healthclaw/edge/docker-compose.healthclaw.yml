@@ -1,0 +1,12 @@
+# Added by tunnel-up.sh when HealthClaw runs from ../00-healthclaw.sh: the edge joins that stack's network and
+# forwards to its MCP server and the canned model by service name.
+services:
+  edge:
+    networks: [default, healthclaw]
+    environment:
+      MCP_UPSTREAM: http://mcp:3001
+      MOCK_UPSTREAM: http://mock-llm:8000
+networks:
+  healthclaw:
+    external: true
+    name: healthclaw-amp

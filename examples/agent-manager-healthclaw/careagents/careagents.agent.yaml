@@ -1,0 +1,86 @@
+# CareAgents as an INTERNAL agent: Agent Manager clones the repository, builds it with deploy/careagents/Dockerfile
+# (build type docker), runs it in a sandbox and injects tracing. Rendered and created by ../06-careagents-internal.sh
+# (the ${...} values come from .env; the file with secrets filled in is written 0600 under .state and removed).
+#
+#   amctl agent create -f <rendered manifest> --project <project>
+#
+# Notes, each learned against Agent Manager:
+#  * subType custom-api, not chat-api: chat-api fixes the port and the /chat contract; CareAgents is a web app on
+#    8600 with its own routes. custom-api needs a port, a base path and an OpenAPI document inside the repository.
+#  * appPath "/" makes the repository root the Docker build context, which the Dockerfile needs (it copies
+#    pyproject.toml, uv.lock and careagents/). dockerfilePath is relative to appPath.
+#  * Dockerfile.platform is deploy/careagents/Dockerfile plus a non-root USER: the platform builds the image and
+#    then refuses one that would run as root ("Image must run as non-root user"). A test keeps the two in step.
+#  * CARE_ROLE=all runs web and worker in the one container the platform gives an agent (this repository's
+#    careagents/supervisor.py). Before it existed the worker had nowhere to run.
+#  * modelConfig makes the platform inject the gateway URL and a gateway key as ANTHROPIC_BASE_URL and
+#    ANTHROPIC_API_KEY. The Anthropic SDK reads them, and CareAgents validates the URL (careagents/config.py).
+#  * The startup check is TCP with a long window: a platform-built Python agent starts with 100m CPU by default,
+#    and ../06-careagents-internal.sh raises the resources through the REST API (resources are not in the manifest).
+#  * SQLite under /tmp is lost when the pod restarts. Use a Postgres CARE_DATABASE_URL for anything you keep.
+apiVersion: agent-manager.wso2.com/v1alpha1
+kind: Agent
+spec:
+  name: ${CARE_INTERNAL_AGENT}
+  displayName: CareAgents (platform-built)
+  description: CareAgents built by the platform from the HealthClaw Guardrails repository
+  agentType:
+    type: agent-api
+    subType: custom-api
+  provisioning:
+    type: internal
+    repository:
+      url: ${AGENT_REPO_URL}
+      branch: ${AGENT_REPO_BRANCH}
+      appPath: /
+  build:
+    type: docker
+    docker:
+      dockerfilePath: /examples/agent-manager-healthclaw/careagents/Dockerfile.platform
+  inputInterface:
+    type: HTTP
+    port: 8600
+    basePath: /
+    schema:
+      path: /examples/agent-manager-healthclaw/careagents/openapi.yaml
+  healthChecks:
+    startup:
+      type: TCP
+      periodSeconds: 10
+      failureThreshold: 90
+  configurations:
+    enableAutoInstrumentation: true
+    env:
+      - key: CARE_ROLE
+        value: all
+      - key: CARE_ENV
+        value: development
+      - key: CARE_DATABASE_URL
+        value: sqlite:////tmp/careagents.db
+      - key: HEALTHCLAW_BASE
+        value: ${HEALTHCLAW_BASE_FOR_PLATFORM}
+      - key: CARE_MODEL
+        value: ${CARE_MODEL}
+      - key: CARE_ROUTING
+        value: "off"
+      - key: CARE_WEB_WORKERS
+        value: "1"
+      - key: CARE_RUN_WORKERS
+        value: "1"
+      - key: CARE_ORIGIN
+        value: ${CARE_PUBLIC_ORIGIN}
+      - key: CARE_RP_ID
+        value: ${CARE_RP_ID}
+      - key: HEALTHCLAW_MINT_SECRET
+        value: ${HEALTHCLAW_MINT_SECRET}
+        isSensitive: true
+      - key: SECRET_KEY
+        value: ${CARE_SECRET_KEY}
+        isSensitive: true
+  modelConfig:
+    - providerName: ${LLM_PROVIDER_ID}
+      environmentVariables:
+        - key: url
+          name: ANTHROPIC_BASE_URL
+        - key: apikey
+          name: ANTHROPIC_API_KEY

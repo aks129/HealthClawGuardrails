@@ -1,0 +1,21 @@
+# Expose HealthClaw's MCP endpoint on your machine through a Cloudflare quick tunnel, for the gateway to reach.
+# Neither service publishes a host port. Start it with tunnel-up.sh and close it with tunnel-down.sh; for a
+# lasting address, deploy HealthClaw (README, "Connect the MCP server").
+name: healthclaw-edge
+services:
+  edge:
+    image: nginx:1.27-alpine
+    environment:
+      EDGE_KEY: ${EDGE_KEY:?run tunnel-up.sh}
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:?the MCP server's MCP_AUTH_TOKEN}
+      MCP_UPSTREAM: ${MCP_UPSTREAM:-http://host.docker.internal:3001}
+      MOCK_UPSTREAM: ${MOCK_UPSTREAM:-http://host.docker.internal:18098}
+      NGINX_ENVSUBST_FILTER: ^(EDGE_KEY|MCP_AUTH_TOKEN|MCP_UPSTREAM|MOCK_UPSTREAM)$$
+    volumes:
+      - ./default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./edge-proxy.inc:/etc/nginx/edge-proxy.inc:ro
+    extra_hosts: ["host.docker.internal:host-gateway"]
+  tunnel:
+    image: cloudflare/cloudflared:2024.12.2
+    command: tunnel --no-autoupdate --url http://edge:8080
+    depends_on: [edge]
