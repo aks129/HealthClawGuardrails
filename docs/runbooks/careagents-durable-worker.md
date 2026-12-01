@@ -78,6 +78,66 @@ CareAgents identity store use shared databases. The claim path is PostgreSQL
 safe (`FOR UPDATE SKIP LOCKED`); SQLite remains development-only for multiple
 hosts.
 
+## One container: `CARE_ROLE=all`
+
+Some platforms run one container per agent, expose one port and probe that
+port. The worker has no port, so it cannot be a second service there. Set
+`CARE_ROLE=all` and the image runs both roles under `careagents/supervisor.py`:
+the web server (the same command as `CARE_ROLE=web`) and
+`python -m careagents.worker`. `web` and `worker` behave as before.
+
+- If either process exits, the supervisor stops the other and exits non-zero,
+  so the platform restarts the container. A container with a dead worker would
+  still answer on the web port and never finish a turn.
+- SIGTERM goes to both. A child still running after
+  `CARE_SUPERVISOR_GRACE_SECONDS` (default 120) is killed.
+- The health check (`python -m careagents.healthcheck`) probes `/healthz` for
+  this role. `/healthz` answers 503 when HealthClaw sees no fresh worker, so it
+  covers both processes. A platform that only opens a TCP connection to the
+  port checks the web process alone; the supervisor's exit is what covers the
+  worker.
+- The two processes share the run queue (in HealthClaw) and the account store
+  (`CARE_DATABASE_URL`). In one container a SQLite file is shared, but it is
+  lost when the container is replaced unless its path is on a volume. Real
+  records need Postgres (`careagents/config.py` refuses SQLite for them).
+- `CARE_WEB_WORKERS` still sets the gunicorn worker count; the container then
+  holds that many web workers plus the worker pool, so size its CPU and memory
+  for both. Scale by running more containers, not by raising these in one.
+
+Pinned by `tests/test_careagents_supervisor.py`.
+
+## Running behind a model gateway
+
+CareAgents sends model traffic where `ANTHROPIC_BASE_URL` points (default
+`https://api.anthropic.com`), with `ANTHROPIC_API_KEY` as the key. A gateway
+that speaks the Anthropic Messages API, such as WSO2 Agent Manager's AI
+gateway, needs no code change: set both variables to the gateway's URL and
+the key it issued.
+`examples/agent-manager-healthclaw/` does this end to end.
+
+- **A policy block is its own turn.** When the gateway refuses a call on a
+  guardrail, the person reads "A safety rule stopped this answer. Try asking
+  in different words. Nothing is wrong with your records." and the failure is
+  counted as `model_policy`. The gateway's reason text is not logged or shown.
+  Agent Manager answers a request-side block with HTTP 422 and a
+  response-side block in front of Anthropic's API with HTTP 200 and a
+  guardrail body; both are read (`careagents/llm.py`, `gateway_block`).
+- **`CARE_REAL_RECORDS` checks the host you configured, not the one behind
+  it.** With real records on, chat refuses to start unless the model host is
+  one of the four vetted providers or is named in
+  `CARE_REAL_RECORDS_MODEL_HOSTS`, and the URL is `https`. Behind a gateway
+  the host is the gateway's. Naming it there is a decision that the gateway
+  and every provider behind it may receive redacted-but-real health data; do
+  it only for a gateway you operate and have vetted. A gateway on plain
+  `http` (a local trial) can never be vetted, so keep `CARE_REAL_RECORDS=off`
+  and use synthetic records only.
+- **Traces.** With an OpenTelemetry agent present (Agent Manager's
+  `amp-instrument`, or the platform's own injection), one chat turn is one
+  trace from the web request through the worker's model calls. The trace id
+  is also stored on the AuditEvents HealthClaw writes for that turn
+  (`audit_events.trace_id`, shown as an `extension` on the AuditEvent).
+  Without OpenTelemetry nothing is sent and nothing changes.
+
 ## Application settings
 
 Both roles build the same `Config()` (`careagents/config.py`), so these are read

@@ -208,3 +208,16 @@ def test_the_all_role_is_probed_on_the_web_port(monkeypatch):
     monkeypatch.setattr(healthcheck.urllib.request, "urlopen", fake_open)
     assert healthcheck.healthy({"CARE_ROLE": "all", "PORT": "8700"}) is True
     assert seen == ["http://127.0.0.1:8700/healthz"]
+
+
+# --- the runbook says what the code does ----------------------------------------
+
+def test_the_runbook_documents_the_all_role_and_the_gateway_behaviour():
+    """Docs change with behaviour. MUTATION: delete the CARE_SUPERVISOR_GRACE_SECONDS row from the runbook -> red."""
+    runbook = (REPO / "docs" / "runbooks" / "careagents-durable-worker.md").read_text()
+    for needle in ("CARE_ROLE=all", "careagents/supervisor.py", "CARE_SUPERVISOR_GRACE_SECONDS",
+                   "model_policy", "CARE_REAL_RECORDS_MODEL_HOSTS", "ANTHROPIC_BASE_URL",
+                   "audit_events.trace_id"):
+        assert needle in runbook, needle
+    # the default the runbook states is the one the code uses
+    assert f"(default {int(supervisor.DEFAULT_GRACE_SECONDS)})" in runbook
