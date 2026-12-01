@@ -171,6 +171,19 @@ AI Agent ──▶ MCP Server ──▶ Guardrail Proxy ──▶ Any FHIR Serve
 
 Direct clinical FHIR writes are the exception to the approval row: they still gate on a header the caller sets ([#214](../../issues/214)).
 
+## Works with
+
+| Platform | What it adds | Example |
+| --- | --- | --- |
+| [WSO2 Agent Manager](https://github.com/wso2/agent-manager) (open source) | Agent identity, an LLM gateway with guardrails, an MCP proxy with a tool allow-list, per-tool scopes and a rate limit, traces and evaluations for CareAgents and for agents that call HealthClaw's MCP server | [examples/agent-manager-healthclaw](examples/agent-manager-healthclaw/) |
+
+These platforms and HealthClaw cover different layers, so one does not
+replace the other. A platform decides which agent may call which tool, how
+often, and what goes into and out of the model, and it records traces. HealthClaw
+decides what the data looks like when it reaches the agent (redaction), whether a
+write is allowed (step-up, and the action rail's human approval), and it audits
+every access.
+
 ## Prove it: guardrail conformance
 
 The guardrails are **verifiable, not marketing.** A runnable harness probes any
