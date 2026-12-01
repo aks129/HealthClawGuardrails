@@ -46,7 +46,8 @@ from r6.search_fidelity import (_SEARCH_PARAMETER_SPECS, _SUPPORTED_PARAMS_TEXT,
                                 unsupported_input_text, upstream_entry,
                                 upstream_total)
 from r6.redaction import apply_patient_controlled_redaction
-from r6.redaction import apply_redaction, unit_is_shaped
+from r6.redaction import apply_redaction
+from r6.upstream_observation_ops import stats_result, upstream_lastn, upstream_stats
 from r6.access import (Scope, Tenant, TenantRejected, TenantSource,
                        patient_identity, require_grant, require_open_tenant,
                        tenant_from_request)
@@ -1336,20 +1337,32 @@ def observation_stats():
     Computes count, min, max, mean over numeric valueQuantity values.
     Limitations: only supports valueQuantity (not valueCodeableConcept,
     valueString, etc.). No percentile or median. No component support.
+
+    With an upstream server the Observations are searched there, not read
+    from the local store, and the request is refused (422) when more than
+    999 match.
     """
     tenant_id = tenant_from_request(sources=(TenantSource.HEADER,)).id
     code = request.args.get('code')
     patient_ref = request.args.get('patient')
+    if patient_ref:
+        patient_ref = normalize_patient_ref(patient_ref)
+        if patient_ref is None:
+            return _operation_outcome('error', 'invalid',
+                                      'Patient reference must match Patient/{id}'), 400
+
+    proxy = get_proxy_for_request()
+    if proxy:
+        body, status = upstream_stats(proxy, tenant_id,
+                                      request.headers.get('X-Agent-Id'),
+                                      code, patient_ref)
+        return jsonify(body), status
 
     query = R6Resource.query.filter_by(
         resource_type='Observation', is_deleted=False, tenant_id=tenant_id
     )
 
     if patient_ref:
-        patient_ref = normalize_patient_ref(patient_ref)
-        if patient_ref is None:
-            return _operation_outcome('error', 'invalid',
-                                      'Patient reference must match Patient/{id}'), 400
         query = query.filter(
             db.or_(
                 R6Resource.resource_json.contains(f'"reference":"{patient_ref}"'),
@@ -1357,54 +1370,13 @@ def observation_stats():
             )
         )
 
-    observations = query.all()
-
-    # Extract numeric values matching the code filter, and the unit of the
-    # first of them: not of whatever Observation the tenant stored first
-    values, unit = [], None
-    for obs in observations:
-        resource = json.loads(obs.resource_json)
-        # Filter by code if specified
-        if code:
-            obs_codings = resource.get('code', {}).get('coding', [])
-            if not any(c.get('code') == code for c in obs_codings):
-                continue
-        # Extract valueQuantity.value
-        vq = resource.get('valueQuantity', {})
-        if isinstance(vq, dict) and 'value' in vq:
-            try:
-                values.append(float(vq['value']))
-                unit = unit or vq.get('unit')
-            except (ValueError, TypeError):
-                pass
-
-    stats = {
-        'count': len(values),
-        'min': round(min(values), 2) if values else None,
-        'max': round(max(values), 2) if values else None,
-        'mean': round(sum(values) / len(values), 2) if values else None,
-    }
-
-    result = {
-        'resourceType': 'Parameters',
-        'parameter': [
-            {'name': 'count', 'valueInteger': stats['count']},
-        ]
-    }
-    if stats['min'] is not None:
-        result['parameter'].extend([
-            {'name': 'min', 'valueDecimal': stats['min']},
-            {'name': 'max', 'valueDecimal': stats['max']},
-            {'name': 'mean', 'valueDecimal': stats['mean']},
-        ])
-
-    if unit and unit_is_shaped(unit):  # stored, unredacted: shape-check
-        result['parameter'].append({'name': 'unit', 'valueString': unit})
+    result, count = stats_result(
+        [json.loads(obs.resource_json) for obs in query.all()], code)
 
     record_audit_event('read', 'Observation', None,
                        agent_id=request.headers.get('X-Agent-Id'),
                        tenant_id=tenant_id,
-                       detail=f'$stats: code={code}, count={stats["count"]}')
+                       detail=f'$stats: code={code}, count={count}')
 
     return jsonify(result)
 
@@ -1418,7 +1390,8 @@ def observation_lastn():
 
     Standard FHIR operation (available since R4, not R6-specific).
     Returns the most recent observations grouped by code, optionally
-    filtered by patient and code. Default N=1.
+    filtered by patient and code. Default N=1. With an upstream server the
+    request is forwarded to it.
     """
     tenant_id = tenant_from_request(sources=(TenantSource.HEADER,)).id
     code = request.args.get('code')
@@ -1426,15 +1399,25 @@ def observation_lastn():
     max_n = request.args.get('max', 1, type=int)
     max_n = max(1, min(max_n, 100))
 
-    query = R6Resource.query.filter_by(
-        resource_type='Observation', is_deleted=False, tenant_id=tenant_id
-    ).order_by(R6Resource.last_updated.desc())
-
     if patient_ref:
         patient_ref = normalize_patient_ref(patient_ref)
         if patient_ref is None:
             return _operation_outcome('error', 'invalid',
                                       'Patient reference must match Patient/{id}'), 400
+
+    proxy = get_proxy_for_request()
+    if proxy:
+        body, status = upstream_lastn(proxy, tenant_id,
+                                      request.headers.get('X-Agent-Id'),
+                                      request.host_url, code, patient_ref,
+                                      max_n)
+        return jsonify(body), status
+
+    query = R6Resource.query.filter_by(
+        resource_type='Observation', is_deleted=False, tenant_id=tenant_id
+    ).order_by(R6Resource.last_updated.desc())
+
+    if patient_ref:
         query = query.filter(
             db.or_(
                 R6Resource.resource_json.contains(f'"reference":"{patient_ref}"'),
