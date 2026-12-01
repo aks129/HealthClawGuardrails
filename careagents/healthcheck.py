@@ -9,6 +9,8 @@ import urllib.request
 
 def healthy(env=None) -> bool:
     env = env or os.environ
+    # web and all probe the web port. `all` runs a worker too, and /healthz
+    # answers 503 when HealthClaw sees no fresh worker, so one probe covers both.
     role = env.get("CARE_ROLE", "web")
     timeout = 4
     if role == "worker":

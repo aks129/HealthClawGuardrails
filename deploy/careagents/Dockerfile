@@ -4,9 +4,11 @@
 # so deploy with:  railway up  from a staging dir, or set the service's
 # Dockerfile path to deploy/careagents/Dockerfile with root as context.
 #
-# The image supports two process roles, selected at start-up by CARE_ROLE:
-# ``web`` (the default) serves the app, and ``worker`` runs the durable
-# inference/tool worker. Railway's `railway add` has no start-command option,
+# The image supports three process roles, selected at start-up by CARE_ROLE:
+# ``web`` (the default) serves the app, ``worker`` runs the durable
+# inference/tool worker, and ``all`` runs both in one container under
+# careagents/supervisor.py, for platforms that run one container and probe one
+# port per agent. Railway's `railway add` has no start-command option,
 # so the role has to be reachable through the environment alone (#273).
 
 FROM python:3.11-slim
@@ -72,5 +74,6 @@ CMD ["sh", "-c", "case \"${CARE_ROLE-web}\" in \
   --access-logfile - --error-logfile - \
   --access-logformat '%(h)s \"%(m)s %(U)s\" %(s)s %(M)sms' ;; \
   worker) exec python -m careagents.worker ;; \
-  *) printf \"careagents: unknown CARE_ROLE '%s' (expected web or worker)\\n\" \"$CARE_ROLE\" >&2; exit 2 ;; \
+  all) exec python -m careagents.supervisor ;; \
+  *) printf \"careagents: unknown CARE_ROLE '%s' (expected web, worker or all)\\n\" \"$CARE_ROLE\" >&2; exit 2 ;; \
 esac"]
