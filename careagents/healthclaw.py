@@ -22,6 +22,8 @@ import logging
 
 import requests
 
+from careagents import tracing
+
 logger = logging.getLogger(__name__)
 
 #: A resource id: the FHIR charset, up to 128 characters, as the engine's
@@ -159,6 +161,12 @@ class HealthClawClient:
         confirmed when it may already have run, and they confirm twice.
         """
         send = self.http.get if method == "GET" else self.http.post
+        headers = kwargs.get("headers")
+        trace = tracing.current_traceparent()
+        if trace and headers is not None and "traceparent" not in headers:
+            # So HealthClaw can record the trace id on the AuditEvents this
+            # call causes. Absent without OpenTelemetry.
+            kwargs["headers"] = {**headers, "traceparent": trace}
         try:
             return send(url, timeout=timeout or self.timeout, **kwargs)
         except requests.RequestException as exc:
@@ -1191,11 +1199,17 @@ class HealthClawClient:
     def create_agent_run(self, tenant: str, message_id: str,
                          deadline_seconds: int = 120) -> dict:
         """Create (or retrieve) the one durable run for an inbound message."""
-        r = self._send(
-            "POST", f"{self.base}/command-center/api/runs",
-            json={"tenant_id": tenant, "message_id": message_id,
-                  "deadline_seconds": deadline_seconds},
-            headers=self._headers(tenant), what="run enqueue")
+        # The queue span gives the web process a current span to carry even
+        # when its framework is not instrumented. The worker continues it
+        # (careagents/tracing.py), so a chat turn is one trace.
+        with tracing.span("careagents.queue_run"):
+            trace = tracing.current_traceparent()
+            r = self._send(
+                "POST", f"{self.base}/command-center/api/runs",
+                json={"tenant_id": tenant, "message_id": message_id,
+                      "deadline_seconds": deadline_seconds,
+                      **({"traceparent": trace} if trace else {})},
+                headers=self._headers(tenant), what="run enqueue")
         if r.status_code not in (200, 201):
             raise HealthClawError(
                 f"run enqueue failed ({r.status_code})", r.status_code)

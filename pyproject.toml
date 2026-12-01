@@ -33,6 +33,7 @@ test = [
 [dependency-groups]
 dev = [
     "mypy>=2.0,<3",
+    "opentelemetry-sdk>=1.27,<2",
     "pytest>=9.0.3",
     "pytest-cov>=7.0,<8",
     "pytest-xdist>=3.6,<4",
