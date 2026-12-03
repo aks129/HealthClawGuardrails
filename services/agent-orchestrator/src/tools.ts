@@ -2508,8 +2508,12 @@ export class FHIRTools {
 
     const bundle = (await resp.json()) as Record<string, unknown>;
     const entries = (bundle.entry as Array<Record<string, unknown>> | undefined) || [];
-    const results = entries.map((entry) => {
-      const resource = (entry.resource as Record<string, unknown>) || {};
+    // An entry with no id is the engine's note about the search (an
+    // OperationOutcome warning), not a record: nothing to list or fetch.
+    const records = entries
+      .map((entry) => (entry.resource as Record<string, unknown>) || {})
+      .filter((resource) => typeof resource.id === "string" && resource.id.length > 0);
+    const results = records.map((resource) => {
       return {
         id: `${resourceType}/${resource.id}`,
         title: this.summarizeResource(resourceType, resource),

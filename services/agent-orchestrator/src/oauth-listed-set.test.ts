@@ -14,7 +14,7 @@ import request from "supertest";
 
 jest.mock("node-fetch", () => jest.fn());
 import fetch from "node-fetch";
-import { OFF_LIST_REFUSAL, resetGrantReadTokenCacheForTests } from "./tools";
+import { FHIRTools, OFF_LIST_REFUSAL, resetGrantReadTokenCacheForTests } from "./tools";
 
 // index.ts reads FHIR_BASE_URL once, at load: set it first, then load.
 const ENGINE_HOST = "engine.internal.test";
@@ -384,6 +384,25 @@ describe("a signed-in result does not carry the engine's address", () => {
     expect((await result("care_gaps", STATIC)).value._meta.ui.resourceUri).toBe(
       `${BASE}/mcp-apps/care-gaps/?tenant_id=${TENANT}`
     );
+  });
+});
+
+describe("search lists records, not the engine's notes about the search", () => {
+  // The engine reports an ignored parameter as an OperationOutcome entry
+  // (search.mode "outcome") with no id. It is not a record to fetch.
+  // MUTATION: drop the id check in connectorSearch and this goes red
+  // (a second result, "Observation/undefined").
+  test("a warning entry in the Bundle is not listed as a result", async () => {
+    const warning = {
+      search: { mode: "outcome" },
+      resource: { resourceType: "OperationOutcome", issue: [{ severity: "warning", code: "not-supported" }] },
+    };
+    const withWarning = { ...SEARCH_BUNDLE, entry: [...SEARCH_BUNDLE.entry, warning] };
+    const tools = new FHIRTools(BASE);
+    mockFetch.mockImplementation(async () => respond(200, withWarning));
+    const out = await tools.executeTool("search", { query: "Observation?bogus=1" }, { "x-tenant-id": TENANT, "x-step-up-token": "t" });
+    expect((out.results as Array<{ id: string }>).map((r) => r.id)).toEqual(["Observation/o-1"]);
+    expect(JSON.stringify(out)).not.toContain("undefined");
   });
 });
 
