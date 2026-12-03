@@ -334,6 +334,65 @@ describe("an OAuth token is honoured only on the canonical host", () => {
   });
 });
 
+// The case the variables exist for: the same image deployed a second time at
+// its own hostname, with OAuth on there, walked the way a client walks it.
+describe("a second deployment with its own resource and identity, OAuth on", () => {
+  beforeEach(() => {
+    enableOAuth();
+    Object.assign(process.env, CONFIGURED);
+  });
+
+  test("it starts, and refusal, metadata and admission all name this deployment", async () => {
+    expect(() => assertMCPConnectorIdentityConfigured()).not.toThrow();
+    expect(() => assertMCPOAuthConfigured()).not.toThrow();
+
+    // 1. No credential: the refusal points at this deployment's own document.
+    const refusal = await initialize(CANONICAL_HOST);
+    expect(refusal.status).toBe(401);
+    const pointer = /resource_metadata="([^"]+)"/.exec(refusal.headers["www-authenticate"]);
+    expect(pointer?.[1]).toBe(`https://${CANONICAL_HOST}${PRM_PATH}`);
+
+    // 2. That document names this resource and this authorization server.
+    const advertised = new URL(pointer![1]);
+    const doc = await request(loopback).get(advertised.pathname).set("Host", advertised.host);
+    expect(doc.status).toBe(200);
+    expect(doc.body.resource).toBe(CANONICAL);
+    expect(doc.body.authorization_servers).toEqual([CONFIGURED.MCP_AUTHORIZATION_SERVER]);
+    expect(JSON.stringify(doc.body)).not.toContain("healthclaw");
+
+    // 3. A token for this resource is admitted here, under this name.
+    const init = await initialize(CANONICAL_HOST, OAUTH_TOKEN);
+    expect(init.status).toBe(200);
+    expect(init.body.result.serverInfo.name).toBe(CONFIGURED.MCP_SERVER_NAME);
+    const list = await request(loopback).post("/mcp").set("Host", CANONICAL_HOST)
+      .set("Authorization", `Bearer ${OAUTH_TOKEN}`)
+      .send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    expect(list.status).toBe(200);
+    expect(list.body.result.tools.length).toBeGreaterThan(0);
+  });
+
+  test("its token is refused under the first deployment's hostname", async () => {
+    const res = await initialize("mcp.healthclaw.io", OAUTH_TOKEN);
+    expect(res.status).toBe(401);
+    expect(res.headers["www-authenticate"]).toBe("Bearer");
+    expect(introspections).toBe(0);
+  });
+
+  test("a token minted for the first deployment's resource is refused here", async () => {
+    mockFetch.mockImplementation(async () =>
+      respond(200, {
+        active: true,
+        aud: "https://mcp.healthclaw.io/mcp",
+        scope: "fhir.read context.read",
+        tenant_id: "tenant-under-test",
+        client_id: "cid",
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      })
+    );
+    expect((await initialize(CANONICAL_HOST, OAUTH_TOKEN)).status).toBe(401);
+  });
+});
+
 describe("boot refuses an identity it would not serve", () => {
   test("nothing set, and a full valid set, both start", () => {
     expect(() => assertMCPConnectorIdentityConfigured({})).not.toThrow();
