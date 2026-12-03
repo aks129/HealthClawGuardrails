@@ -39,8 +39,8 @@ logger = logging.getLogger(__name__)
 OAUTH_SECRET = os.environ.get('OAUTH_SECRET', os.environ.get('STEP_UP_SECRET', ''))
 TOKEN_TTL_SECONDS = int(os.environ.get('OAUTH_TOKEN_TTL', '3600'))
 #: A registered client lives this long after it was registered or was last
-#: issued a token, whichever is later. `client_secret_expires_at` gives the
-#: first of those, so it is the earliest the secret can expire.
+#: issued a token, whichever is later. Registration therefore answers
+#: `client_secret_expires_at: 0`: there is no fixed time to give.
 CLIENT_TTL_SECONDS = 30 * 24 * 3600
 #: RFC 7591 methods a client may register with. `none` is a public client:
 #: no secret is issued and `client_id` is required at the token endpoint.
@@ -336,11 +336,21 @@ def _extend_client_lifetime(client_id):
     """A client that was just issued a token lives CLIENT_TTL_SECONDS from
     now. The refresh chain slides, so a fixed lifetime would end a connection
     in use, and a public client is never told when. A client that is already
-    gone stays gone: writing one back here would bring it back empty."""
+    gone stays gone: writing one back here would bring it back empty.
+
+    Best-effort. By the time a refresh gets here its token is spent, so a
+    store error raised from this write would turn the client's retry into a
+    replay and end the chain. A missed extension costs nothing until the
+    record's own expiry, and the next token issued tries again."""
     registered_client = _oauth_store_get('client', client_id)
-    if registered_client:
+    if not registered_client:
+        return
+    try:
         _oauth_store_set('client', client_id, registered_client,
                          ttl=CLIENT_TTL_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - the store's errors vary
+        logger.warning('OAuth client lifetime not extended: %s',
+                       type(exc).__name__)
 
 
 def _issue_tokens(grant, chain_id, access_scopes=None):
@@ -459,6 +469,11 @@ def _refresh_grant(body):
     # What the request asks for is checked BEFORE the token is spent too. A
     # wrong `resource` or `scope` is the client's mistake, and it can correct
     # it; spent first, its next refresh would be a replay and end the chain.
+    # A JSON body can carry either as something other than a string.
+    if not all(isinstance(body.get(name) or '', str)
+               for name in ('resource', 'scope')):
+        return jsonify({'error': 'invalid_request',
+                      'error_description': 'resource and scope must be strings'}), 400
     resource = (body.get('resource') or '').strip()
     if resource and resource != record.get('aud'):
         return jsonify({'error': 'invalid_target'}), 400
@@ -774,7 +789,13 @@ def register_oauth_routes(blueprint):
         }
         if client_secret is not None:
             response['client_secret'] = client_secret
-            response['client_secret_expires_at'] = issued_at + CLIENT_TTL_SECONDS
+            # RFC 7591 §3.2.1: 0 means the secret has no set expiry. The
+            # record's lifetime restarts with every token issued, so no
+            # time given here would be true, and a client that believed one
+            # would register again and drop a working refresh chain. A
+            # client left unused still expires; it learns that from
+            # `invalid_client`, as a public client does.
+            response['client_secret_expires_at'] = 0
         return jsonify(response), 201
 
     # --- Authorization Endpoint ---

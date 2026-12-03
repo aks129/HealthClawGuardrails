@@ -300,14 +300,65 @@ def test_a_refresh_for_a_missing_client_is_invalid_client_and_spends_nothing(
     assert again.status_code == 200, again.get_data(as_text=True)
 
 
-def test_extending_a_client_that_is_gone_does_not_bring_it_back(client):
+def test_extending_a_client_that_is_gone_does_not_bring_it_back(client, monkeypatch):
     """A client can expire between authenticating and being issued its
-    token. MUTATION: write the record back unconditionally -> an empty
-    client appears under the id and this goes red."""
+    token. The writes are counted, not only the record read back: a write of
+    nothing reads back the same as no write. MUTATION: write whatever was
+    read, unconditionally -> one write is seen and this goes red."""
     client_id = _register(client)['client_id']
     oauth._oauth_store_delete('client', client_id)
+    writes = []
+    monkeypatch.setattr(oauth, '_oauth_store_set',
+                        lambda kind, key, value, ttl=None: writes.append((kind, value)))
     oauth._extend_client_lifetime(client_id)
+    assert writes == []
     assert oauth._oauth_store_get('client', client_id) is None
+
+
+def test_a_store_error_while_extending_the_client_does_not_cost_the_chain(
+        client, monkeypatch, caplog):
+    """By then the refresh token is spent: an error raised from the
+    extension would make the client's retry a replay. MUTATION: let the
+    store's error out of `_extend_client_lifetime` -> the refresh fails with
+    the token already spent and this goes red."""
+    reg = _register(client)
+    first = _grant_tokens(client, reg)
+    real_set = oauth._oauth_store_set
+
+    def failing_set(kind, key, value, ttl=None):
+        if kind == 'client':
+            raise RuntimeError('store down: secret-looking-detail')
+        return real_set(kind, key, value, ttl=ttl)
+
+    monkeypatch.setattr(oauth, '_oauth_store_set', failing_set)
+    with caplog.at_level('WARNING', logger='r6.oauth'):
+        second = _refresh(client, reg, first['refresh_token'])
+    assert second.status_code == 200, second.get_data(as_text=True)
+    # The warning names the error's class and nothing the error said.
+    assert 'RuntimeError' in caplog.text
+    assert 'secret-looking-detail' not in caplog.text
+    third = _refresh(client, reg, second.get_json()['refresh_token'])
+    assert third.status_code == 200, third.get_data(as_text=True)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('scope', ['fhir.read']), ('scope', {'a': 1}), ('scope', 7),
+    ('resource', [FHIR_RESOURCE]), ('resource', 7),
+])
+def test_a_scope_or_resource_that_is_not_a_string_is_invalid_request(
+        client, field, value):
+    """A JSON body can carry a list where a string belongs. MUTATION: drop
+    the type check -> `.split` or `.strip` on a list raises and this goes
+    red. The token is not spent by the refusal."""
+    reg = _register(client)
+    first = _grant_tokens(client, reg)
+    resp = client.post('/r6/fhir/oauth/token', json={
+        'grant_type': 'refresh_token', 'refresh_token': first['refresh_token'],
+        **_creds(reg), field: value})
+    assert resp.status_code == 400, resp.get_data(as_text=True)
+    assert resp.get_json()['error'] == 'invalid_request'
+    again = _refresh(client, reg, first['refresh_token'])
+    assert again.status_code == 200, again.get_data(as_text=True)
 
 
 # --- the documentation link is a page ---------------------------------------
