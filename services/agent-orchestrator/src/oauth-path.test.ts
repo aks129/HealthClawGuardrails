@@ -569,6 +569,7 @@ describe("boot", () => {
       assertMCPOAuthConfigured({
         MCP_OAUTH_ENABLED: "true",
         MCP_CANONICAL_RESOURCE: CANONICAL,
+        MCP_AUTHORIZATION_SERVER: "https://app.healthclaw.io",
         MCP_INTROSPECTION_CLIENT_ID: "a",
         MCP_INTROSPECTION_CLIENT_SECRET: "b",
         INTERNAL_TOKEN_MINT_SECRET: "c",

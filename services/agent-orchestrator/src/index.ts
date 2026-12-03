@@ -234,7 +234,6 @@ function resetOAuthStateForTests(): void {
 // This admits nobody. It adds two unauthenticated documents that hold no
 // secret, name no tenant and grant nothing, and two parameters on a refusal
 // that is still a refusal.
-const AUTHORIZATION_SERVER_ISSUER = "https://app.healthclaw.io";
 const RESOURCE_SCOPES = ["fhir.read", "context.read"];
 const PRM_BASE_PATH = "/.well-known/oauth-protected-resource";
 
@@ -279,6 +278,81 @@ function canonicalResource(): URL | null {
   return parseCanonicalResource(process.env.MCP_CANONICAL_RESOURCE);
 }
 
+// --- Connector identity ---
+//
+// Who this deployment says it is: the authorization server it sends clients
+// to, the name and documentation link in its metadata, and the name it reports
+// as serverInfo. Each has a variable, and the fallback is the value that used
+// to be written here, so a deployment that sets none publishes what it always
+// did. A second deployment of the same image sets its own.
+//
+// One table serves boot and requests, so the two cannot disagree about what is
+// valid. A value that fails its check is never published: boot refuses it
+// (assertMCPConnectorIdentityConfigured), and a request that meets one anyway
+// gets null from identityValue and treats it as the off state.
+//
+// The authorization server is advertised verbatim and a client compares it,
+// character for character, with the issuer that server publishes (RFC 8414
+// §3.3). So it takes the same canonical-form check as the resource: https, no
+// userinfo, no query, no trailing slash on a bare origin.
+const MAX_IDENTITY_URL_LENGTH = 2048;
+
+function isPlainHttpsURL(value: string): boolean {
+  if (/[\s"<>\\]/.test(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      parsed.protocol === "https:" &&
+      Boolean(parsed.hostname) &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+const CONNECTOR_IDENTITY = {
+  MCP_AUTHORIZATION_SERVER: {
+    fallback: "https://app.healthclaw.io",
+    shape: "an https:// issuer in canonical form (no userinfo, query, fragment or trailing slash)",
+    valid: (v: string) =>
+      v.length <= MAX_IDENTITY_URL_LENGTH && parseCanonicalResource(v) !== null,
+  },
+  MCP_RESOURCE_NAME: {
+    fallback: "HealthClaw Guardrails",
+    shape: "1 to 80 characters with no control characters",
+    valid: (v: string) => v.length <= 80 && !/[\u0000-\u001f\u007f]/.test(v),
+  },
+  MCP_RESOURCE_DOCUMENTATION: {
+    fallback: "https://app.healthclaw.io/r6/fhir/docs/privacy-policy",
+    shape: "an absolute https:// URL with no userinfo or whitespace",
+    valid: (v: string) => v.length <= MAX_IDENTITY_URL_LENGTH && isPlainHttpsURL(v),
+  },
+  MCP_SERVER_NAME: {
+    fallback: "healthclaw-guardrails",
+    shape: "a lowercase identifier of 1 to 64 characters (a-z, 0-9, dot, dash, underscore)",
+    valid: (v: string) => /^[a-z0-9][a-z0-9._-]{0,63}$/.test(v),
+  },
+};
+type IdentityVariable = keyof typeof CONNECTOR_IDENTITY;
+
+// Blank is unset, which is the fallback. Read per-request like the resource.
+function identityValue(
+  name: IdentityVariable,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  const raw = (env[name] || "").trim();
+  if (!raw) return CONNECTOR_IDENTITY[name].fallback;
+  return CONNECTOR_IDENTITY[name].valid(raw) ? raw : null;
+}
+
+// A name is only a label, so a bad one falls back to the default label. The
+// metadata values get no such fallback: see protectedResourceMetadata.
+function serverName(): string {
+  return identityValue("MCP_SERVER_NAME") ?? CONNECTOR_IDENTITY.MCP_SERVER_NAME.fallback;
+}
+
 // RFC 9728 §3.1 inserts the resource's path after the well-known segment, so
 // `https://host/mcp` is described at `<host>/.well-known/oauth-protected-resource/mcp`.
 // Built from the constant and never from req.hostname. RFC 9728 §3.3 has a
@@ -294,14 +368,24 @@ function protectedResourceMetadataURL(resource: URL): string {
 // re-serialized URL, so it string-equals the audience the client will request
 // and the authorization server will record. Nothing here comes from the
 // request.
-function protectedResourceMetadata(resourceIdentifier: string): Record<string, unknown> {
+//
+// Null when an identity value fails its check. There is no document then, and
+// no pointer to one: falling back to the default would send this deployment's
+// clients to an authorization server nobody configured for it.
+function protectedResourceMetadata(
+  resourceIdentifier: string
+): Record<string, unknown> | null {
+  const authorizationServer = identityValue("MCP_AUTHORIZATION_SERVER");
+  const resourceName = identityValue("MCP_RESOURCE_NAME");
+  const resourceDocumentation = identityValue("MCP_RESOURCE_DOCUMENTATION");
+  if (!authorizationServer || !resourceName || !resourceDocumentation) return null;
   return {
     resource: resourceIdentifier,
-    authorization_servers: [AUTHORIZATION_SERVER_ISSUER],
+    authorization_servers: [authorizationServer],
     scopes_supported: RESOURCE_SCOPES,
     bearer_methods_supported: ["header"],
-    resource_name: "HealthClaw Guardrails",
-    resource_documentation: `${AUTHORIZATION_SERVER_ISSUER}/r6/fhir/docs/privacy-policy`,
+    resource_name: resourceName,
+    resource_documentation: resourceDocumentation,
   };
 }
 
@@ -322,6 +406,8 @@ function hostIsCanonical(req: express.Request, resource: URL): boolean {
 function challengeHeader(req: express.Request): string {
   const resource = canonicalResource();
   if (!resource || !hostIsCanonical(req, resource)) return "Bearer";
+  // The pointer below is only as good as the document it points at.
+  if (!protectedResourceMetadata(resource.href)) return "Bearer";
 
   const authorization = req.headers.authorization;
   const credentialPresented =
@@ -396,8 +482,16 @@ app.use(async (req, res, next) => {
   const authorization = req.headers.authorization;
   if (isMCPBearerCredential(authorization)) return next();
 
+  // An OAuth token is honoured only on the canonical resource's own host. The
+  // audience check in introspect() already refuses a token minted for another
+  // resource; this refuses our own token arriving under another name, where
+  // the challenge and the metadata already answer as if OAuth were off. It
+  // sits before the cache, so a token accepted on the canonical host is not
+  // then served elsewhere. The static credential above is not host-bound.
   const bearer = /^Bearer (.+)$/i.exec(authorization || "");
-  if (bearer && oauthEnabled()) {
+  const resource = canonicalResource();
+  const onCanonicalHost = resource !== null && hostIsCanonical(req, resource);
+  if (bearer && oauthEnabled() && onCanonicalHost) {
     const grant = await resolveOAuthGrant(bearer[1].trim());
     if (grant) {
       res.locals.oauthGrant = grant;
@@ -619,7 +713,7 @@ function applyToolArgumentOverrides(
 
 function createMCPServer(sessionHeaders: Record<string, string> = {}): Server {
   const server = new Server(
-    { name: "healthclaw-guardrails", version: SERVER_VERSION },
+    { name: serverName(), version: SERVER_VERSION },
     { capabilities: SHARP_CAPABILITIES }
   );
 
@@ -714,7 +808,7 @@ app.post("/mcp", async (req, res) => {
           result: {
             protocolVersion: negotiatedVersion,
             capabilities: SHARP_CAPABILITIES,
-            serverInfo: { name: "healthclaw-guardrails", version: SERVER_VERSION },
+            serverInfo: { name: serverName(), version: SERVER_VERSION },
           },
         });
       }
@@ -1059,24 +1153,29 @@ app.use(PRM_BASE_PATH, (req, res, next) => {
   // browser-context client that cannot read it is back at the dead end this
   // phase removes (spec §9.4). The transport endpoint's origin allowlist is
   // untouched.
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  return res.json(
-    protectedResourceMetadata((process.env.MCP_CANONICAL_RESOURCE || "").trim())
+  const document = protectedResourceMetadata(
+    (process.env.MCP_CANONICAL_RESOURCE || "").trim()
   );
+  if (!document) return next();
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  return res.json(document);
 });
 
 // --- Health Check ---
+//
+// Unauthenticated, so it says nothing a stranger should not read. The engine's
+// address is not here: in a deployment it is the private-network base, and the
+// boot log already records it for the operator.
 
 app.get("/health", (_req, res) => {
   res.json({
     status: "healthy",
-    service: "healthclaw-guardrails",
+    service: serverName(),
     version: SERVER_VERSION,
     transports: ["streamable-http", "sse", "http-bridge"],
     protocol: "MCP",
     protocolVersion: SUPPORTED_PROTOCOL_VERSIONS[0],
     supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
-    fhirBaseUrl: FHIR_BASE_URL,
     activeSessions: {
       streamableHttp: streamableSessions.size,
       sse: activeSessions.size,
@@ -1135,8 +1234,12 @@ function assertMCPCanonicalResourceConfigured(
 function assertMCPOAuthConfigured(env: NodeJS.ProcessEnv = process.env): void {
   const raw = env.MCP_OAUTH_ENABLED;
   if (raw !== "true" && raw !== "1") return;
+  // The authorization server has a fallback while this path is off and none
+  // once it is on: a deployment that accepts tokens names who issues them, or
+  // its metadata sends clients to the fallback's issuer instead of its own.
   const missing = [
     "MCP_CANONICAL_RESOURCE",
+    "MCP_AUTHORIZATION_SERVER",
     "MCP_INTROSPECTION_CLIENT_ID",
     "MCP_INTROSPECTION_CLIENT_SECRET",
     "INTERNAL_TOKEN_MINT_SECRET",
@@ -1144,8 +1247,24 @@ function assertMCPOAuthConfigured(env: NodeJS.ProcessEnv = process.env): void {
   if (missing.length > 0 || !parseCanonicalResource(env.MCP_CANONICAL_RESOURCE)) {
     throw new Error(
       "MCP_OAUTH_ENABLED=true requires a canonical MCP_CANONICAL_RESOURCE, " +
+        "MCP_AUTHORIZATION_SERVER, " +
         "MCP_INTROSPECTION_CLIENT_ID, MCP_INTROSPECTION_CLIENT_SECRET and " +
         `INTERNAL_TOKEN_MINT_SECRET (missing: ${missing.join(", ") || "none, but the resource is not canonical"})`
+    );
+  }
+}
+
+// Reads the same table the requests read. Names the variable and the shape it
+// must have, never the value, for the reason given above.
+function assertMCPConnectorIdentityConfigured(
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const invalid = (Object.keys(CONNECTOR_IDENTITY) as IdentityVariable[]).filter(
+    (name) => identityValue(name, env) === null
+  );
+  if (invalid.length > 0) {
+    throw new Error(
+      invalid.map((name) => `${name} must be ${CONNECTOR_IDENTITY[name].shape}`).join("; ")
     );
   }
 }
@@ -1153,6 +1272,7 @@ function assertMCPOAuthConfigured(env: NodeJS.ProcessEnv = process.env): void {
 if (require.main === module) {
   assertMCPAuthConfigured();
   assertMCPCanonicalResourceConfigured();
+  assertMCPConnectorIdentityConfigured();
   assertMCPOAuthConfigured();
   app.listen(PORT, () => {
     console.error(`FHIR R6 MCP Server v${SERVER_VERSION} running on port ${PORT}`);
@@ -1197,6 +1317,7 @@ export {
   resetRateLimitForTests,
   assertMCPAuthConfigured,
   assertMCPCanonicalResourceConfigured,
+  assertMCPConnectorIdentityConfigured,
   assertMCPOAuthConfigured,
   applyToolArgumentOverrides,
   resetOAuthStateForTests,

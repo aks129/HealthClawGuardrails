@@ -64,6 +64,7 @@ on purpose; they must be byte-identical.
 | Variable | Value |
 |---|---|
 | `MCP_CANONICAL_RESOURCE` | the same string as Flask's, character for character |
+| `MCP_AUTHORIZATION_SERVER` | the same string as Flask's `OAUTH_ISSUER`, no trailing slash |
 | `MCP_INTROSPECTION_CLIENT_ID`, `MCP_INTROSPECTION_CLIENT_SECRET` | the same pair as Flask's |
 | `INTERNAL_TOKEN_MINT_SECRET` | the same value as Flask's (it may already be set for the automint) |
 | `FHIR_BASE_URL` | Flask's internal base ending in `/r6/fhir` (already set) |
@@ -71,7 +72,11 @@ on purpose; they must be byte-identical.
 | `MCP_OAUTH_ENABLED` | **unset until §4** |
 
 The server refuses to start with `MCP_OAUTH_ENABLED=true` and any of the
-first three missing, or with a non-canonical resource string.
+first four missing, or with a non-canonical resource string. Optional, each
+defaulting to today's value and refused at start if malformed:
+`MCP_RESOURCE_NAME`, `MCP_RESOURCE_DOCUMENTATION` (an https URL) and
+`MCP_SERVER_NAME` (a lowercase identifier). An OAuth token is accepted only
+on the canonical resource's host, and `/health` no longer shows `FHIR_BASE_URL`.
 
 **CareAgents (web and worker, from the same stage)**
 
