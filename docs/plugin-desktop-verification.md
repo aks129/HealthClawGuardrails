@@ -71,6 +71,10 @@ Expected: JSON response with `"created": [...]` listing Patient, Condition, Obse
 
 ### 1c. Wire Claude Desktop to the MCP server
 
+> The plugin itself points at the hosted keyless demo server (synthetic data,
+> no local stack needed). The block below is the alternative for running
+> against your own machine; it also exposes the two local-only utility tools.
+
 Open `claude_desktop_config.json` and merge this in:
 
 ```json

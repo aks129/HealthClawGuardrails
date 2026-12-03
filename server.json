@@ -36,6 +36,29 @@
           "name": "X-Step-Up-Token"
         }
       ]
+    },
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.healthclaw.io/mcp",
+      "headers": [
+        {
+          "description": "Deployment-scoped bearer credential, required on every request — this endpoint returns 401 without it. Issued by the operator; not self-serve. For a keyless trial use the demo remote listed first, which is hard-pinned to a synthetic tenant.",
+          "isRequired": true,
+          "isSecret": true,
+          "name": "Authorization"
+        },
+        {
+          "description": "Tenant identifier",
+          "isRequired": false,
+          "name": "X-Tenant-Id"
+        },
+        {
+          "description": "Tenant-bound HMAC step-up token, required for write-tier tools and non-public tenant reads",
+          "isRequired": false,
+          "isSecret": true,
+          "name": "X-Step-Up-Token"
+        }
+      ]
     }
   ]
 }
