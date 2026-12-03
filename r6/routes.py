@@ -875,18 +875,28 @@ def search_resources(resource_type):
     # --- code filter (matches code.coding[].code in JSON) ---
     code_param = request.args.get('code')
     if code_param:
-        # Match "code":"<value>" inside the JSON — works for coding arrays
+        # Match "code":"<value>" inside the JSON — works for coding arrays.
+        # Both forms: the write routes store compact JSON, the seed stores
+        # json.dumps' default `"code": "<value>"`.
         query = query.filter(
-            R6Resource.resource_json.contains(
-                f'"code":"{code_param}"', autoescape=True)
+            db.or_(
+                R6Resource.resource_json.contains(
+                    f'"code":"{code_param}"', autoescape=True),
+                R6Resource.resource_json.contains(
+                    f'"code": "{code_param}"', autoescape=True),
+            )
         )
 
-    # --- status filter (matches "status":"<value>" in JSON) ---
+    # --- status filter (matches "status":"<value>" in JSON, either form) ---
     status_param = request.args.get('status')
     if status_param:
         query = query.filter(
-            R6Resource.resource_json.contains(
-                f'"status":"{status_param}"', autoescape=True)
+            db.or_(
+                R6Resource.resource_json.contains(
+                    f'"status":"{status_param}"', autoescape=True),
+                R6Resource.resource_json.contains(
+                    f'"status": "{status_param}"', autoescape=True),
+            )
         )
 
     # --- _lastUpdated filter (ge/le prefix on DB column) ---
