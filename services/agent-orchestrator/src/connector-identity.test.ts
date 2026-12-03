@@ -327,6 +327,33 @@ describe("an OAuth token is honoured only on the canonical host", () => {
     expect(introspections).toBe(0);
   });
 
+  // The Host shape check must not refuse what a real client sends.
+  test.each([`${CANONICAL_HOST}:443`, `${CANONICAL_HOST}:8443`, "MCP.Example.Test"])(
+    "Host %s is still the canonical host",
+    async (host) => {
+      expect((await probe("POST", "/mcp", host, OAUTH_TOKEN)).status).toBe(200);
+    }
+  );
+
+  // OAuth on with no static token is refused at boot. If it runs anyway, the
+  // transports are not open: a valid OAuth bearer passes and nothing else.
+  test("with no static token, only a valid OAuth bearer passes", async () => {
+    delete process.env.MCP_AUTH_TOKEN;
+    const none = await initialize(CANONICAL_HOST);
+    expect(none.status).toBe(401);
+    expect(none.headers["www-authenticate"]).toContain("resource_metadata=");
+    expect((await initialize(OTHER_HOST)).status).toBe(401);
+    expect((await probe("GET", "/sse", CANONICAL_HOST, "")).status).toBe(401);
+    expect((await initialize(CANONICAL_HOST, OAUTH_TOKEN)).status).toBe(200);
+    expect((await request(loopback).get("/health")).status).toBe(200);
+  });
+
+  test("with OAuth off and no static token, the local default stays open", async () => {
+    delete process.env.MCP_AUTH_TOKEN;
+    delete process.env.MCP_OAUTH_ENABLED;
+    expect((await initialize(CANONICAL_HOST)).status).toBe(200);
+  });
+
   test("the static token is admitted on any host, as before", async () => {
     expect((await initialize(OTHER_HOST, STATIC_TOKEN)).status).toBe(200);
     expect((await initialize(CANONICAL_HOST, STATIC_TOKEN)).status).toBe(200);
@@ -452,6 +479,7 @@ describe("boot refuses an identity it would not serve", () => {
   // first assertion stops throwing.
   test("OAuth enabled requires the authorization server to be named", () => {
     const enabled = {
+      MCP_AUTH_TOKEN: STATIC_TOKEN,
       MCP_OAUTH_ENABLED: "true",
       MCP_CANONICAL_RESOURCE: CANONICAL,
       MCP_INTROSPECTION_CLIENT_ID: "a",

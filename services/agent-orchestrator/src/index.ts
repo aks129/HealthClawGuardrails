@@ -393,9 +393,16 @@ function protectedResourceMetadata(
 // rejected by a conformant client (RFC 9728 §3.3), and that reads to a partner
 // as our bug. Until DNS points the canonical name here, the platform hostname
 // keeps answering exactly as it does today.
+const HOST_HEADER_PATTERN = /^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d+)?$/;
+
 function hostIsCanonical(req: express.Request, resource: URL): boolean {
   const host = req.headers.host;
   if (typeof host !== "string" || !host) return false;
+  // Host is parsed as a URL below, and a URL parser reads more than a host:
+  // `other@canonical`, `canonical/x`, `canonical?x`, `canonical#x` and
+  // percent-encoded dots would all come back with the canonical hostname. Only
+  // a plain host name or bracketed IPv6 literal, with an optional port, is one.
+  if (!HOST_HEADER_PATTERN.test(host)) return false;
   try {
     return new URL(`https://${host}`).hostname === resource.hostname.toLowerCase();
   } catch {
@@ -468,11 +475,17 @@ app.use((req, res, next) => {
 // this server one map lookup and Flask nothing.
 // Health probes and CORS preflight remain public. When configured, every MCP
 // network transport requires the deployment-scoped bearer credential.
+//
+// With no static token the transports are open, which is the local
+// development default. That stops the moment OAuth is on: a deployment that
+// accepts tokens has real tenants behind it, so a missing static token must
+// not mean "no check". Then only a valid OAuth bearer passes. Boot refuses
+// this configuration too (assertMCPOAuthConfigured); this holds without it.
 app.use(async (req, res, next) => {
   const expectedToken = process.env.MCP_AUTH_TOKEN;
   if (
     req.method === "OPTIONS" ||
-    !expectedToken ||
+    (!expectedToken && !oauthEnabled()) ||
     isPublicDemo() ||
     !isMCPTransportPath(req.path)
   ) {
@@ -1238,6 +1251,7 @@ function assertMCPOAuthConfigured(env: NodeJS.ProcessEnv = process.env): void {
   // once it is on: a deployment that accepts tokens names who issues them, or
   // its metadata sends clients to the fallback's issuer instead of its own.
   const missing = [
+    "MCP_AUTH_TOKEN",
     "MCP_CANONICAL_RESOURCE",
     "MCP_AUTHORIZATION_SERVER",
     "MCP_INTROSPECTION_CLIENT_ID",
@@ -1246,7 +1260,7 @@ function assertMCPOAuthConfigured(env: NodeJS.ProcessEnv = process.env): void {
   ].filter((name) => !env[name]?.trim());
   if (missing.length > 0 || !parseCanonicalResource(env.MCP_CANONICAL_RESOURCE)) {
     throw new Error(
-      "MCP_OAUTH_ENABLED=true requires a canonical MCP_CANONICAL_RESOURCE, " +
+      "MCP_OAUTH_ENABLED=true requires MCP_AUTH_TOKEN, a canonical MCP_CANONICAL_RESOURCE, " +
         "MCP_AUTHORIZATION_SERVER, " +
         "MCP_INTROSPECTION_CLIENT_ID, MCP_INTROSPECTION_CLIENT_SECRET and " +
         `INTERNAL_TOKEN_MINT_SECRET (missing: ${missing.join(", ") || "none, but the resource is not canonical"})`

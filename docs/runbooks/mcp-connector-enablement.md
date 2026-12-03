@@ -72,7 +72,7 @@ on purpose; they must be byte-identical.
 | `MCP_OAUTH_ENABLED` | **unset until §4** |
 
 The server refuses to start with `MCP_OAUTH_ENABLED=true` and any of the
-first four missing, or with a non-canonical resource string. Optional, each
+first four or `MCP_AUTH_TOKEN` missing, or with a non-canonical resource string. Optional, each
 defaulting to today's value and refused at start if malformed:
 `MCP_RESOURCE_NAME`, `MCP_RESOURCE_DOCUMENTATION` (an https URL) and
 `MCP_SERVER_NAME` (a lowercase identifier). An OAuth token is accepted only
