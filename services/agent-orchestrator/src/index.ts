@@ -26,6 +26,7 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import crypto from "crypto";
+import net from "net";
 import { FHIRTools, hasGrantMarker, shlGenerateEnabled } from "./tools";
 import { executeMCPTool } from "./mcp-tool-result";
 import { fetchWithTimeout } from "./fetch-timeout";
@@ -459,14 +460,18 @@ function challengeHeader(req: express.Request): string {
 // that many X-Forwarded-For entries, counted from the right; whatever a caller
 // prepends is ignored. Unset or 0 believes none, which is right for a server
 // reached directly. A value larger than the real hop count lets a caller
-// choose its own key, so it must be the platform's exact count. Malformed is
-// refused at boot (assertTrustProxyHopsConfigured); here it trusts nothing.
+// choose its own key, so it must be the platform's exact count. No real
+// deployment sits behind more than a few, so above MAX_TRUST_PROXY_HOPS is
+// treated as a mistake. Malformed or too large is refused at boot
+// (assertTrustProxyHopsConfigured); here it trusts nothing.
+const MAX_TRUST_PROXY_HOPS = 3;
+
 function parseTrustProxyHops(raw: string | undefined): number | null {
   if (raw === undefined || !raw.trim()) return 0;
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return null;
   const hops = Number(trimmed);
-  return Number.isSafeInteger(hops) ? hops : null;
+  return hops <= MAX_TRUST_PROXY_HOPS ? hops : null;
 }
 
 app.set("trust proxy", parseTrustProxyHops(process.env.TRUST_PROXY_HOPS) ?? 0);
@@ -527,8 +532,41 @@ function isRateLimited(req: express.Request): boolean {
   return req.method !== "OPTIONS" && isMCPTransportPath(req.path);
 }
 
+// The bucket key for a client address. Spellings of one address are one key:
+// an IPv4-mapped IPv6 address is its IPv4 address. An IPv6 address is keyed
+// by its /64, the usual allocation to one subscriber, so a caller cannot get a
+// fresh bucket per address inside its own prefix. Anything that is not an
+// address (a planted X-Forwarded-For entry when the hop count is too high)
+// shares one bucket rather than minting a bucket per string.
+const UNPARSEABLE_ADDRESS_KEY = "unparseable";
+
+function ipv6Slash64(address: string): string {
+  const [head, tail] = address.split("::");
+  const groups = (part: string | undefined) =>
+    // A dotted IPv4 tail fills the last two groups; it never reaches the
+    // first four, so its value does not matter here.
+    part ? part.split(":").flatMap((g) => (g.includes(".") ? ["0", "0"] : [g])) : [];
+  const left = groups(head);
+  const right = tail === undefined ? [] : groups(tail);
+  const zeros = Array(8 - left.length - right.length).fill("0");
+  return `${[...left, ...zeros, ...right]
+    .slice(0, 4)
+    .map((g) => parseInt(g, 16).toString(16))
+    .join(":")}::/64`;
+}
+
+function addressKey(raw: string | undefined): string {
+  let address = (raw || "").trim().toLowerCase();
+  if (address.startsWith("::ffff:") && net.isIPv4(address.slice(7))) {
+    address = address.slice(7);
+  }
+  if (net.isIPv4(address)) return address;
+  if (net.isIPv6(address)) return ipv6Slash64(address.split("%")[0]);
+  return UNPARSEABLE_ADDRESS_KEY;
+}
+
 function clientAddress(req: express.Request): string {
-  return req.ip || req.socket.remoteAddress || "unknown";
+  return addressKey(req.ip || req.socket.remoteAddress);
 }
 
 function refuseRateLimited(res: express.Response, retryAfterSeconds: number) {
@@ -1444,8 +1482,9 @@ function assertTrustProxyHopsConfigured(
 ): void {
   if (parseTrustProxyHops(env.TRUST_PROXY_HOPS) === null) {
     throw new Error(
-      "TRUST_PROXY_HOPS must be a non-negative integer: the number of proxies " +
-        "in front of this server (unset or zero trusts no X-Forwarded-For)"
+      `TRUST_PROXY_HOPS must be an integer from 0 to ${MAX_TRUST_PROXY_HOPS}: the ` +
+        "number of proxies in front of this server (unset or zero trusts no " +
+        "X-Forwarded-For)"
     );
   }
 }
@@ -1518,6 +1557,7 @@ export {
   assertMCPOAuthConfigured,
   assertTrustProxyHopsConfigured,
   assertRateLimitConfigured,
+  addressKey,
   applyToolArgumentOverrides,
   resetOAuthStateForTests,
   sessionCredential,

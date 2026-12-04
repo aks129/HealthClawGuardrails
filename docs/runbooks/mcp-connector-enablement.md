@@ -87,7 +87,7 @@ the well-known metadata are not limited, and every 429 carries `Retry-After`.
 The client address comes from `X-Forwarded-For` only when `TRUST_PROXY_HOPS`
 is set, so until it is, every caller behind the proxy shares one address
 bucket. Set it on every MCP service and redeploy. Too high a value lets a
-caller choose its own address; a non-integer refuses to start.
+caller choose its own address; anything but 0 to 3 refuses to start. IPv6 callers are counted per /64, and an entry that is not an address shares one bucket.
 
 **CareAgents (web and worker, from the same stage)**
 

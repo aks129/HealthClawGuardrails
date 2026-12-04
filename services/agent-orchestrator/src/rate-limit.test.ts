@@ -36,6 +36,7 @@ process.env.TRUST_PROXY_HOPS = "1";
 const index = require("./index") as typeof import("./index");
 const {
   app,
+  addressKey,
   assertRateLimitConfigured,
   assertTrustProxyHopsConfigured,
   closeMCPServerForTests,
@@ -340,7 +341,7 @@ describe("TRUST_PROXY_HOPS", () => {
     }
   });
 
-  it.each(["", "0", "1", "2", " 1 "])("boot accepts %j", (value) => {
+  it.each(["", "0", "1", "2", "3", " 1 "])("boot accepts %j", (value) => {
     expect(() => assertTrustProxyHopsConfigured({ TRUST_PROXY_HOPS: value })).not.toThrow();
   });
 
@@ -348,7 +349,7 @@ describe("TRUST_PROXY_HOPS", () => {
     expect(() => assertTrustProxyHopsConfigured({})).not.toThrow();
   });
 
-  it.each(["-1", "1.5", "1e2", "0x1", "one", "1abc", "true", "99999999999999999999"])(
+  it.each(["-1", "1.5", "1e2", "0x1", "one", "1abc", "true", "4", "10", "99999999999999999999"])(
     "boot refuses %j without echoing it",
     (value) => {
       let message = "";
@@ -357,7 +358,7 @@ describe("TRUST_PROXY_HOPS", () => {
       } catch (error) {
         message = (error as Error).message;
       }
-      expect(message).toMatch(/TRUST_PROXY_HOPS must be a non-negative integer/);
+      expect(message).toMatch(/^TRUST_PROXY_HOPS must be an integer from 0 to 3/);
       expect(message).not.toContain(value);
     }
   );
@@ -421,5 +422,40 @@ describe("RATE_LIMIT_MAX and RATE_LIMIT_PREAUTH_MAX", () => {
       await close(server);
       copy!.closeMCPServerForTests();
     }
+  });
+});
+
+describe("the address key", () => {
+  it.each([
+    ["203.0.113.5", "203.0.113.5"],
+    [" 203.0.113.5 ", "203.0.113.5"],
+    ["::ffff:203.0.113.5", "203.0.113.5"],
+    ["::FFFF:203.0.113.5", "203.0.113.5"],
+    ["2001:db8:1:1::1", "2001:db8:1:1::/64"],
+    ["2001:DB8:1:1:ffff:ffff:ffff:ffff", "2001:db8:1:1::/64"],
+    ["2001:0db8:0001:0001:0000:0000:0000:0002", "2001:db8:1:1::/64"],
+    ["2001:db8::1", "2001:db8:0:0::/64"],
+    ["2001:db8:0:0:1::", "2001:db8:0:0::/64"],
+    ["::1", "0:0:0:0::/64"],
+    ["fe80::1%eth0", "fe80:0:0:0::/64"],
+    ["64:ff9b::203.0.113.5", "64:ff9b:0:0::/64"],
+    ["", "unparseable"],
+    [undefined, "unparseable"],
+    ["not-an-ip", "unparseable"],
+    ["203.0.113.5:443", "unparseable"],
+    ["x".repeat(4096), "unparseable"],
+  ])("%j keys as %j", (raw, key) => {
+    expect(addressKey(raw)).toBe(key);
+  });
+
+  it("siblings in one /64 share the pre-auth bucket; another /64 does not", async () => {
+    staticOnly();
+    const sent: number[] = [];
+    for (let i = 0; i < PREAUTH_MAX + 1; i++) {
+      sent.push((await ping({ xff: `2001:db8:5:5::${(i + 1).toString(16)}` })).status);
+    }
+    expect(sent.slice(0, PREAUTH_MAX).every((s) => s === 401)).toBe(true);
+    expect(sent[PREAUTH_MAX]).toBe(429);
+    expect((await ping({ xff: "2001:db8:5:6::1" })).status).toBe(401);
   });
 });
