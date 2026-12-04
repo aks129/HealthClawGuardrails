@@ -583,9 +583,15 @@ describe("the limiter runs before the credential check", () => {
   // Resolving a bearer token costs a POST to the authorization server. If the
   // limiter sat after that check, an unauthenticated flood would reach Flask
   // once per request. Past the limit this server must answer alone.
-  // The bucket in front of the credential check is the pre-auth one, per
-  // address. rate-limit.test.ts covers the tenant bucket that follows it.
+  // Two limits stand in front of an introspection call: the pre-auth bucket
+  // per address, and the process-wide introspection budget. From one address
+  // with fresh tokens, whichever is lower is reached first.
+  // rate-limit.test.ts covers each separately, and the tenant bucket after.
   const RATE_LIMIT_PREAUTH_MAX = parseInt(process.env.RATE_LIMIT_PREAUTH_MAX || "1200", 10);
+  const FIRST_LIMIT = Math.min(
+    RATE_LIMIT_PREAUTH_MAX,
+    parseInt(process.env.MCP_INTROSPECTION_MAX || "300", 10)
+  );
   // Each test makes over a hundred sequential requests, and on a busy machine
   // they failed in two ways that had nothing to do with the limiter.
   // - They took longer than jest's default 5 s. The test timed out, and its
@@ -626,12 +632,12 @@ describe("the limiter runs before the credential check", () => {
     // Flask answers "not a live token", so every one of these costs a call:
     // a distinct token each time, since a repeated one is remembered (#675).
     introspection = { active: false };
-    for (let i = 0; i < RATE_LIMIT_PREAUTH_MAX; i++) {
+    for (let i = 0; i < FIRST_LIMIT; i++) {
       const res = await initialize(`Bearer not-a-token-this-server-knows-${i}`, server);
       expect(res.status).toBe(401);
     }
     const spent = introspections().length;
-    expect(spent).toBe(RATE_LIMIT_PREAUTH_MAX);
+    expect(spent).toBe(FIRST_LIMIT);
 
     const refused = await initialize("Bearer not-a-token-this-server-knows", server);
     expect(refused.status).toBe(429);
