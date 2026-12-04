@@ -441,12 +441,15 @@ function challengeHeader(req: express.Request): string {
 // Behind a hosting proxy every request arrives from the proxy, so a peer-keyed
 // limiter is one bucket for everybody.
 //
-// - Before authentication, per client address, with a generous ceiling: flood
-//   protection the caller cannot choose its key for. It bounds introspection
-//   calls from one source. Callers on one shared egress range share it.
-// - After authentication, per tenant for an OAuth grant: not per token, since
-//   refresh rotates the token and would reset the bucket. Static-token, demo
-//   and open callers keep a per-address bucket at the same ceiling.
+// - In front of the credential check, one per client address with a high
+//   ceiling. A bearer is not checked yet, so the address is the only key a
+//   caller cannot pick, and this is what keeps a flood of bad tokens from
+//   turning into a flood of introspection requests. Clients that reach us
+//   from a shared range of addresses count together here.
+// - Behind it, one per tenant when the caller holds an OAuth grant. The
+//   tenant rather than the token, because each refresh issues a new token
+//   and a token-keyed count would start over. A static token, the demo and
+//   an open server have no tenant and are counted per address, as before.
 //
 // Only the transport paths are limited. /health and the well-known metadata
 // are cheap, unauthenticated, and must answer while a flood is being refused:

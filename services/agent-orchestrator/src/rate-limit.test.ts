@@ -10,11 +10,11 @@
  *   - TRUST_PROXY_HOPS (default 0) is how many proxies sit in front of this
  *     server. Only that many X-Forwarded-For entries, counted from the right,
  *     are believed; anything a caller prepends is not.
- *   - Before authentication: one bucket per client address
- *     (RATE_LIMIT_PREAUTH_MAX). It bounds introspection calls from one source.
- *   - After an OAuth grant resolves: one bucket per tenant (RATE_LIMIT_MAX), not
- *     per token, since refresh rotates the token. Static-token, demo and open
- *     callers keep a per-address bucket at the same ceiling.
+ *   - In front of the credential check: a count per client address
+ *     (RATE_LIMIT_PREAUTH_MAX), so bad tokens cannot drive introspection.
+ *   - Behind it: a count per tenant for an OAuth grant (RATE_LIMIT_MAX); a new
+ *     token from a refresh keeps counting against the same tenant. Static-token,
+ *     demo and open callers are counted per address at the same ceiling.
  *   - Only the transport paths are limited; /health and /.well-known/* are not.
  *   - Every 429 says when to retry.
  *
