@@ -197,7 +197,14 @@ async function introspect(token: string): Promise<OAuthGrant | "rejected" | "una
 // past the token's own expiry, so a revoked consent or a closed tenant stops
 // being served within the window (and is still served until it ends, #1183),
 // and the token value itself is never held (§9.7).
-async function resolveOAuthGrant(token: string): Promise<OAuthGrant | null> {
+// The process-wide introspection budget is spent: answer 429, do not ask.
+interface IntrospectionThrottled {
+  retryAfter: number;
+}
+
+async function resolveOAuthGrant(
+  token: string
+): Promise<OAuthGrant | IntrospectionThrottled | null> {
   const key = sha256Hex(token);
   const now = Date.now();
   const cached = INTROSPECTION_CACHE.get(key);
@@ -206,6 +213,9 @@ async function resolveOAuthGrant(token: string): Promise<OAuthGrant | null> {
   const refusedUntil = INTROSPECTION_NEGATIVE_CACHE.get(key);
   if (refusedUntil !== undefined && refusedUntil > now) return null;
   INTROSPECTION_NEGATIVE_CACHE.delete(key);
+  // Only a question the caches could not answer spends the budget.
+  const retryAfter = spendIntrospectionBudget();
+  if (retryAfter !== null) return { retryAfter };
   const answer = await introspect(token);
   if (answer === "unavailable") return null;
   if (answer === "rejected") {
@@ -484,7 +494,11 @@ const RATE_LIMIT_WINDOW_MS = 60_000;
 // which refused every request after each window's first: anything but a
 // positive integer is refused at boot (assertRateLimitConfigured), and here
 // keeps the default.
-const RATE_LIMIT_DEFAULTS = { RATE_LIMIT_MAX: 120, RATE_LIMIT_PREAUTH_MAX: 1200 };
+const RATE_LIMIT_DEFAULTS = {
+  RATE_LIMIT_MAX: 120,
+  RATE_LIMIT_PREAUTH_MAX: 1200,
+  MCP_INTROSPECTION_MAX: 300,
+};
 type RateLimitVariable = keyof typeof RATE_LIMIT_DEFAULTS;
 
 function parseRateLimitCeiling(
@@ -505,9 +519,30 @@ const RATE_LIMIT_MAX =
 const RATE_LIMIT_PREAUTH_MAX =
   parseRateLimitCeiling("RATE_LIMIT_PREAUTH_MAX", process.env) ??
   RATE_LIMIT_DEFAULTS.RATE_LIMIT_PREAUTH_MAX;
+// Introspection requests a minute, for the whole process. The address bucket
+// bounds one source; this bounds what every source together can ask of the
+// authorization server, whatever the address ceiling or the hop count. A
+// grant already cached costs nothing and is still served when it is spent.
+const MCP_INTROSPECTION_MAX =
+  parseRateLimitCeiling("MCP_INTROSPECTION_MAX", process.env) ??
+  RATE_LIMIT_DEFAULTS.MCP_INTROSPECTION_MAX;
+const introspectionBudget = new Map<string, RateBucket>();
+
+// No more than this many keys per bucket map. A key lives a window or two,
+// so the bound is on distinct callers a minute. When a map is full, keys
+// whose window has ended are swept; if it is still full, a new key is
+// refused rather than evicting a live one, which would hand its caller a
+// fresh allowance.
+const RATE_LIMIT_MAX_KEYS_DEFAULT = 10_000;
+let rateLimitMaxKeys = RATE_LIMIT_MAX_KEYS_DEFAULT;
 const SESSION_TTL_MS = 30 * 60 * 1000;
 
-// Seconds until the caller's window resets when over the limit, else null.
+// Never 0: a client told to retry in 0 s retries at once.
+function secondsUntil(resetAt: number, now: number): number {
+  return Math.max(1, Math.ceil((resetAt - now) / 1000));
+}
+
+// Seconds until the caller may try again when refused, else null.
 function checkRateLimit(
   buckets: Map<string, RateBucket>,
   key: string,
@@ -515,14 +550,25 @@ function checkRateLimit(
 ): number | null {
   const now = Date.now();
   const entry = buckets.get(key);
+  if (!entry && buckets.size >= rateLimitMaxKeys) {
+    let soonest = Infinity;
+    for (const [other, bucket] of buckets) {
+      if (now > bucket.resetAt) buckets.delete(other);
+      else soonest = Math.min(soonest, bucket.resetAt);
+    }
+    if (buckets.size >= rateLimitMaxKeys) return secondsUntil(soonest, now);
+  }
   if (!entry || now > entry.resetAt) {
     buckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
     return null;
   }
   entry.count++;
   if (entry.count <= max) return null;
-  // Never 0: a client told to retry in 0 s retries at once.
-  return Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+  return secondsUntil(entry.resetAt, now);
+}
+
+function spendIntrospectionBudget(): number | null {
+  return checkRateLimit(introspectionBudget, "all", MCP_INTROSPECTION_MAX);
 }
 
 function isRateLimited(req: express.Request): boolean {
@@ -626,6 +672,7 @@ app.use(async (req, res, next) => {
   const onCanonicalHost = resource !== null && hostIsCanonical(req, resource);
   if (bearer && oauthEnabled() && onCanonicalHost) {
     const grant = await resolveOAuthGrant(bearer[1].trim());
+    if (grant && "retryAfter" in grant) return refuseRateLimited(res, grant.retryAfter);
     if (grant) {
       res.locals.oauthGrant = grant;
       return next();
@@ -1179,7 +1226,7 @@ function cleanupExpiredRuntimeState(now: number = Date.now()): void {
     }
   }
 
-  for (const buckets of [preAuthRateLimitMap, rateLimitMap]) {
+  for (const buckets of [preAuthRateLimitMap, rateLimitMap, introspectionBudget]) {
     for (const [key, bucket] of buckets) {
       if (now > bucket.resetAt) buckets.delete(key);
     }
@@ -1525,6 +1572,12 @@ if (require.main === module) {
 function resetRateLimitForTests(): void {
   preAuthRateLimitMap.clear();
   rateLimitMap.clear();
+  introspectionBudget.clear();
+  rateLimitMaxKeys = RATE_LIMIT_MAX_KEYS_DEFAULT;
+}
+
+function setRateLimitMaxKeysForTests(maxKeys: number): void {
+  rateLimitMaxKeys = maxKeys;
 }
 
 function closeMCPServerForTests(): void {
@@ -1551,6 +1604,7 @@ function getRuntimeStateForTests(): {
 export {
   app,
   resetRateLimitForTests,
+  setRateLimitMaxKeysForTests,
   assertMCPAuthConfigured,
   assertMCPCanonicalResourceConfigured,
   assertMCPConnectorIdentityConfigured,
