@@ -475,11 +475,31 @@ type RateBucket = { count: number; resetAt: number };
 const preAuthRateLimitMap = new Map<string, RateBucket>();
 const rateLimitMap = new Map<string, RateBucket>();
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX = parseInt(process.env.RATE_LIMIT_MAX || "120", 10);
-const RATE_LIMIT_PREAUTH_MAX = parseInt(
-  process.env.RATE_LIMIT_PREAUTH_MAX || "1200",
-  10
-);
+// Requests a minute. Unset keeps the default. A typo must not become NaN,
+// which refused every request after each window's first: anything but a
+// positive integer is refused at boot (assertRateLimitConfigured), and here
+// keeps the default.
+const RATE_LIMIT_DEFAULTS = { RATE_LIMIT_MAX: 120, RATE_LIMIT_PREAUTH_MAX: 1200 };
+type RateLimitVariable = keyof typeof RATE_LIMIT_DEFAULTS;
+
+function parseRateLimitCeiling(
+  name: RateLimitVariable,
+  env: NodeJS.ProcessEnv
+): number | null {
+  const raw = env[name];
+  if (raw === undefined || !raw.trim()) return RATE_LIMIT_DEFAULTS[name];
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const ceiling = Number(trimmed);
+  return Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : null;
+}
+
+const RATE_LIMIT_MAX =
+  parseRateLimitCeiling("RATE_LIMIT_MAX", process.env) ??
+  RATE_LIMIT_DEFAULTS.RATE_LIMIT_MAX;
+const RATE_LIMIT_PREAUTH_MAX =
+  parseRateLimitCeiling("RATE_LIMIT_PREAUTH_MAX", process.env) ??
+  RATE_LIMIT_DEFAULTS.RATE_LIMIT_PREAUTH_MAX;
 const SESSION_TTL_MS = 30 * 60 * 1000;
 
 // Seconds until the caller's window resets when over the limit, else null.
@@ -1430,9 +1450,23 @@ function assertTrustProxyHopsConfigured(
   }
 }
 
+// Same rule: names the variables and the shape, never the values.
+function assertRateLimitConfigured(env: NodeJS.ProcessEnv = process.env): void {
+  const invalid = (Object.keys(RATE_LIMIT_DEFAULTS) as RateLimitVariable[]).filter(
+    (name) => parseRateLimitCeiling(name, env) === null
+  );
+  if (invalid.length > 0) {
+    throw new Error(
+      `${invalid.join(" and ")} must be a positive integer: requests a minute ` +
+        "(unset keeps the default)"
+    );
+  }
+}
+
 if (require.main === module) {
   assertMCPAuthConfigured();
   assertTrustProxyHopsConfigured();
+  assertRateLimitConfigured();
   assertMCPCanonicalResourceConfigured();
   assertMCPConnectorIdentityConfigured();
   assertMCPOAuthConfigured();
@@ -1483,6 +1517,7 @@ export {
   assertMCPConnectorIdentityConfigured,
   assertMCPOAuthConfigured,
   assertTrustProxyHopsConfigured,
+  assertRateLimitConfigured,
   applyToolArgumentOverrides,
   resetOAuthStateForTests,
   sessionCredential,

@@ -71,7 +71,7 @@ on purpose; they must be byte-identical.
 | `MCP_AUTH_TOKEN` | already set; stays |
 | `MCP_OAUTH_ENABLED` | **unset until §4** |
 | `TRUST_PROXY_HOPS` | the platform's exact proxy hop count, read off the `X-Forwarded-For` chain the server sees on staging; unset trusts none |
-| `RATE_LIMIT_PREAUTH_MAX`, `RATE_LIMIT_MAX` | optional; default 1200 and 120 requests a minute |
+| `RATE_LIMIT_PREAUTH_MAX`, `RATE_LIMIT_MAX` | optional; default 1200 and 120 requests a minute; anything but a positive integer refuses to start |
 
 The server refuses to start with `MCP_OAUTH_ENABLED=true` and any of the
 first four or `MCP_AUTH_TOKEN` missing, or with a non-canonical resource string. Optional, each

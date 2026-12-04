@@ -36,6 +36,7 @@ process.env.TRUST_PROXY_HOPS = "1";
 const index = require("./index") as typeof import("./index");
 const {
   app,
+  assertRateLimitConfigured,
   assertTrustProxyHopsConfigured,
   closeMCPServerForTests,
   resetOAuthStateForTests,
@@ -360,4 +361,65 @@ describe("TRUST_PROXY_HOPS", () => {
       expect(message).not.toContain(value);
     }
   );
+});
+
+describe("RATE_LIMIT_MAX and RATE_LIMIT_PREAUTH_MAX", () => {
+  const NAMES = ["RATE_LIMIT_MAX", "RATE_LIMIT_PREAUTH_MAX"] as const;
+
+  it("boot accepts both unset", () => {
+    expect(() => assertRateLimitConfigured({})).not.toThrow();
+  });
+
+  it.each(NAMES)("boot accepts %s as a positive integer, blank or padded", (name) => {
+    for (const value of ["", "1", "120", " 1200 "]) {
+      expect(() => assertRateLimitConfigured({ [name]: value })).not.toThrow();
+    }
+  });
+
+  it.each(
+    NAMES.flatMap((name) =>
+      ["0", "-5", "12o", "1.5", "1e3", "0x10", "many", "99999999999999999999"].map(
+        (value) => [name, value] as const
+      )
+    )
+  )("boot refuses %s=%j, names it, and does not echo the value", (name, value) => {
+    let message = "";
+    try {
+      assertRateLimitConfigured({ [name]: value });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(new RegExp(`^${name} must be a positive integer`));
+    expect(message).not.toContain(value);
+  });
+
+  it("names both when both are malformed", () => {
+    expect(() =>
+      assertRateLimitConfigured({ RATE_LIMIT_MAX: "x", RATE_LIMIT_PREAUTH_MAX: "y" })
+    ).toThrow(/^RATE_LIMIT_MAX and RATE_LIMIT_PREAUTH_MAX must be/);
+  });
+
+  it("a malformed ceiling keeps the default instead of refusing every request", async () => {
+    // Boot refuses this; a module loaded anyway must not turn it into NaN,
+    // which refused every request after each window's first.
+    staticOnly();
+    const saved = process.env.RATE_LIMIT_PREAUTH_MAX;
+    process.env.RATE_LIMIT_PREAUTH_MAX = "12o";
+    let copy: typeof import("./index") | undefined;
+    try {
+      jest.isolateModules(() => {
+        copy = require("./index") as typeof import("./index");
+      });
+    } finally {
+      process.env.RATE_LIMIT_PREAUTH_MAX = saved;
+    }
+    const server = await listen(copy!.app);
+    try {
+      const sent = await statuses(PREAUTH_MAX + 2, {}, server);
+      expect(sent.every((s) => s === 401)).toBe(true);
+    } finally {
+      await close(server);
+      copy!.closeMCPServerForTests();
+    }
+  });
 });
