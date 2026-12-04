@@ -824,6 +824,24 @@ app.post("/mcp", async (req, res) => {
     : undefined;
   if (existingSession) existingSession.lastActivity = Date.now();
 
+  // A session id the server does not know (expired, restarted, never issued)
+  // is 404 for every method but initialize, so a keep-alive ping or a
+  // notification learns its session is gone the same way tools/call does.
+  // The transport makes this a MUST; 404 is what tells the client to
+  // re-initialize.
+  if (requestSessionId && !existingSession && method !== "initialize") {
+    return res.status(404).json({
+      jsonrpc: "2.0",
+      ...(id !== undefined ? { id } : {}),
+      error: {
+        code: -32600,
+        message:
+          "Unknown or expired session. Re-initialize to obtain a new " +
+          "Mcp-Session-Id, then retry.",
+      },
+    });
+  }
+
   // Any other notification is accepted with 202 and no body (Streamable
   // HTTP). Nothing here acts on them: cancelled, progress and
   // roots/list_changed have no state to change on a server that answers
