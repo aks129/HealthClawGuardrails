@@ -435,36 +435,95 @@ function challengeHeader(req: express.Request): string {
   return `Bearer ${params.join(", ")}`;
 }
 
-// --- Rate Limiting (in-memory, per IP) ---
+// --- Rate Limiting (in-memory) ---
+//
+// Two buckets, keyed on who the caller is rather than on the socket's peer.
+// Behind a hosting proxy every request arrives from the proxy, so a peer-keyed
+// limiter is one bucket for everybody.
+//
+// - Before authentication, per client address, with a generous ceiling: flood
+//   protection the caller cannot choose its key for. It bounds introspection
+//   calls from one source. Callers on one shared egress range share it.
+// - After authentication, per tenant for an OAuth grant: not per token, since
+//   refresh rotates the token and would reset the bucket. Static-token, demo
+//   and open callers keep a per-address bucket at the same ceiling.
+//
+// Only the transport paths are limited. /health and the well-known metadata
+// are cheap, unauthenticated, and must answer while a flood is being refused:
+// a platform health probe that shares the bucket restarts the server.
 
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
-const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX = parseInt(process.env.RATE_LIMIT_MAX || "120", 10);
-const SESSION_TTL_MS = 30 * 60 * 1000;
-
-function checkRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const entry = rateLimitMap.get(ip);
-  if (!entry || now > entry.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-    return true;
-  }
-  entry.count++;
-  return entry.count <= RATE_LIMIT_MAX;
+// How many proxies sit in front of this server. Express then believes exactly
+// that many X-Forwarded-For entries, counted from the right; whatever a caller
+// prepends is ignored. Unset or 0 believes none, which is right for a server
+// reached directly. A value larger than the real hop count lets a caller
+// choose its own key, so it must be the platform's exact count. Malformed is
+// refused at boot (assertTrustProxyHopsConfigured); here it trusts nothing.
+function parseTrustProxyHops(raw: string | undefined): number | null {
+  if (raw === undefined || !raw.trim()) return 0;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const hops = Number(trimmed);
+  return Number.isSafeInteger(hops) ? hops : null;
 }
 
-app.use((req, res, next) => {
+app.set("trust proxy", parseTrustProxyHops(process.env.TRUST_PROXY_HOPS) ?? 0);
+
+type RateBucket = { count: number; resetAt: number };
+const preAuthRateLimitMap = new Map<string, RateBucket>();
+const rateLimitMap = new Map<string, RateBucket>();
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX = parseInt(process.env.RATE_LIMIT_MAX || "120", 10);
+const RATE_LIMIT_PREAUTH_MAX = parseInt(
+  process.env.RATE_LIMIT_PREAUTH_MAX || "1200",
+  10
+);
+const SESSION_TTL_MS = 30 * 60 * 1000;
+
+// Seconds until the caller's window resets when over the limit, else null.
+function checkRateLimit(
+  buckets: Map<string, RateBucket>,
+  key: string,
+  max: number
+): number | null {
+  const now = Date.now();
+  const entry = buckets.get(key);
+  if (!entry || now > entry.resetAt) {
+    buckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return null;
+  }
+  entry.count++;
+  if (entry.count <= max) return null;
+  // Never 0: a client told to retry in 0 s retries at once.
+  return Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+}
+
+function isRateLimited(req: express.Request): boolean {
   // Preflight answers below without reaching a handler, and it did not consume
   // budget when the limiter sat further down the chain. Keep it that way: a
   // browser client spends its allowance on requests, not on asking permission.
-  if (req.method === "OPTIONS") return next();
-  const clientIp = req.ip || req.socket.remoteAddress || "unknown";
-  if (!checkRateLimit(clientIp)) {
-    return res.status(429).json({
-      jsonrpc: "2.0",
-      error: { code: -32000, message: "Rate limit exceeded" },
-    });
-  }
+  return req.method !== "OPTIONS" && isMCPTransportPath(req.path);
+}
+
+function clientAddress(req: express.Request): string {
+  return req.ip || req.socket.remoteAddress || "unknown";
+}
+
+function refuseRateLimited(res: express.Response, retryAfterSeconds: number) {
+  res.setHeader("Retry-After", String(retryAfterSeconds));
+  return res.status(429).json({
+    jsonrpc: "2.0",
+    error: { code: -32000, message: "Rate limit exceeded" },
+  });
+}
+
+app.use((req, res, next) => {
+  if (!isRateLimited(req)) return next();
+  const retryAfter = checkRateLimit(
+    preAuthRateLimitMap,
+    clientAddress(req),
+    RATE_LIMIT_PREAUTH_MAX
+  );
+  if (retryAfter !== null) return refuseRateLimited(res, retryAfter);
   next();
 });
 
@@ -519,6 +578,17 @@ app.use(async (req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Expose-Headers", "WWW-Authenticate");
   return res.status(401).json({ error: "Unauthorized" });
+});
+
+// The caller is known now. A grant's tenant is its key; everyone else is the
+// address the pre-auth bucket already used.
+app.use((req, res, next) => {
+  if (!isRateLimited(req)) return next();
+  const grant = res.locals.oauthGrant as OAuthGrant | undefined;
+  const key = grant ? `tenant:${grant.tenantId}` : `addr:${clientAddress(req)}`;
+  const retryAfter = checkRateLimit(rateLimitMap, key, RATE_LIMIT_MAX);
+  if (retryAfter !== null) return refuseRateLimited(res, retryAfter);
+  next();
 });
 
 // Railway / Heroku / Fly inject PORT; honor that first so the platform's
@@ -1048,8 +1118,10 @@ function cleanupExpiredRuntimeState(now: number = Date.now()): void {
     }
   }
 
-  for (const [clientIp, bucket] of rateLimitMap) {
-    if (now > bucket.resetAt) rateLimitMap.delete(clientIp);
+  for (const buckets of [preAuthRateLimitMap, rateLimitMap]) {
+    for (const [key, bucket] of buckets) {
+      if (now > bucket.resetAt) buckets.delete(key);
+    }
   }
 
   const MAX_SESSIONS = 1000;
@@ -1343,8 +1415,21 @@ function assertMCPConnectorIdentityConfigured(
   }
 }
 
+// Names the variable and the shape, never the value, for the reason above.
+function assertTrustProxyHopsConfigured(
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  if (parseTrustProxyHops(env.TRUST_PROXY_HOPS) === null) {
+    throw new Error(
+      "TRUST_PROXY_HOPS must be a non-negative integer: the number of proxies " +
+        "in front of this server (unset or zero trusts no X-Forwarded-For)"
+    );
+  }
+}
+
 if (require.main === module) {
   assertMCPAuthConfigured();
+  assertTrustProxyHopsConfigured();
   assertMCPCanonicalResourceConfigured();
   assertMCPConnectorIdentityConfigured();
   assertMCPOAuthConfigured();
@@ -1362,12 +1447,13 @@ if (require.main === module) {
 }
 
 function resetRateLimitForTests(): void {
+  preAuthRateLimitMap.clear();
   rateLimitMap.clear();
 }
 
 function closeMCPServerForTests(): void {
   clearInterval(sessionCleanupInterval);
-  rateLimitMap.clear();
+  resetRateLimitForTests();
   streamableSessions.clear();
   activeSessions.clear();
 }
@@ -1382,7 +1468,7 @@ function getRuntimeStateForTests(): {
 } {
   return {
     streamableSessions: streamableSessions.size,
-    rateLimitBuckets: rateLimitMap.size,
+    rateLimitBuckets: preAuthRateLimitMap.size + rateLimitMap.size,
   };
 }
 
@@ -1393,6 +1479,7 @@ export {
   assertMCPCanonicalResourceConfigured,
   assertMCPConnectorIdentityConfigured,
   assertMCPOAuthConfigured,
+  assertTrustProxyHopsConfigured,
   applyToolArgumentOverrides,
   resetOAuthStateForTests,
   sessionCredential,

@@ -70,6 +70,8 @@ on purpose; they must be byte-identical.
 | `FHIR_BASE_URL` | Flask's internal base ending in `/r6/fhir` (already set) |
 | `MCP_AUTH_TOKEN` | already set; stays |
 | `MCP_OAUTH_ENABLED` | **unset until §4** |
+| `TRUST_PROXY_HOPS` | the platform's exact proxy hop count, read off the `X-Forwarded-For` chain the server sees on staging; unset trusts none |
+| `RATE_LIMIT_PREAUTH_MAX`, `RATE_LIMIT_MAX` | optional; default 1200 and 120 requests a minute |
 
 The server refuses to start with `MCP_OAUTH_ENABLED=true` and any of the
 first four or `MCP_AUTH_TOKEN` missing, or with a non-canonical resource string. Optional, each
@@ -77,6 +79,15 @@ defaulting to today's value and refused at start if malformed:
 `MCP_RESOURCE_NAME`, `MCP_RESOURCE_DOCUMENTATION` (an https URL) and
 `MCP_SERVER_NAME` (a lowercase identifier). An OAuth token is accepted only
 on the canonical resource's host, and `/health` no longer shows `FHIR_BASE_URL`.
+
+The transport paths are rate limited twice: per client address before the
+credential check (`RATE_LIMIT_PREAUTH_MAX`), then per tenant for an OAuth
+grant, or per address for the static token (`RATE_LIMIT_MAX`). `/health` and
+the well-known metadata are not limited, and every 429 carries `Retry-After`.
+The client address comes from `X-Forwarded-For` only when `TRUST_PROXY_HOPS`
+is set, so until it is, every caller behind the proxy shares one address
+bucket. Set it on every MCP service and redeploy. Too high a value lets a
+caller choose its own address; a non-integer refuses to start.
 
 **CareAgents (web and worker, from the same stage)**
 
