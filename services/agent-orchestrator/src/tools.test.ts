@@ -2916,6 +2916,7 @@ describe("Express App Tests", () => {
     const SESSION_TTL_MS = 30 * 60 * 1000;
     const runtime = indexModule as unknown as {
       cleanupExpiredRuntimeStateForTests: (now: number) => void;
+      resetRateLimitForTests: () => void;
       getRuntimeStateForTests: () => {
         streamableSessions: number;
         rateLimitBuckets: number;
@@ -3007,7 +3008,9 @@ describe("Express App Tests", () => {
     });
 
     it("removes expired rate-limit buckets", async () => {
-      await request(loopback).get("/health").expect(200);
+      // /health is outside the limiter, so a transport request makes the bucket.
+      runtime.resetRateLimitForTests();
+      await request(loopback).get("/mcp");
       expect(runtime.getRuntimeStateForTests().rateLimitBuckets).toBeGreaterThan(0);
 
       runtime.cleanupExpiredRuntimeStateForTests(Date.now() + 60_001);

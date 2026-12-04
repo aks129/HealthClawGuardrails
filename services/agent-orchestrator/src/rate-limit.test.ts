@@ -1,0 +1,461 @@
+/**
+ * The transport rate limit is keyed on who the caller is.
+ *
+ * Behind a hosting proxy every request arrives from the proxy's address, so a
+ * limiter keyed on the peer address puts every caller in one bucket, and one
+ * busy client (or one client platform's shared egress range) spends everyone's
+ * allowance. /health shared that bucket too, so a flood failed the platform's
+ * health probe. Now:
+ *
+ *   - TRUST_PROXY_HOPS (default 0) is how many proxies sit in front of this
+ *     server. Only that many X-Forwarded-For entries, counted from the right,
+ *     are believed; anything a caller prepends is not.
+ *   - In front of the credential check: a count per client address
+ *     (RATE_LIMIT_PREAUTH_MAX), so bad tokens cannot drive introspection.
+ *   - Behind it: a count per tenant for an OAuth grant (RATE_LIMIT_MAX); a new
+ *     token from a refresh keeps counting against the same tenant. Static-token,
+ *     demo and open callers are counted per address at the same ceiling.
+ *   - Only the transport paths are limited; /health and /.well-known/* are not.
+ *   - Every 429 says when to retry.
+ *
+ * The ceilings and the hop count are read at module load, so they are set
+ * before the require below; the default and malformed hop counts load a second
+ * copy in isolation. Synthetic data only.
+ */
+import http from "http";
+import request from "supertest";
+
+jest.mock("node-fetch", () => jest.fn());
+import fetch from "node-fetch";
+
+const POST_AUTH_MAX = 4;
+const PREAUTH_MAX = 10;
+process.env.RATE_LIMIT_MAX = String(POST_AUTH_MAX);
+process.env.RATE_LIMIT_PREAUTH_MAX = String(PREAUTH_MAX);
+process.env.TRUST_PROXY_HOPS = "1";
+const index = require("./index") as typeof import("./index");
+const {
+  app,
+  addressKey,
+  assertRateLimitConfigured,
+  assertTrustProxyHopsConfigured,
+  closeMCPServerForTests,
+  resetOAuthStateForTests,
+  resetRateLimitForTests,
+} = index;
+delete process.env.TRUST_PROXY_HOPS;
+
+const mockFetch = fetch as unknown as jest.Mock;
+
+const CANONICAL = "https://mcp-ratelimit.example.test/mcp";
+const CANONICAL_HOST = "mcp-ratelimit.example.test";
+const STATIC_TOKEN = "static-ratelimit-syn";
+const TOKEN_A1 = "oauth-ratelimit-a1-syn";
+const TOKEN_A2 = "oauth-ratelimit-a2-syn";
+const TOKEN_B = "oauth-ratelimit-b-syn";
+const TENANT_FOR: Record<string, string> = {
+  [TOKEN_A1]: "tenant-a-ratelimit",
+  [TOKEN_A2]: "tenant-a-ratelimit",
+  [TOKEN_B]: "tenant-b-ratelimit",
+};
+const ENV_KEYS = [
+  "MCP_AUTHORIZATION_SERVER",
+  "MCP_CANONICAL_RESOURCE",
+  "MCP_AUTH_TOKEN",
+  "MCP_PUBLIC_DEMO",
+  "MCP_OAUTH_ENABLED",
+  "MCP_INTROSPECTION_CLIENT_ID",
+  "MCP_INTROSPECTION_CLIENT_SECRET",
+  "INTERNAL_TOKEN_MINT_SECRET",
+];
+
+function respond(status: number, body: unknown) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+    headers: { get: () => "application/json" },
+  };
+}
+
+function formToken(init?: { body?: unknown }): string {
+  const raw = typeof init?.body === "string" ? init.body : String(init?.body ?? "");
+  return new URLSearchParams(raw).get("token") || "";
+}
+
+const savedEnv: Record<string, string | undefined> = {};
+let now = 1_700_000_000_000;
+let nowSpy: jest.SpyInstance<number, []>;
+let errorSpy: jest.SpyInstance;
+
+beforeEach(() => {
+  for (const key of ENV_KEYS) {
+    savedEnv[key] = process.env[key];
+    delete process.env[key];
+  }
+  mockFetch.mockReset();
+  mockFetch.mockImplementation(async (url: string, init?: { body?: unknown }) => {
+    if (url.endsWith("/oauth/introspect")) {
+      const tenant = TENANT_FOR[formToken(init)];
+      if (!tenant) return respond(200, { active: false });
+      return respond(200, {
+        active: true,
+        aud: CANONICAL,
+        scope: "fhir.read context.read",
+        tenant_id: tenant,
+        client_id: "cid-ratelimit",
+        exp: Math.floor(now / 1000) + 3600,
+      });
+    }
+    return respond(404, {});
+  });
+  resetOAuthStateForTests();
+  resetRateLimitForTests();
+  // Nothing here depends on elapsed time, and a slow machine must not cross
+  // the 60 s window mid-loop and reset a count.
+  now = 1_700_000_000_000;
+  nowSpy = jest.spyOn(Date, "now").mockImplementation(() => now);
+  errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  nowSpy.mockRestore();
+  errorSpy.mockRestore();
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
+// Bound to 127.0.0.1 itself: on macOS another process can bind that address
+// on the port supertest's ephemeral server picks and take the request.
+async function listen(target: http.RequestListener): Promise<http.Server> {
+  const server = http.createServer(target);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return server;
+}
+
+function close(server: http.Server): Promise<void> {
+  return new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
+let loopback: http.Server;
+beforeAll(async () => {
+  loopback = await listen(app);
+});
+afterAll(async () => {
+  await close(loopback);
+  closeMCPServerForTests();
+});
+
+function staticOnly() {
+  process.env.MCP_AUTH_TOKEN = STATIC_TOKEN;
+}
+
+function enableOAuth() {
+  process.env.MCP_AUTH_TOKEN = STATIC_TOKEN;
+  process.env.MCP_CANONICAL_RESOURCE = CANONICAL;
+  process.env.MCP_OAUTH_ENABLED = "true";
+  process.env.MCP_AUTHORIZATION_SERVER = "https://auth-ratelimit.example.test";
+  process.env.MCP_INTROSPECTION_CLIENT_ID = "mcp-ratelimit";
+  process.env.MCP_INTROSPECTION_CLIENT_SECRET = "introspection-secret-syn";
+  process.env.INTERNAL_TOKEN_MINT_SECRET = "mint-secret-syn";
+}
+
+const PING = { jsonrpc: "2.0", id: 7, method: "ping" };
+
+type Opts = { auth?: string; xff?: string };
+
+function ping(opts: Opts = {}, server: http.Server = loopback) {
+  const req = request(server).post("/mcp").set("Host", CANONICAL_HOST);
+  if (opts.auth) req.set("Authorization", opts.auth);
+  if (opts.xff) req.set("X-Forwarded-For", opts.xff);
+  return req.send(PING);
+}
+
+async function statuses(count: number, opts: Opts, server: http.Server = loopback) {
+  const out: number[] = [];
+  for (let i = 0; i < count; i++) out.push((await ping(opts, server)).status);
+  return out;
+}
+
+describe("pre-auth bucket: per client address", () => {
+  beforeEach(() => staticOnly());
+
+  it("two callers behind one proxy hop with different X-Forwarded-For are separate", async () => {
+    // No credential: each request stops at the 401 and counts only here.
+    const first = await statuses(PREAUTH_MAX + 1, { xff: "203.0.113.10" });
+    expect(first.slice(0, PREAUTH_MAX).every((s) => s === 401)).toBe(true);
+    expect(first[PREAUTH_MAX]).toBe(429);
+
+    const second = await ping({ xff: "203.0.113.20" });
+    expect(second.status).toBe(401);
+  });
+
+  it("a forged extra X-Forwarded-For entry does not change the key", async () => {
+    // The proxy appends the address it saw; the caller controls everything to
+    // its left. With one hop trusted, only the rightmost entry is the caller.
+    const sent: number[] = [];
+    for (let i = 0; i < PREAUTH_MAX + 2; i++) {
+      sent.push((await ping({ xff: `198.51.100.${i + 1}, 203.0.113.30` })).status);
+    }
+    expect(sent.slice(0, PREAUTH_MAX).every((s) => s === 401)).toBe(true);
+    expect(sent.slice(PREAUTH_MAX)).toEqual([429, 429]);
+  });
+
+  it("a caller past the ceiling is refused without an introspection call", async () => {
+    // The pre-auth bucket sits before the credential check, which makes a
+    // network call of its own. Past the ceiling this server answers alone.
+    enableOAuth();
+    for (let i = 0; i < PREAUTH_MAX; i++) {
+      const res = await ping({ auth: `Bearer not-a-token-${i}`, xff: "203.0.113.40" });
+      expect(res.status).toBe(401);
+    }
+    const spent = mockFetch.mock.calls.length;
+    expect(spent).toBe(PREAUTH_MAX);
+
+    const refused = await ping({ auth: "Bearer not-a-token-again", xff: "203.0.113.40" });
+    expect(refused.status).toBe(429);
+    expect(mockFetch.mock.calls.length).toBe(spent);
+  });
+});
+
+describe("post-auth bucket", () => {
+  it("two tenants from one address are limited independently", async () => {
+    enableOAuth();
+    const xff = "203.0.113.50";
+    const a = await statuses(POST_AUTH_MAX + 1, { auth: `Bearer ${TOKEN_A1}`, xff });
+    expect(a.slice(0, POST_AUTH_MAX).every((s) => s === 200)).toBe(true);
+    expect(a[POST_AUTH_MAX]).toBe(429);
+
+    const b = await ping({ auth: `Bearer ${TOKEN_B}`, xff });
+    expect(b.status).toBe(200);
+  });
+
+  it("is per tenant, not per token: a refreshed token does not reset it", async () => {
+    enableOAuth();
+    const xff = "203.0.113.60";
+    const a1 = await statuses(POST_AUTH_MAX, { auth: `Bearer ${TOKEN_A1}`, xff });
+    expect(a1.every((s) => s === 200)).toBe(true);
+
+    const a2 = await ping({ auth: `Bearer ${TOKEN_A2}`, xff });
+    expect(a2.status).toBe(429);
+  });
+
+  it("a static-token caller keeps a per-address bucket", async () => {
+    staticOnly();
+    const auth = `Bearer ${STATIC_TOKEN}`;
+    const first = await statuses(POST_AUTH_MAX + 1, { auth, xff: "203.0.113.70" });
+    expect(first.slice(0, POST_AUTH_MAX).every((s) => s === 200)).toBe(true);
+    expect(first[POST_AUTH_MAX]).toBe(429);
+
+    const other = await ping({ auth, xff: "203.0.113.71" });
+    expect(other.status).toBe(200);
+  });
+});
+
+describe("only the transport is limited", () => {
+  it("/health answers 200 while the transport bucket is exhausted", async () => {
+    staticOnly();
+    await statuses(PREAUTH_MAX + 1, {});
+    expect((await ping({})).status).toBe(429);
+
+    for (let i = 0; i < PREAUTH_MAX + 1; i++) {
+      const res = await request(loopback).get("/health");
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it("the protected-resource metadata answers while the transport bucket is exhausted", async () => {
+    enableOAuth();
+    await statuses(PREAUTH_MAX + 1, {});
+    expect((await ping({})).status).toBe(429);
+
+    for (let i = 0; i < PREAUTH_MAX + 1; i++) {
+      const res = await request(loopback)
+        .get("/.well-known/oauth-protected-resource/mcp")
+        .set("Host", CANONICAL_HOST);
+      expect(res.status).toBe(200);
+    }
+  });
+});
+
+describe("every 429 says when to retry", () => {
+  it("the pre-auth refusal carries Retry-After, in seconds to the window's reset", async () => {
+    staticOnly();
+    await statuses(PREAUTH_MAX, { xff: "203.0.113.80" });
+    const refused = await ping({ xff: "203.0.113.80" });
+    expect(refused.status).toBe(429);
+    expect(refused.headers["retry-after"]).toBe("60");
+
+    now += 30_500;
+    const later = await ping({ xff: "203.0.113.80" });
+    expect(later.status).toBe(429);
+    expect(later.headers["retry-after"]).toBe("30");
+  });
+
+  it("the post-auth refusal carries Retry-After", async () => {
+    enableOAuth();
+    await statuses(POST_AUTH_MAX, { auth: `Bearer ${TOKEN_B}`, xff: "203.0.113.90" });
+    now += 59_990;
+    const refused = await ping({ auth: `Bearer ${TOKEN_B}`, xff: "203.0.113.90" });
+    expect(refused.status).toBe(429);
+    // Never 0: a client told to retry in 0 s retries at once.
+    expect(refused.headers["retry-after"]).toBe("1");
+  });
+});
+
+describe("TRUST_PROXY_HOPS", () => {
+  function loadWithHops(value: string | undefined): typeof import("./index") {
+    let copy: typeof import("./index") | undefined;
+    const saved = process.env.TRUST_PROXY_HOPS;
+    if (value === undefined) delete process.env.TRUST_PROXY_HOPS;
+    else process.env.TRUST_PROXY_HOPS = value;
+    try {
+      jest.isolateModules(() => {
+        copy = require("./index") as typeof import("./index");
+      });
+    } finally {
+      if (saved === undefined) delete process.env.TRUST_PROXY_HOPS;
+      else process.env.TRUST_PROXY_HOPS = saved;
+    }
+    return copy!;
+  }
+
+  it.each([
+    ["unset", undefined],
+    ["malformed", "1; trust everything"],
+  ])("%s trusts no proxy: X-Forwarded-For does not split the bucket", async (_l, value) => {
+    staticOnly();
+    const copy = loadWithHops(value);
+    const server = await listen(copy.app);
+    try {
+      const first = await statuses(PREAUTH_MAX, { xff: "203.0.113.100" }, server);
+      expect(first.every((s) => s === 401)).toBe(true);
+      const other = await ping({ xff: "203.0.113.101" }, server);
+      expect(other.status).toBe(429);
+    } finally {
+      await close(server);
+      copy.closeMCPServerForTests();
+    }
+  });
+
+  it.each(["", "0", "1", "2", "3", " 1 "])("boot accepts %j", (value) => {
+    expect(() => assertTrustProxyHopsConfigured({ TRUST_PROXY_HOPS: value })).not.toThrow();
+  });
+
+  it("boot accepts it unset", () => {
+    expect(() => assertTrustProxyHopsConfigured({})).not.toThrow();
+  });
+
+  it.each(["-1", "1.5", "1e2", "0x1", "one", "1abc", "true", "4", "10", "99999999999999999999"])(
+    "boot refuses %j without echoing it",
+    (value) => {
+      let message = "";
+      try {
+        assertTrustProxyHopsConfigured({ TRUST_PROXY_HOPS: value });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toMatch(/^TRUST_PROXY_HOPS must be an integer from 0 to 3/);
+      expect(message).not.toContain(value);
+    }
+  );
+});
+
+describe("RATE_LIMIT_MAX and RATE_LIMIT_PREAUTH_MAX", () => {
+  const NAMES = ["RATE_LIMIT_MAX", "RATE_LIMIT_PREAUTH_MAX"] as const;
+
+  it("boot accepts both unset", () => {
+    expect(() => assertRateLimitConfigured({})).not.toThrow();
+  });
+
+  it.each(NAMES)("boot accepts %s as a positive integer, blank or padded", (name) => {
+    for (const value of ["", "1", "120", " 1200 "]) {
+      expect(() => assertRateLimitConfigured({ [name]: value })).not.toThrow();
+    }
+  });
+
+  it.each(
+    NAMES.flatMap((name) =>
+      ["0", "-5", "12o", "1.5", "1e3", "0x10", "many", "99999999999999999999"].map(
+        (value) => [name, value] as const
+      )
+    )
+  )("boot refuses %s=%j, names it, and does not echo the value", (name, value) => {
+    let message = "";
+    try {
+      assertRateLimitConfigured({ [name]: value });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(new RegExp(`^${name} must be a positive integer`));
+    expect(message).not.toContain(value);
+  });
+
+  it("names both when both are malformed", () => {
+    expect(() =>
+      assertRateLimitConfigured({ RATE_LIMIT_MAX: "x", RATE_LIMIT_PREAUTH_MAX: "y" })
+    ).toThrow(/^RATE_LIMIT_MAX and RATE_LIMIT_PREAUTH_MAX must be/);
+  });
+
+  it("a malformed ceiling keeps the default instead of refusing every request", async () => {
+    // Boot refuses this; a module loaded anyway must not turn it into NaN,
+    // which refused every request after each window's first.
+    staticOnly();
+    const saved = process.env.RATE_LIMIT_PREAUTH_MAX;
+    process.env.RATE_LIMIT_PREAUTH_MAX = "12o";
+    let copy: typeof import("./index") | undefined;
+    try {
+      jest.isolateModules(() => {
+        copy = require("./index") as typeof import("./index");
+      });
+    } finally {
+      process.env.RATE_LIMIT_PREAUTH_MAX = saved;
+    }
+    const server = await listen(copy!.app);
+    try {
+      const sent = await statuses(PREAUTH_MAX + 2, {}, server);
+      expect(sent.every((s) => s === 401)).toBe(true);
+    } finally {
+      await close(server);
+      copy!.closeMCPServerForTests();
+    }
+  });
+});
+
+describe("the address key", () => {
+  it.each([
+    ["203.0.113.5", "203.0.113.5"],
+    [" 203.0.113.5 ", "203.0.113.5"],
+    ["::ffff:203.0.113.5", "203.0.113.5"],
+    ["::FFFF:203.0.113.5", "203.0.113.5"],
+    ["2001:db8:1:1::1", "2001:db8:1:1::/64"],
+    ["2001:DB8:1:1:ffff:ffff:ffff:ffff", "2001:db8:1:1::/64"],
+    ["2001:0db8:0001:0001:0000:0000:0000:0002", "2001:db8:1:1::/64"],
+    ["2001:db8::1", "2001:db8:0:0::/64"],
+    ["2001:db8:0:0:1::", "2001:db8:0:0::/64"],
+    ["::1", "0:0:0:0::/64"],
+    ["fe80::1%eth0", "fe80:0:0:0::/64"],
+    ["64:ff9b::203.0.113.5", "64:ff9b:0:0::/64"],
+    ["", "unparseable"],
+    [undefined, "unparseable"],
+    ["not-an-ip", "unparseable"],
+    ["203.0.113.5:443", "unparseable"],
+    ["x".repeat(4096), "unparseable"],
+  ])("%j keys as %j", (raw, key) => {
+    expect(addressKey(raw)).toBe(key);
+  });
+
+  it("siblings in one /64 share the pre-auth bucket; another /64 does not", async () => {
+    staticOnly();
+    const sent: number[] = [];
+    for (let i = 0; i < PREAUTH_MAX + 1; i++) {
+      sent.push((await ping({ xff: `2001:db8:5:5::${(i + 1).toString(16)}` })).status);
+    }
+    expect(sent.slice(0, PREAUTH_MAX).every((s) => s === 401)).toBe(true);
+    expect(sent[PREAUTH_MAX]).toBe(429);
+    expect((await ping({ xff: "2001:db8:5:6::1" })).status).toBe(401);
+  });
+});
