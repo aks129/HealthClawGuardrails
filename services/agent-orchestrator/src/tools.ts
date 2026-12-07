@@ -479,7 +479,7 @@ export class FHIRTools {
         name: "fhir_search",
         title: "Search FHIR Resources",
         description:
-          "Search for FHIR resources. Supports FHIR R4 US Core v9 stable resources and FHIR R6 ballot3 experimental resources. Supports patient, code, status, _lastUpdated, _count, _sort parameters. Returns paginated, redacted Bundle.",
+          "Search for FHIR resources. Supports FHIR R4 US Core v9 stable resources and FHIR R6 ballot3 experimental resources. Supports patient, code, status, _lastUpdated, _count, _sort parameters. Returns a redacted Bundle of at most 50 entries.",
         tier: "read",
         handler: ({ input, headers }) =>
           this.searchResources(
@@ -695,7 +695,7 @@ export class FHIRTools {
         name: "fhir_interpret_labs",
         title: "Interpret Lab Results",
         description:
-          "Interpret lab Observations against reference ranges — flags each value low/normal/high/critical (HL7 v3 ObservationInterpretation) and returns clinician + consumer summaries. Decision support, not diagnosis. Read-tier. Response includes _meta.ui.resourceUri pointing to an embeddable trend timeline.",
+          "Interpret lab Observations against reference ranges — flags each value low/normal/high/critical (HL7 v3 ObservationInterpretation) and returns clinician + consumer summaries. Decision support, not diagnosis. Read-tier.",
         tier: "read",
         handler: ({ input, headers, tenantId }) =>
           this.interpretLabs(
@@ -720,7 +720,7 @@ export class FHIRTools {
         name: "care_gaps",
         title: "Preventive Care Gaps",
         description:
-          "Check which preventive-care screenings/immunizations a patient may be due for (blood pressure, cholesterol, colorectal/cervical/breast cancer screening, flu, diabetes A1c), from their own connected records. Decision support based on USPSTF/ACIP/ADA guidelines — not a diagnosis or directive. Response includes _meta.ui.resourceUri pointing to an embeddable review UI.",
+          "For seven preventive screenings and vaccines (blood pressure, cholesterol, diabetes A1c, colorectal, cervical and breast cancer screening, flu vaccine), returns what the published guideline (USPSTF, CDC/ACIP or ADA) states for the age and sex group the record shows, quoted with its source where a citation is on file, and whether the connected records hold a matching entry within the guideline's interval, with its date. Reads only the connected records.",
         tier: "read",
         handler: ({ input, headers, tenantId }) =>
           this.careGaps(input.subject as string | undefined, headers, tenantId),
@@ -840,7 +840,7 @@ export class FHIRTools {
         name: "wearables_sync_status",
         title: "Wearables Sync Status",
         description:
-          "List wearable connections (Garmin, Oura, Polar, Suunto, Whoop, Fitbit, Strava, Ultrahuman) for a tenant, with last sync time, observation count, and status. Use this to tell a patient what's connected, when data last arrived, and surface a connection-management UI (via _meta.ui.resourceUri) so they can connect more providers. Data flows into HealthClaw as FHIR Observations with LOINC codes — agents read it via fhir_search like any other Observation.",
+          "List wearable connections (Garmin, Oura, Polar, Suunto, Whoop, Fitbit, Strava, Ultrahuman) for a tenant, with last sync time, observation count, and status. Data flows into HealthClaw as FHIR Observations with LOINC codes — agents read it via fhir_search like any other Observation.",
         tier: "read",
         handler: ({ input, headers, tenantId }) =>
           this.wearablesSyncStatus(
@@ -879,7 +879,7 @@ export class FHIRTools {
         name: "fhir_compiled_truth",
         title: "Compiled Truth Timeline",
         description:
-          "Return the current best understanding of a FHIR resource plus the append-only evidence trail (Provenance entries) of how it got there. Use this before presenting resource-specific facts to a patient — surfaces curation_state and quality_score so the agent can say not just WHAT the record says but WHY it says it. Redacted, audited. Response includes _meta.ui.resourceUri pointing to an embeddable review UI.",
+          "Return the current best understanding of a FHIR resource plus the append-only evidence trail (Provenance entries) of how it got there. Use this before presenting resource-specific facts to a patient — surfaces curation_state and quality_score so the agent can say not just WHAT the record says but WHY it says it. Redacted, audited.",
         tier: "read",
         handler: ({ input, headers }) =>
           this.compiledTruth(
@@ -1185,7 +1185,7 @@ export class FHIRTools {
         name: "search",
         title: "Search Health Records",
         description:
-          "ChatGPT-connector-compatible search over the tenant's FHIR records. Query is a FHIR search string (e.g. 'Observation?code=4548-4' or 'Patient?name=smith'); bare resource type works too. Returns compact results: id, title, url. Reads are PHI-redacted and audit-logged server-side.",
+          "Search the tenant's FHIR records with a FHIR search string (e.g. 'Observation?code=4548-4' or 'Patient?name=smith'); a bare resource type returns records of that type. Returns up to 50 matches, each with an id ('ResourceType/id') and a short title. Records are PHI-redacted and each read is audit-logged.",
         tier: "read",
         handler: ({ input, headers }) =>
           this.connectorSearch(input.query as string, headers),
@@ -1205,7 +1205,7 @@ export class FHIRTools {
         name: "fetch",
         title: "Fetch Health Record",
         description:
-          "ChatGPT-connector-compatible fetch of one FHIR resource by id ('ResourceType/id', as returned by search). Returns the full document (PHI-redacted server-side) with metadata.",
+          "Fetch one FHIR resource by id ('ResourceType/id', as returned by search). Returns the resource as JSON text with its id, a short title, its resource type and its last-updated time. The resource is PHI-redacted and the read is audit-logged.",
         tier: "read",
         handler: ({ input, headers }) =>
           this.connectorFetch(input.id as string, headers),
