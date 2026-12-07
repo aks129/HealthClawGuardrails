@@ -58,6 +58,7 @@ on purpose; they must be byte-identical.
 | `CAREAGENTS_CONSENT_URL` | `https://careagents.cloud/authorize` | **set last**, after #670 is deployed; switches the MCP audience from the demo policy to the consent surface |
 | `INTERNAL_TOKEN_MINT_SECRET` | already set | also keys the consent handoff |
 | `READ_AUTH_ENABLED` | already `true`; confirm by observation, not by reading the config | spec §10.2 |
+| `REDIS_URL` | the shared Redis | required at production boot (`r6/runtime_config.py:230`): registered clients, codes and refresh tokens live there (`r6/oauth.py:513-521`), so without it each worker has its own and a code issued by one is unknown to the next |
 
 **MCP server (`mcp-server` service)**
 
@@ -70,7 +71,7 @@ on purpose; they must be byte-identical.
 | `FHIR_BASE_URL` | Flask's internal base ending in `/r6/fhir` (already set) |
 | `MCP_AUTH_TOKEN` | already set; stays |
 | `MCP_OAUTH_ENABLED` | **unset until §4** |
-| `TRUST_PROXY_HOPS` | the platform's exact proxy hop count, read off the `X-Forwarded-For` chain the server sees on staging; unset trusts none |
+| `TRUST_PROXY_HOPS` | the platform's exact proxy hop count, read off the `X-Forwarded-For` chain the server sees on staging (§8.4); unset trusts none |
 | `RATE_LIMIT_PREAUTH_MAX`, `RATE_LIMIT_MAX`, `MCP_INTROSPECTION_MAX` | optional; default 1200 and 120 requests a minute, and 300 introspection calls a minute for the whole process; anything but a positive integer refuses to start |
 
 The server refuses to start with `MCP_OAUTH_ENABLED=true` and any of the
@@ -117,7 +118,10 @@ caller choose its own address; anything but 0 to 3 refuses to start. IPv6 caller
    `oauth.enabled: true`.
 2. Run the walkthrough against production with the demo policy
    (`CAREAGENTS_CONSENT_URL` still unset on Flask):
-   `MCP_URL=https://mcp.healthclaw.io/mcp MCP_AUTH_TOKEN=<static> bash services/agent-orchestrator/qa/oauth-walkthrough.sh`.
+   `MCP_URL=https://mcp.healthclaw.io/mcp ENGINE_BASE_URL=<the MCP server's FHIR_BASE_URL> MCP_AUTH_TOKEN=<static> bash services/agent-orchestrator/qa/oauth-walkthrough.sh`.
+   `ENGINE_BASE_URL` is required once the every-tool walkthrough (#1202) is
+   on `main`: the script scans every answer for the engine's address and
+   fails when it was not told what to look for.
    Exit 0 is the gate. Exit 1 names the guarantee that broke; stop there.
 3. Set `CAREAGENTS_CONSENT_URL` on Flask. From now on the MCP audience sends
    a browser to careagents.cloud to decide.
@@ -198,3 +202,134 @@ Rules that follow from the table:
 - **The browser path is the one to watch.** An agent driving the consumer
   app through a signed-in browser reads what that account can read. The
   consumer app's own consent and beta flags govern that, not this runbook.
+
+## 8. A second, listing deployment of the same image
+
+The alternative to enabling OAuth on `mcp.healthclaw.io` in §4: run a second
+service from the same MCP server image, on its own hostname, as the only
+signed-in (OAuth) path. The first service is untouched and keeps the static
+token. Choose one or the other. The engine mints for exactly one MCP
+audience (`r6/oauth.py:87`, one `MCP_CANONICAL_RESOURCE`), so OAuth can be
+live on one MCP hostname at a time; serving two needs engine multi-audience,
+which is not built.
+
+Why a separate process and not a second hostname on the first one: each
+process compares a token's `aud` with its own single resource
+(`introspect` in `services/agent-orchestrator/src/index.ts`, which the
+references below call `index.ts`), and accepts an OAuth token only when the request
+`Host` is that resource's host (`hostIsCanonical`, `index.ts:409`). A token
+minted for one service is refused by the other.
+
+### 8.1 Variables
+
+**Listing MCP service** (new). Every value below is checked at boot; a bad
+one refuses to start and names the variable, never the value
+(`index.ts:1452-1558`).
+
+| Variable | Value |
+|---|---|
+| `MCP_CANONICAL_RESOURCE` | the listing hostname's resource, e.g. `https://<listing host>/mcp`, in canonical form (lowercase, no port, query, fragment or trailing slash). Choose it before anyone connects: tokens carry it as their audience, so a later change invalidates every token issued and every connector a person has saved |
+| `MCP_AUTHORIZATION_SERVER` | the engine's `OAUTH_ISSUER`, character for character, no trailing slash. Required once `MCP_OAUTH_ENABLED` is on; unset, the metadata would name the default issuer |
+| `MCP_RESOURCE_NAME` | the name shown for the resource, 1 to 80 characters, no control characters |
+| `MCP_RESOURCE_DOCUMENTATION` | an absolute https URL of a human-readable page (privacy or documentation) |
+| `MCP_SERVER_NAME` | the `serverInfo.name` and `/health` `service`, a lowercase identifier (`a-z 0-9 . _ -`, up to 64) |
+| `MCP_INTROSPECTION_CLIENT_ID`, `MCP_INTROSPECTION_CLIENT_SECRET` | the same pair as the engine's |
+| `INTERNAL_TOKEN_MINT_SECRET` | the same value as the engine's |
+| `FHIR_BASE_URL` | the engine's internal base ending in `/r6/fhir` |
+| `MCP_AUTH_TOKEN` | **a new random value, not the first service's.** The image sets `NODE_ENV=production`, so the server will not boot without one (`index.ts:1452`). A caller holding it reaches every tool, and the tenant is whatever `X-Tenant-Id` it sends (`index.ts:779`). Nobody needs it on this service: keep it only in the service's variables, never in a password manager, a harness vault or a note |
+| `MCP_OAUTH_ENABLED` | unset for the first deploy; `true` after §8.3 step 3 |
+| `TRUST_PROXY_HOPS` | 0 to 3, from §8.4. Unset trusts no forwarded address, so every caller behind the proxy shares one bucket; above 3 or malformed refuses to start (`index.ts:477-487`) |
+| `RATE_LIMIT_PREAUTH_MAX` | optional, default 1200 a minute per client address, before the credential check |
+| `RATE_LIMIT_MAX` | optional, default 120 a minute per tenant (OAuth) or per address (static token) |
+| `MCP_INTROSPECTION_MAX` | optional, default 300 introspection calls a minute for the whole process; past it the caller gets 429, not a call to the engine |
+
+The three limits are positive integers or the service refuses to start
+(`assertRateLimitConfigured`, `index.ts:1540`; defaults at `index.ts:497-501`). Counts are per process: with more than one replica,
+each holds its own buckets.
+
+**First MCP service** (`mcp.healthclaw.io`). `MCP_OAUTH_ENABLED` stays
+unset. Remove `MCP_CANONICAL_RESOURCE` if §2 and §3 set it: left in place,
+the service publishes metadata for an audience the engine no longer mints
+for. Without it the service stays on the static token, with no metadata and
+a bare `Bearer` challenge. It still needs its own
+`TRUST_PROXY_HOPS` (§8.4) and a redeploy to stop being one shared bucket.
+
+**Engine.** The rest of §2's Flask table applies unchanged (`OAUTH_ISSUER`,
+`MCP_OAUTH_DEMO_TENANT`, the introspection pair). `MCP_CANONICAL_RESOURCE`
+is the listing service's value, not the first service's. `REDIS_URL` is required at production boot (§2).
+`CAREAGENTS_CONSENT_URL` stays unset until the demo-policy walkthrough in
+§8.3 passes, as in §4.
+
+### 8.2 One staged commit for both MCP services
+
+Deploy both MCP services from the same staged directory of the same commit,
+the way CareAgents' web and worker are deployed together, so the two
+hostnames never run different code. Then compare:
+
+```bash
+curl -s https://mcp.healthclaw.io/health | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["version"], d["service"], d["oauth"])'
+curl -s https://<listing host>/health   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["version"], d["service"], d["oauth"])'
+```
+
+`version` must match. It comes from `package.json` (`index.ts:34`), so it
+moves only when the package version is bumped: equal versions are
+necessary, not proof of the same commit. Record the commit you staged from
+and check that both services' latest deployment came from that stage.
+`service` differs by design when `MCP_SERVER_NAME` is set. Neither answer
+carries the engine's address.
+
+### 8.3 Order
+
+1. DNS for the listing hostname to the new service, verified over DoH as in
+   §1. Until it answers from the service, the metadata and the enriched
+   challenge are served only for that `Host`, so nothing can connect.
+2. Engine variables (§8.1), then the listing service with
+   `MCP_OAUTH_ENABLED` unset. `/health` shows `oauth.enabled: false`; an
+   unauthenticated `initialize` to `https://<listing host>/mcp` is 401 with
+   `resource_metadata` in the challenge.
+3. Set `MCP_OAUTH_ENABLED=true` and redeploy. Run the walkthrough with the
+   demo policy (`CAREAGENTS_CONSENT_URL` still unset on the engine):
+
+   ```bash
+   MCP_URL=https://<listing host>/mcp \
+   ENGINE_BASE_URL=<the listing service's FHIR_BASE_URL> \
+   bash services/agent-orchestrator/qa/oauth-walkthrough.sh
+   ```
+
+   Leave `MCP_AUTH_TOKEN` out: the static-token row is optional, and this
+   service's token is not to be copied out of its variables. Exit 0 is the
+   gate. The every-tool form of the script and its `ENGINE_BASE_URL` scan
+   come with #1202.
+4. Set `CAREAGENTS_CONSENT_URL` on the engine, then the end-user run in §4
+   step 4 with the listing URL.
+
+Rollback is §5 on the listing service: `MCP_OAUTH_ENABLED=false` and
+redeploy. The first service is unaffected throughout.
+
+### 8.4 Measure the proxy before setting `TRUST_PROXY_HOPS`
+
+Express believes exactly `TRUST_PROXY_HOPS` entries of `X-Forwarded-For`,
+counted from the right. Too low and callers share the proxy's bucket; too
+high and a caller writes its own address. Measure on staging; it needs the
+staging-only forwarded-chain logging in #1213 item 3, which is not built yet.
+Do this on each MCP service, the first one too.
+
+1. With no client-supplied `X-Forwarded-For`, record how many entries
+   arrive (call it N).
+2. Send one planted entry (`X-Forwarded-For: 203.0.113.7`). The count must be
+   N+1, and the entry N from the right must be your real egress address,
+   never the planted one. Repeat with two planted entries.
+3. Record the socket peer address and its range.
+4. Repeat steps 1 to 3 through every way in: the custom domain, the
+   platform hostname, and the private network if anything calls the service
+   over it.
+5. Note whether IPv6 clients arrive and how they are written, and any other
+   client-address header the platform adds.
+6. Note how many distinct addresses real connector traffic comes from. If it
+   is few, many users share one pre-auth bucket (#1213 item 1).
+7. Note the replica count; buckets are per process.
+
+If N differs between ways in, set the smallest value seen. Set it,
+redeploy, and re-test: a flood from one client with a forged prefix gets
+429 while a second client keeps getting 200, and `/health` keeps answering
+throughout.
