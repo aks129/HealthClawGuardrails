@@ -1,0 +1,696 @@
+{
+  "resourceType": "Bundle",
+  "type": "transaction",
+  "meta": {
+    "tag": [
+      {
+        "system": "http://example.org/fhir/demo-tag",
+        "code": "SYNTHETIC",
+        "display": "Synthetic demo data - not real patient information"
+      }
+    ]
+  },
+  "entry": [
+    {
+      "fullUrl": "urn:uuid:Patient-pat-maria-001",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "pat-maria-001",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "identifier": [
+          {
+            "system": "http://example.org/synthetic-mrn",
+            "value": "SYN-MARIA-001"
+          },
+          {
+            "system": "http://hl7.org/fhir/sid/us-ssn",
+            "value": "900-01-0000"
+          }
+        ],
+        "active": true,
+        "name": [
+          {
+            "use": "official",
+            "family": "Fakename",
+            "given": [
+              "Maria"
+            ]
+          }
+        ],
+        "telecom": [
+          {
+            "system": "phone",
+            "value": "555-0101",
+            "use": "home"
+          }
+        ],
+        "gender": "female",
+        "birthDate": "1968-04-12",
+        "address": [
+          {
+            "line": [
+              "100 Example Lane"
+            ],
+            "city": "Springfield",
+            "state": "IL",
+            "postalCode": "62701",
+            "country": "US"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Patient/pat-maria-001"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Condition-cond-maria-t2dm",
+      "resource": {
+        "resourceType": "Condition",
+        "id": "cond-maria-t2dm",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "clinicalStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-ver-status",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/condition-category",
+                "code": "problem-list-item"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "44054006",
+              "display": "Type 2 diabetes mellitus"
+            }
+          ],
+          "text": "Type 2 diabetes mellitus"
+        },
+        "subject": {
+          "reference": "Patient/pat-maria-001"
+        },
+        "onsetDateTime": "2019-03-01"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Condition/cond-maria-t2dm"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Condition-cond-maria-htn",
+      "resource": {
+        "resourceType": "Condition",
+        "id": "cond-maria-htn",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "clinicalStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-ver-status",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/condition-category",
+                "code": "problem-list-item"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "38341003",
+              "display": "Essential hypertension"
+            }
+          ],
+          "text": "Essential hypertension"
+        },
+        "subject": {
+          "reference": "Patient/pat-maria-001"
+        },
+        "onsetDateTime": "2017-06-15"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Condition/cond-maria-htn"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:MedicationRequest-med-maria-metformin",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-maria-metformin",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "active",
+        "intent": "order",
+        "medicationCodeableConcept": {
+          "coding": [
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "861004",
+              "display": "Metformin hydrochloride 1000 MG Oral Tablet"
+            }
+          ],
+          "text": "Metformin hydrochloride 1000 MG Oral Tablet"
+        },
+        "subject": {
+          "reference": "Patient/pat-maria-001"
+        },
+        "authoredOn": "@@D-183@@",
+        "dosageInstruction": [
+          {
+            "text": "1000 mg by mouth twice daily with meals",
+            "timing": {
+              "repeat": {
+                "frequency": 2,
+                "period": 1,
+                "periodUnit": "d"
+              }
+            }
+          }
+        ],
+        "dispenseRequest": {
+          "numberOfRepeatsAllowed": 3,
+          "quantity": {
+            "value": 180,
+            "unit": "tablet"
+          },
+          "expectedSupplyDuration": {
+            "value": 90,
+            "unit": "days",
+            "system": "http://unitsofmeasure.org",
+            "code": "d"
+          },
+          "validityPeriod": {
+            "start": "@@D-183@@",
+            "end": "@@D+182@@"
+          }
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "MedicationRequest/med-maria-metformin"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:MedicationRequest-med-maria-lisinopril",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-maria-lisinopril",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "active",
+        "intent": "order",
+        "medicationCodeableConcept": {
+          "coding": [
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "314077",
+              "display": "Lisinopril 20 MG Oral Tablet"
+            }
+          ],
+          "text": "Lisinopril 20 MG Oral Tablet"
+        },
+        "subject": {
+          "reference": "Patient/pat-maria-001"
+        },
+        "authoredOn": "@@D-95@@",
+        "dosageInstruction": [
+          {
+            "text": "20 mg by mouth once daily",
+            "timing": {
+              "repeat": {
+                "frequency": 1,
+                "period": 1,
+                "periodUnit": "d"
+              }
+            }
+          }
+        ],
+        "dispenseRequest": {
+          "numberOfRepeatsAllowed": 3,
+          "quantity": {
+            "value": 90,
+            "unit": "tablet"
+          },
+          "expectedSupplyDuration": {
+            "value": 90,
+            "unit": "days",
+            "system": "http://unitsofmeasure.org",
+            "code": "d"
+          },
+          "validityPeriod": {
+            "start": "@@D-95@@",
+            "end": "@@D+270@@"
+          }
+        },
+        "note": [
+          {
+            "text": "REFILL DUE: last fill 2026-08-28 (90-day supply); refill window opens 2026-11-21."
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "MedicationRequest/med-maria-lisinopril"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:MedicationRequest-med-maria-atorvastatin",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-maria-atorvastatin",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "active",
+        "intent": "order",
+        "medicationCodeableConcept": {
+          "coding": [
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "617312",
+              "display": "Atorvastatin 40 MG Oral Tablet"
+            }
+          ],
+          "text": "Atorvastatin 40 MG Oral Tablet"
+        },
+        "subject": {
+          "reference": "Patient/pat-maria-001"
+        },
+        "authoredOn": "@@D-72@@",
+        "dosageInstruction": [
+          {
+            "text": "40 mg by mouth once daily at bedtime",
+            "timing": {
+              "repeat": {
+                "frequency": 1,
+                "period": 1,
+                "periodUnit": "d"
+              }
+            }
+          }
+        ],
+        "dispenseRequest": {
+          "numberOfRepeatsAllowed": 3,
+          "quantity": {
+            "value": 90,
+            "unit": "tablet"
+          },
+          "expectedSupplyDuration": {
+            "value": 90,
+            "unit": "days",
+            "system": "http://unitsofmeasure.org",
+            "code": "d"
+          },
+          "validityPeriod": {
+            "start": "@@D-72@@",
+            "end": "@@D+293@@"
+          }
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "MedicationRequest/med-maria-atorvastatin"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Observation-obs-maria-hba1c",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-maria-hba1c",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "4548-4",
+              "display": "Hemoglobin A1c/Hemoglobin.total in Blood"
+            }
+          ],
+          "text": "Hemoglobin A1c/Hemoglobin.total in Blood"
+        },
+        "subject": {
+          "reference": "Patient/pat-maria-001"
+        },
+        "effectiveDateTime": "@@D-47@@",
+        "valueQuantity": {
+          "value": 7.8,
+          "unit": "%",
+          "system": "http://unitsofmeasure.org",
+          "code": "%"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/obs-maria-hba1c"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Observation-obs-maria-hba1c-prev",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-maria-hba1c-prev",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "4548-4",
+              "display": "Hemoglobin A1c/Hemoglobin.total in Blood"
+            }
+          ],
+          "text": "Hemoglobin A1c/Hemoglobin.total in Blood"
+        },
+        "subject": {
+          "reference": "Patient/pat-maria-001"
+        },
+        "effectiveDateTime": "@@D-144@@",
+        "valueQuantity": {
+          "value": 8.2,
+          "unit": "%",
+          "system": "http://unitsofmeasure.org",
+          "code": "%"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/obs-maria-hba1c-prev"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Observation-obs-maria-bp",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-maria-bp",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "85354-9",
+              "display": "Blood pressure panel"
+            }
+          ],
+          "text": "Blood pressure"
+        },
+        "subject": {
+          "reference": "Patient/pat-maria-001"
+        },
+        "effectiveDateTime": "@@D-26@@",
+        "component": [
+          {
+            "code": {
+              "coding": [
+                {
+                  "system": "http://loinc.org",
+                  "code": "8480-6",
+                  "display": "Systolic blood pressure"
+                }
+              ]
+            },
+            "valueQuantity": {
+              "value": 148,
+              "unit": "mmHg",
+              "system": "http://unitsofmeasure.org",
+              "code": "mm[Hg]"
+            }
+          },
+          {
+            "code": {
+              "coding": [
+                {
+                  "system": "http://loinc.org",
+                  "code": "8462-4",
+                  "display": "Diastolic blood pressure"
+                }
+              ]
+            },
+            "valueQuantity": {
+              "value": 92,
+              "unit": "mmHg",
+              "system": "http://unitsofmeasure.org",
+              "code": "mm[Hg]"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/obs-maria-bp"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:AllergyIntolerance-allergy-maria-penicillin",
+      "resource": {
+        "resourceType": "AllergyIntolerance",
+        "id": "allergy-maria-penicillin",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "clinicalStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "type": "allergy",
+        "category": [
+          "medication"
+        ],
+        "criticality": "high",
+        "code": {
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "91936005",
+              "display": "Allergy to penicillin"
+            }
+          ],
+          "text": "Allergy to penicillin"
+        },
+        "patient": {
+          "reference": "Patient/pat-maria-001"
+        },
+        "reaction": [
+          {
+            "manifestation": [
+              {
+                "text": "Hives"
+              }
+            ],
+            "severity": "moderate"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "AllergyIntolerance/allergy-maria-penicillin"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Coverage-cov-maria",
+      "resource": {
+        "resourceType": "Coverage",
+        "id": "cov-maria",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "active",
+        "type": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+              "code": "HIP",
+              "display": "health insurance plan policy"
+            }
+          ]
+        },
+        "subscriber": {
+          "reference": "Patient/pat-maria-001"
+        },
+        "beneficiary": {
+          "reference": "Patient/pat-maria-001"
+        },
+        "subscriberId": "SYN-9000001",
+        "relationship": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/subscriber-relationship",
+              "code": "self"
+            }
+          ]
+        },
+        "period": {
+          "start": "@@D-180@@",
+          "end": "@@D+545@@"
+        },
+        "payor": [
+          {
+            "display": "Synthetic Health Plan (FAKE)"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Coverage/cov-maria"
+      }
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "wso2-fhir-server-healthclaw-guardrails-qa",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Asserts the WSO2 FHIR Server example against the running stack",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.62.1"
+  }
+}

@@ -132,6 +132,73 @@ curl http://localhost:5000/r6/fhir/health | python -m json.tool
 
 ---
 
+## WSO2 FHIR Server
+
+[WSO2 FHIR Server](https://github.com/wso2/fhir-server) is a Go, Postgres-backed
+FHIR R4 server (Apache-2.0). Its base path is `/fhir/r4`. The default
+configuration needs no auth. A complete, runnable setup is in
+[examples/wso2-fhir-server-healthclaw-guardrails](examples/wso2-fhir-server-healthclaw-guardrails/),
+which builds the server from its GitHub repository (`main` by default).
+
+### Environment variables
+
+```
+FHIR_UPSTREAM_URL=http://localhost:9090/fhir/r4
+FHIR_LOCAL_BASE_URL=http://localhost:5000/r6/fhir
+READ_AUTH_ENABLED=true
+```
+
+Under Docker Compose the upstream URL is the service name, for example
+`http://fhir-server:9090/fhir/r4`. The proxy sends no credential to the server.
+
+### Verify the connection
+
+```bash
+curl http://localhost:5000/r6/fhir/health | python -m json.tool
+# "mode": "upstream"
+# "checks": {"upstream": {"status": "connected", "software": "WSO2 FHIR Server",
+#                         "fhir_version": "4.0.1", ...}}
+```
+
+Check `mode` first. If it reads `local`, the proxy is serving its own SQLite
+store and nothing you read is from the WSO2 server.
+
+### Limitations with WSO2 FHIR Server upstream
+
+- Patient search by name does not work through HealthClaw. The guardrail layer
+  forwards only the parameters in its supported list (`patient`, `code`,
+  `status`, `_lastUpdated`, `_count`, `_sort`, `_summary`, `_id`). `name`,
+  `given` and `family` are ignored: by default the search returns every
+  Patient with a warning entry naming the ignored parameter, and with
+  `Prefer: handling=strict` it answers 400. `name:contains` is refused as an
+  unsupported modifier. Read by id (`Patient/{id}`) instead.
+- `Observation/$lastn` is forwarded to the server. A server without `$lastn`
+  answers 404 or 501, and that status reaches the caller; it is not turned into
+  an empty Bundle.
+- `Patient/$everything` is not exposed by HealthClaw. Call it on the server
+  directly if you need it, outside the guardrails.
+- Upstream data is not partitioned by tenant or patient. A caller with a valid
+  token for any tenant can read any patient the server holds. The cross-tenant
+  protection is the binding of each token to one tenant. See
+  [Limitations with SmartHealthConnect upstream](#limitations-with-smarthealthconnect-upstream).
+
+### `$lastn` and `$stats` in upstream mode
+
+Both used to read only HealthClaw's local store and returned an empty result
+over any upstream. They now behave as follows when `FHIR_UPSTREAM_URL` is set:
+
+- `$lastn` is forwarded to the server (`patient`, `code`, `max`). Entries are
+  redacted, carry HealthClaw's own `fullUrl`, and the read is audited.
+- `$stats` searches the server for the Observations (`patient`, `code`,
+  `_count=1000`), re-applies both filters to what comes back, and returns only
+  the aggregate (`count`, `min`, `max`, `mean`, `unit`). If the search matches
+  more than 999 Observations the request is refused with 422 `too-costly`
+  rather than summarising a partial page. Narrow it with `patient` or `code`.
+- An upstream error on either one surfaces with its real status as a sanitized
+  OperationOutcome, and is audited as a failure.
+
+---
+
 ## Tested upstream servers (no auth required)
 
 | Server | `FHIR_UPSTREAM_URL` |
@@ -141,3 +208,4 @@ curl http://localhost:5000/r6/fhir/health | python -m json.tool
 | HAPI FHIR R5 (public) | `https://hapi.fhir.org/baseR5` |
 | SmartHealthConnect (local) | `http://localhost:8000/fhir` |
 | Local HAPI Docker | `http://localhost:8080/fhir` |
+| WSO2 FHIR Server (local) | `http://localhost:9090/fhir/r4` |
