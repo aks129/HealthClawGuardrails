@@ -385,6 +385,38 @@ describe("a signed-in result does not carry the engine's address", () => {
       `${BASE}/mcp-apps/care-gaps/?tenant_id=${TENANT}`
     );
   });
+
+  // The listed descriptions name what a signed-in result holds; the strip
+  // above must leave those parts in. MUTATION: delete `metadata` from the
+  // connectorFetch result, or drop every Parameters `parameter` in
+  // withoutEngineAddress, and this goes red.
+  test("a signed-in result carries what its description names", async () => {
+    const LAST_UPDATED = "2026-01-02T03:04:05Z";
+    const engine = mockFetch.getMockImplementation()!;
+    mockFetch.mockImplementation(async (url: string, init: Record<string, any> = {}) => {
+      if (url !== `${BASE}/Patient/p-1`) return engine(url, init);
+      calls.push({ url, init });
+      return respond(200, { ...PATIENT, meta: { lastUpdated: LAST_UPDATED } });
+    });
+    const fetched = (await result("fetch")).value;
+    expect(fetched.id).toBe("Patient/p-1");
+    expect(fetched.title).toBe("Patient: p-1");
+    expect(fetched.metadata).toEqual({ resourceType: "Patient", lastUpdated: LAST_UPDATED });
+    expect(JSON.parse(fetched.text).meta.lastUpdated).toBe(LAST_UPDATED);
+
+    // The engine's citation and disclaimer reach the model unchanged.
+    const parameter = [
+      {
+        name: "detail",
+        valueString: JSON.stringify([
+          { rule_id: "bp-screening", citation: { url: "https://www.uspreventiveservicestaskforce.org/x" }, last_done: "2026-03-01" },
+        ]),
+      },
+      { name: "disclaimer", valueString: "Not a diagnosis or a directive." },
+    ];
+    careGapsAnswer = { status: 200, body: { resourceType: "Parameters", parameter } };
+    expect((await result("care_gaps")).value.parameter).toEqual(parameter);
+  });
 });
 
 describe("search lists records, not the engine's notes about the search", () => {

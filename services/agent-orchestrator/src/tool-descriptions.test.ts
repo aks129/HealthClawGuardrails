@@ -14,13 +14,17 @@
  * `search` description and the banned-phrase test goes red, naming it.
  */
 jest.mock("node-fetch", () => jest.fn());
+import fetch from "node-fetch";
 import { FHIRTools } from "./tools";
+
+const mockFetch = fetch as unknown as jest.Mock;
 
 const LISTED = ["care_gaps", "fetch", "fhir_read", "fhir_search", "search"];
 
 // Another product's name, an instruction to the model, a promise the
 // signed-in result does not keep, and a credential the read path does not
-// hand out.
+// hand out. Matched case-insensitively as substrings, so "use this" in plain
+// prose is refused too: a listed description describes, it does not instruct.
 const BANNED_PHRASES = ["ChatGPT", "Use this", "resourceUri", "mints"];
 
 // Partner and source names other tool descriptions in this server carry.
@@ -81,5 +85,47 @@ describe("descriptions of the tools listed on the signed-in path", () => {
       }
     }
     expect(found).toEqual([]);
+  });
+
+  // Standard 8: a wording change does not drop the decision-support posture.
+  // MUTATION: delete the last sentence of the care_gaps description and this
+  // goes red.
+  it("care_gaps says it is decision support, not a diagnosis or directive", () => {
+    expect(listedDescriptions().get("care_gaps")).toContain(
+      "Decision support, not a diagnosis or directive."
+    );
+  });
+});
+
+describe("the result cap a search description states", () => {
+  // The number in the description and the `_count` the request carries have
+  // one owner, MAX_RESULT_ENTRIES: the test reads both and compares them, so
+  // neither can move alone. The engine may add a warning entry about the
+  // search itself, so the descriptions speak of records requested.
+  // MUTATION: raise MAX_RESULT_ENTRIES to 60, or write "at most 40" in either
+  // description, and the row for that tool goes red.
+  const bundle = { resourceType: "Bundle", type: "searchset", total: 0, entry: [] };
+  const CALLS: Array<[string, Record<string, unknown>]> = [
+    ["fhir_search", { resource_type: "Observation", _count: 999 }],
+    ["search", { query: "Observation?_count=999" }],
+  ];
+
+  test.each(CALLS)("%s requests the number its description names", async (name, input) => {
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => bundle,
+      text: async () => JSON.stringify(bundle),
+    });
+    const stated = /at most (\d+)/.exec(listedDescriptions().get(name) ?? "");
+    expect(stated).not.toBeNull();
+
+    const tools = new FHIRTools("http://engine.descriptions.test/r6/fhir");
+    await tools.executeTool(name, input, { "x-tenant-id": "t", "x-step-up-token": "s" });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const sent = new URL(mockFetch.mock.calls[0][0] as string).searchParams.get("_count");
+    expect(sent).toBe(stated![1]);
   });
 });

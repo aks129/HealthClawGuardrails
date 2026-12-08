@@ -296,15 +296,15 @@ Tool names use underscores (not dots) for Claude Desktop / MCP client compatibil
 | `fhir_stats` | Observation statistics (count/min/max/mean) |
 | `fhir_lastn` | Most recent N observations per code |
 | `fhir_interpret_labs` | Lab reference-range interpretation (`$interpret`) — decision support, not diagnosis |
-| `care_gaps` | Preventive-care gaps (`$care-gaps`) — screenings/immunizations that may be due, from the patient's own records |
+| `care_gaps` | Preventive-care gaps (`$care-gaps`) — what the guideline recommends for each screening or vaccine, with its citation where one is on file, and whether the connected records hold a matching entry in time. Decision support, not a diagnosis or directive |
 | `guardrail_conformance` | Run the guardrail conformance self-test — graded A–F scorecard across all seven properties |
 | `fhir_permission_evaluate` | R6 Permission access control evaluation |
 | `fhir_subscription_topics` | List available SubscriptionTopics |
 | `questionnaire_populate` | SDC `$populate` — pre-fill a Questionnaire for a subject |
 | `curatr_evaluate` | Evaluate a FHIR resource for data quality issues |
 | `action_status` | Poll a real-world action (call/SMS) |
-| `search` | ChatGPT-connector-compatible search — thin wrapper over `fhir_search`, returns compact `{id, title, url}` results |
-| `fetch` | ChatGPT-connector-compatible fetch by `ResourceType/id` — thin wrapper over `fhir_read`, returns `{id, title, text, url, metadata}` |
+| `search` | Search by FHIR search string over the same endpoint as `fhir_search`; requests at most 50 matches, each `{id, title}` plus `url` on the token path (the signed-in path omits `url`). Redacted and audited by the engine |
+| `fetch` | Fetch one record by `ResourceType/id` over the same endpoint as `fhir_read`; returns `{id, title, text, metadata}` plus `url` on the token path (the signed-in path omits `url`). Redacted and audited by the engine |
 
 **Write tools** (require step-up token):
 

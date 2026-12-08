@@ -479,7 +479,7 @@ export class FHIRTools {
         name: "fhir_search",
         title: "Search FHIR Resources",
         description:
-          "Search for FHIR resources. Supports FHIR R4 US Core v9 stable resources and FHIR R6 ballot3 experimental resources. Supports patient, code, status, _lastUpdated, _count, _sort parameters. Returns a redacted Bundle of at most 50 entries.",
+          "Search for FHIR resources. Supports FHIR R4 US Core v9 stable resources and FHIR R6 ballot3 experimental resources. Supports patient, code, status, _lastUpdated, _count, _sort parameters. Returns a redacted Bundle, requesting at most 50 records per page.",
         tier: "read",
         handler: ({ input, headers }) =>
           this.searchResources(
@@ -720,7 +720,7 @@ export class FHIRTools {
         name: "care_gaps",
         title: "Preventive Care Gaps",
         description:
-          "For seven preventive screenings and vaccines (blood pressure, cholesterol, diabetes A1c, colorectal, cervical and breast cancer screening, flu vaccine), returns what the published guideline (USPSTF, CDC/ACIP or ADA) states for the age and sex group the record shows, quoted with its source where a citation is on file, and whether the connected records hold a matching entry within the guideline's interval, with its date. Reads only the connected records.",
+          "For preventive screenings and vaccines (blood pressure, cholesterol, diabetes A1c, colorectal, cervical and breast cancer screening, flu vaccine), returns what the published guideline (USPSTF, CDC/ACIP or ADA) recommends for the age and sex the record shows, with the guideline's citation where one is on file, and whether the connected records hold a matching entry within the guideline's interval, with its date. Decision support, not a diagnosis or directive.",
         tier: "read",
         handler: ({ input, headers, tenantId }) =>
           this.careGaps(input.subject as string | undefined, headers, tenantId),
@@ -1185,7 +1185,7 @@ export class FHIRTools {
         name: "search",
         title: "Search Health Records",
         description:
-          "Search the tenant's FHIR records with a FHIR search string (e.g. 'Observation?code=4548-4' or 'Patient?name=smith'); a bare resource type returns records of that type. Returns up to 50 matches, each with an id ('ResourceType/id') and a short title. Records are PHI-redacted and each read is audit-logged.",
+          "Search the tenant's FHIR records with a FHIR search string (e.g. 'Observation?code=4548-4' or 'Patient?name=smith'); a bare resource type returns records of that type. Requests at most 50 matches; each result has an id ('ResourceType/id') and a title. Records are PHI-redacted and the search is audit-logged.",
         tier: "read",
         handler: ({ input, headers }) =>
           this.connectorSearch(input.query as string, headers),
@@ -1205,7 +1205,7 @@ export class FHIRTools {
         name: "fetch",
         title: "Fetch Health Record",
         description:
-          "Fetch one FHIR resource by id ('ResourceType/id', as returned by search). Returns the resource as JSON text with its id, a short title, its resource type and its last-updated time. The resource is PHI-redacted and the read is audit-logged.",
+          "Fetch one FHIR resource by id ('ResourceType/id', as returned by search). Returns the resource as JSON text with its id, a title, its resource type and, when the record carries one, its last-updated time. The resource is PHI-redacted and the read is audit-logged.",
         tier: "read",
         handler: ({ input, headers }) =>
           this.connectorFetch(input.id as string, headers),
