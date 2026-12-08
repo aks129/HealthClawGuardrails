@@ -410,6 +410,36 @@ describe("RATE_LIMIT_MAX and RATE_LIMIT_PREAUTH_MAX", () => {
     ).toThrow(/^RATE_LIMIT_MAX and RATE_LIMIT_PREAUTH_MAX must be/);
   });
 
+  it("a malformed ceiling loaded outside boot says so once, naming the variable, not the value", () => {
+    // MUTATION: remove the load-time warning loop -> red.
+    const saved = process.env.RATE_LIMIT_MAX;
+    process.env.RATE_LIMIT_MAX = "12o-secret-syn";
+    let copy: typeof import("./index") | undefined;
+    try {
+      jest.isolateModules(() => {
+        copy = require("./index") as typeof import("./index");
+      });
+    } finally {
+      process.env.RATE_LIMIT_MAX = saved;
+    }
+    copy!.closeMCPServerForTests();
+    const lines = rateLimitLines();
+    expect(lines).toEqual([
+      `[rate-limit] RATE_LIMIT_MAX is not a positive integer; using the default, ${index.RATE_LIMIT_DEFAULTS.RATE_LIMIT_MAX}`,
+    ]);
+    expect(lines.join("\n")).not.toContain("12o-secret-syn");
+  });
+
+  it("each ceiling reached writes one line per window, naming the map and never the caller", async () => {
+    // MUTATION: drop the logSharedRefusal call on a ceiling reached -> red.
+    staticOnly();
+    const sent = await statuses(PREAUTH_MAX + 3, { xff: "203.0.113.77" });
+    expect(sent.filter((st) => st === 429).length).toBe(3);
+    const lines = rateLimitLines();
+    expect(lines).toEqual([`[rate-limit] pre-auth ceiling reached: ${PREAUTH_MAX} a minute, refused for 60 s`]);
+    expect(lines.join("\n")).not.toContain("203.0.113.77");
+  });
+
   it("a malformed ceiling keeps the default instead of refusing every request", async () => {
     // Boot refuses this; a module loaded anyway must not turn it into NaN,
     // which refused every request after each window's first.
@@ -441,6 +471,14 @@ describe("the address key", () => {
     [" 203.0.113.5 ", "203.0.113.5"],
     ["::ffff:203.0.113.5", "203.0.113.5"],
     ["::FFFF:203.0.113.5", "203.0.113.5"],
+    // The same mapped address in hex, and written out: one key, not ::/64.
+    // MUTATION: drop the ::ffff:0:0/96 fold in addressKey -> red.
+    ["::ffff:cb00:7105", "203.0.113.5"],
+    ["::ffff:102:304", "1.2.3.4"],
+    ["0:0:0:0:0:ffff:cb00:7105", "203.0.113.5"],
+    ["0:0:0:0:0:ffff:203.0.113.5", "203.0.113.5"],
+    // Not mapped: ::cb00:7105 (deprecated IPv4-compatible) stays IPv6.
+    ["::cb00:7105", "0:0:0:0::/64"],
     ["2001:db8:1:1::1", "2001:db8:1:1::/64"],
     ["2001:DB8:1:1:ffff:ffff:ffff:ffff", "2001:db8:1:1::/64"],
     ["2001:0db8:0001:0001:0000:0000:0000:0002", "2001:db8:1:1::/64"],
@@ -513,7 +551,7 @@ describe("the introspection budget is process-wide", () => {
     }
     const lines = rateLimitLines();
     expect(lines).toEqual([
-      `[rate-limit] introspection budget spent: ${INTROSPECTION_MAX} calls this window, fresh tokens refused for 60 s`,
+      `[rate-limit] introspection budget ceiling reached: ${INTROSPECTION_MAX} a minute, refused for 60 s`,
     ]);
     expect(lines.join("\n")).not.toMatch(/spen[dt]-|203\.0\.113/);
   });
