@@ -584,6 +584,9 @@ def main():
                     except ValueError:
                         pass
             look(c.data)
+            # Limits: this fails on an explicit `evaluated: false` and on no
+            # citation at all. An answer with no `evaluated` flags passes, and
+            # one cited rule is enough; it does not prove every rule is cited.
             extra = []
             if False in evaluated:
                 extra.append("the check says it was not evaluated")

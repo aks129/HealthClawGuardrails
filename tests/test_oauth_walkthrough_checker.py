@@ -47,7 +47,8 @@ class FakeServer:
                      "code": {"coding": [{"system": "http://loinc.org", "code": "2339-0"}]},
                      "effectiveDateTime": "2026-01-06T08:00:00Z"}]
         self.tools = list(TOOLS)
-        self.list_extra = {}
+        self.list_extra, self.tool_extra, self.list_message = {}, {}, None
+        self.calls = []  # (tool, arguments) for every tools/call, in order
         # Per-test changes: data[tool](args, data) -> data, and
         # result[tool](args, result) -> result, and message[tool](args) -> msg.
         self.data_hooks, self.result_hooks, self.message_hooks = {}, {}, {}
@@ -83,9 +84,12 @@ class FakeServer:
 
     def post(self, payload):
         if payload["method"] == "tools/list":
-            result = {"tools": [{"name": n} for n in self.tools], **self.list_extra}
+            if self.list_message is not None:
+                return "200", json.dumps(self.list_message)
+            result = {"tools": [{"name": n, **self.tool_extra} for n in self.tools], **self.list_extra}
             return "200", json.dumps({"jsonrpc": "2.0", "id": payload["id"], "result": result})
         name, args = payload["params"]["name"], payload["params"]["arguments"]
+        self.calls.append((name, args))
         if name in self.message_hooks:
             return "200", json.dumps(self.message_hooks[name](args))
         data = self.answer(name, args)
@@ -122,7 +126,8 @@ def run_checker(monkeypatch, tmp_path, capsys):
         out = capsys.readouterr().out
         rows = {m.group(1).rstrip(): (m.group(2), m.group(3))
                 for m in map(ROW.match, out.splitlines()) if m}
-        return code, rows, out, (tmp_path / "table.txt").read_text()
+        table = tmp_path / "table.txt"
+        return code, rows, out, table.read_text() if table.exists() else ""
     return go
 
 
@@ -290,6 +295,105 @@ def test_a_short_tenant_id_says_the_scan_did_not_run(server, run_checker):
     assert code == 1
     assert failed(rows) == {"tenant id in a URL"}, out
     assert "not scanned" in rows["tenant id in a URL"][1]
+
+
+def test_a_listed_tool_with_no_fixture_fails(server, run_checker):
+    server.tools.append("extra_tool")
+    code, rows, out, _ = run_checker(server)
+    assert code == 1
+    assert failed(rows) == {"extra_tool"}, out
+    assert "listed, but no fixture here" in rows["extra_tool"][1]
+    assert "extra_tool" not in [name for name, _ in server.calls], "an unreviewed tool was called"
+
+
+def test_a_fixture_whose_tool_is_not_listed_fails(server, run_checker):
+    server.tools.remove("care_gaps")
+    code, rows, out, _ = run_checker(server)
+    assert code == 1
+    assert failed(rows) == {"care_gaps"}, out
+    assert "has a fixture, but the server does not list it" in rows["care_gaps"][1]
+
+
+def test_an_unset_engine_address_fails_rather_than_skips(server, run_checker):
+    code, rows, out, _ = run_checker(server, engine="")
+    assert code == 1
+    assert failed(rows) == {"engine address"}, out
+    assert "ENGINE_BASE_URL is not set" in rows["engine address"][1]
+
+
+def test_an_engine_address_in_health_fails(server, run_checker):
+    server.health = json.dumps({"status": "ok", "fhirBaseUrl": ENGINE})
+    code, rows, out, _ = run_checker(server)
+    assert code == 1
+    assert failed(rows) == {"/health"}, out
+    assert "carries the engine base URL at fhirBaseUrl" in rows["/health"][1]
+
+
+def test_an_engine_address_in_the_tool_list_fails(server, run_checker):
+    server.tool_extra = {"description": f"Reads records from {ENGINE}"}
+    code, rows, out, _ = run_checker(server)
+    assert code == 1
+    assert failed(rows) == {"tools/list", "engine address"}, out
+    assert "carries the engine base URL at result.tools[].description" in rows["tools/list"][1]
+
+
+def test_a_tool_list_that_is_not_a_list_fails(server, run_checker):
+    server.list_message = {"jsonrpc": "2.0", "id": 20, "error": {"code": -32601}}
+    code, rows, out, _ = run_checker(server)
+    assert code == 1
+    assert "tools/list did not answer a tool list" in out
+    assert server.calls == []
+
+
+def test_the_tenant_id_inside_a_url_fails(server, run_checker):
+    def tenant_url(args, data):
+        data["url"] = f"https://app.example.test/t/{TENANT}/Observation/bp-1"
+        return data
+    server.data_hooks["fetch"] = tenant_url
+    code, rows, out, _ = run_checker(server)
+    assert code == 1
+    assert failed(rows) == {"fetch", "engine address"}, out
+    assert "carries the tenant id in a URL at result.content[].text<json>.url" in rows["fetch"][1]
+
+
+def test_no_patient_fails_every_row_that_needs_one(server, run_checker):
+    server.patients = []
+    code, rows, out, _ = run_checker(server)
+    assert code == 1
+    assert failed(rows) == {"fhir_search", "fhir_read", "search", "fetch", "care_gaps",
+                            "blood-pressure readings"}, out
+    assert "no Patient in the sample records" in rows["fhir_search"][1]
+
+
+def test_no_observation_fails_every_row_that_needs_one(server, run_checker):
+    server.obs = []
+    code, rows, out, _ = run_checker(server)
+    assert code == 1
+    assert failed(rows) == {"fhir_search", "fhir_read", "search", "fetch",
+                            "blood-pressure readings"}, out
+    assert "no Observation for the sample patient" in rows["fhir_search"][1]
+
+
+def test_care_gaps_names_no_subject_on_a_one_patient_tenant(server, run_checker):
+    run_checker(server)
+    assert [a for n, a in server.calls if n == "care_gaps"] == [{}]
+
+
+def test_care_gaps_names_the_subject_on_a_multi_patient_tenant(server, run_checker):
+    server.patients.append({"resourceType": "Patient", "id": "pt-synth-2", "gender": "unknown"})
+    code, rows, out, _ = run_checker(server)
+    assert [a for n, a in server.calls if n == "care_gaps"] == [{"subject": f"Patient/{PID}"}]
+    assert code == 0, out
+    assert rows["care_gaps"][1].startswith("subject named")
+
+
+def test_a_care_gap_rule_not_evaluated_fails(server, run_checker):
+    server.data_hooks["care_gaps"] = lambda args, data: {"gaps": [
+        {"rule": "bp-screening", "evaluated": False, "citation": "Synthetic guideline 2026"}]}
+    code, rows, out, _ = run_checker(server)
+    assert code == 1
+    assert failed(rows) == {"care_gaps"}, out
+    assert "the check says it was not evaluated" in rows["care_gaps"][1]
 
 
 MARKERS = ["QZX-Marker Name 7731", "QZX-marker note 8842", "QZX-marker display 9953",
