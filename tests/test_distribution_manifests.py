@@ -20,10 +20,7 @@ import re
 import tomllib
 from pathlib import Path
 
-from tests.test_docs_tool_catalogue_drift import (
-    _manifest_names,
-    _withheld_names,
-)
+from tests.manifest_helpers import manifest_names, withheld_names
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_NAME = "healthclaw-guardrails"
@@ -33,7 +30,11 @@ REGISTRY_SCHEMA = (
 REGISTRY_DESCRIPTION_MAX = 100
 
 _LOOPBACK = re.compile(r"localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]", re.I)
-_STATED_COUNT = re.compile(r"(\d+)\s+(?:MCP\s+)?tools\b", re.I)
+# A text match, not a parser: "29 tools", "29 MCP tools", "29-tool",
+# "29 MCP-tools". It misses a word between the number and "tools" ("29 hosted
+# tools"), a spelled-out number ("twenty-nine tools") and a number after the
+# word ("tools: 29"). Those still drift silently.
+_STATED_COUNT = re.compile(r"\b(\d+)[\s-]+(?:MCP[\s-]+)?tools?\b", re.I)
 
 
 def _load(rel: str) -> dict:
@@ -74,7 +75,11 @@ def _descriptions() -> dict[str, str]:
 
 
 def test_every_manifest_carries_the_mcp_server_version():
-    """MUTATION: set plugin.json `version` back to "1.0.0" -> red."""
+    """MUTATION: set each source's version to "9.9.9", one at a time ->
+    red naming that source: pyproject.toml, server.json,
+    gemini-extension.json, plugin.json, marketplace metadata, marketplace
+    plugin entry.
+    """
     source = _load("services/agent-orchestrator/package.json")["version"]
     marketplace = _load(".claude-plugin/marketplace.json")
     stated = {
@@ -97,12 +102,21 @@ def test_every_manifest_carries_the_mcp_server_version():
 def test_no_manifest_points_an_installer_at_a_loopback_url():
     """MUTATION: put `http://localhost:3001/mcp` back in plugin.json -> red.
     MUTATION: re-add a `http://localhost:3001/mcp` server to .mcp.json -> red.
+    MUTATION: gemini-extension.json `httpUrl` to a localhost URL -> red.
+    MUTATION: server.json demo remote to `http://localhost:3001/mcp` -> red.
+    MUTATION: `_plugin_server_urls()` returns {} -> red (nothing examined).
+
+    `.mcp.json` may legitimately declare no server, so only the three files
+    that must point an installer somewhere are required to contribute a URL.
     """
     urls = _plugin_server_urls()
     urls.update((f"gemini server {name!r}", cfg.get("httpUrl", ""))
                 for name, cfg in _load("gemini-extension.json")["mcpServers"].items())
     urls.update((f"server.json remote {i}", remote["url"])
                 for i, remote in enumerate(_load("server.json")["remotes"]))
+    for source in (".claude-plugin/plugin.json", "gemini", "server.json"):
+        assert any(where.startswith(source) for where in urls), (
+            f"examined {len(urls)} URLs and none came from {source}: {urls}")
     assert all(urls.values()), f"a manifest server has no URL: {urls}"
     loopback = {where: url for where, url in urls.items()
                 if _LOOPBACK.search(url)}
@@ -114,12 +128,16 @@ def test_no_manifest_points_an_installer_at_a_loopback_url():
 
 def test_a_stated_tool_count_is_the_count_a_hosted_client_lists():
     """MUTATION: put "with 29 MCP tools" back in plugin.json -> red.
+    MUTATION: "29-tool" in the marketplace entry's description -> red.
+    MUTATION: "29 MCP-tools" in gemini-extension.json's description -> red.
+    MUTATION: "29 tools" in server.json's description -> red.
 
     These manifests all point at hosted servers, which withhold the privileged
     and flag-gated tools, so the catalogue total is the wrong number for them.
-    Stating no number at all passes, and is what cannot drift.
+    Stating no number at all passes, and is what cannot drift. The match is
+    textual; see `_STATED_COUNT` for the phrasings it does not catch.
     """
-    hosted = len(_manifest_names() - _withheld_names())
+    hosted = len(manifest_names() - withheld_names())
     wrong = {where: claimed
              for where, text in _descriptions().items()
              for claimed in _STATED_COUNT.findall(text)
@@ -133,23 +151,27 @@ def test_the_catalogue_count_is_the_number_of_registered_tools():
     """MUTATION: set `tool_count` to 28 in adapters/tools.manifest.json -> red."""
     manifest = _load("adapters/tools.manifest.json")
     assert manifest["tool_count"] == len(manifest["tools"]) == len(
-        _manifest_names())
+        manifest_names())
 
 
 def test_server_json_fits_the_registry_and_marks_locked_remotes():
     """MUTATION: drop `isRequired` from the last remote's Authorization
     header -> red. MUTATION: pad the description past 100 characters -> red.
+    MUTATION: give the demo remote a required header -> red.
 
     The registry rejects a description over 100 characters. The first remote
-    is the keyless demo; every other remote answers 401 without a bearer, and
-    a remote listed without that header reads as one anybody can add.
+    is the keyless demo; every other remote is declared as requiring a
+    bearer, and a remote listed without that header reads as one anybody can
+    add. Whether a deployment actually refuses a request without one is not
+    observable from this repository.
     """
     server = _load("server.json")
     assert server["$schema"] == REGISTRY_SCHEMA
     assert 1 <= len(server["description"]) <= REGISTRY_DESCRIPTION_MAX
 
     demo, *locked = server["remotes"]
-    assert not [h for h in demo.get("headers", []) if h.get("isRequired")]
+    assert not [h for h in demo.get("headers", []) if h.get("isRequired")], (
+        "the first remote is the keyless demo and must not require a header")
     assert locked, "expected at least one credentialed remote"
     for remote in server["remotes"]:
         assert remote["type"] == "streamable-http"

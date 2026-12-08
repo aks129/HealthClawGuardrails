@@ -76,7 +76,9 @@ docker-compose up -d --build
 curl http://localhost:5000/r6/fhir/health
 ```
 
-Add to `.mcp.json` in the repo root so Claude Code picks it up:
+Add this to your own Claude Code MCP config, for example a `.mcp.json` in the
+project you open Claude Code from. This repository's `.mcp.json` does not
+include it:
 
 ```json
 {
@@ -488,8 +490,8 @@ Not yet covered: dental records, mental health records from standalone behaviora
 
 **HealthClaw read tools return 400**
 - Confirm local stack is running: `curl http://localhost:5000/r6/fhir/health`
-- Confirm `.mcp.json` has `X-Tenant-ID` header set
-- Confirm Claude Code is opened from the repo root so `.mcp.json` is loaded
+- Confirm the `healthclaw-local` entry in your own MCP config has the `X-Tenant-ID` header set
+- Confirm Claude Code loaded that config (`/mcp` lists `healthclaw-local`)
 
 **Import fails with step-up error**
 - Token TTL is 5 minutes — run `fhir_get_token` immediately before `import_healthex.py`

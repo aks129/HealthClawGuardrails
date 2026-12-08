@@ -16,44 +16,15 @@ same catalogue the server serves.
 
 from __future__ import annotations
 
-import json
 import re
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from tests.manifest_helpers import REPO_ROOT, manifest_names, withheld_names
+
 DOC = REPO_ROOT / "docs" / "quickstarts" / "mcp-generic.md"
-MANIFEST = REPO_ROOT / "adapters" / "tools.manifest.json"
-TOOLS_TS = (REPO_ROOT / "services" / "agent-orchestrator" / "src" / "tools.ts")
 
 # Prose that legitimately names the withheld tools in order to explain that
 # they are withheld. Only the catalogue section is under inventory rules.
 _TOOLS_SECTION = re.compile(r"^## The tools$(.*?)^## ", re.M | re.S)
-
-
-def _manifest_names() -> set[str]:
-    data = json.loads(MANIFEST.read_text())
-    tools = data if isinstance(data, list) else data.get("tools", [])
-    return {t["name"] for t in tools}
-
-
-def _privileged_names() -> set[str]:
-    src = TOOLS_TS.read_text(encoding="utf-8")
-    m = re.search(r"PRIVILEGED_TOOL_NAMES\s*=\s*new Set\(\[(.*?)\]\)", src,
-                  re.S)
-    assert m, "PRIVILEGED_TOOL_NAMES not found — did tools.ts move?"
-    return set(re.findall(r'"([^"]+)"', m.group(1)))
-
-
-def _flag_gated_names() -> set[str]:
-    """Tools withheld unless an env flag turns them on (off by default)."""
-    src = TOOLS_TS.read_text(encoding="utf-8")
-    m = re.search(r'SHL_GENERATE_TOOL_NAME\s*=\s*"([^"]+)"', src)
-    assert m, "SHL_GENERATE_TOOL_NAME not found — did tools.ts move?"
-    return {m.group(1)}
-
-
-def _withheld_names() -> set[str]:
-    return _privileged_names() | _flag_gated_names()
 
 
 def _doc_section() -> str:
@@ -67,7 +38,7 @@ def test_every_tool_the_docs_name_actually_exists():
     named = set(re.findall(r"`([a-z][a-z0-9_]+)`", _doc_section()))
     # Header names appear in the same section; they are not tool names.
     named -= {"x_step_up_token", "tools_list"}
-    unknown = sorted(n for n in named if n not in _manifest_names())
+    unknown = sorted(n for n in named if n not in manifest_names())
     assert not unknown, (
         "mcp-generic.md names tools that are not in the catalogue: "
         + ", ".join(unknown))
@@ -80,7 +51,7 @@ def test_docs_do_not_offer_tools_the_server_withholds():
     useful — but it must not appear in the Read/Write/shim inventory lines,
     which read as "here is what you can call".
     """
-    privileged = _withheld_names()
+    privileged = withheld_names()
     assert privileged, "expected at least one withheld tool"
 
     # Exempt by MEANING, not by line shape. An earlier version of this guard
@@ -106,7 +77,7 @@ def test_docs_do_not_offer_tools_the_server_withholds():
 
 
 def test_the_documented_count_matches_what_a_hosted_client_sees():
-    served = len(_manifest_names() - _withheld_names())
+    served = len(manifest_names() - withheld_names())
     m = re.search(r"serves \*\*(\d+)\*\*", _doc_section())
     assert m, "mcp-generic.md no longer states how many tools are served"
     assert int(m.group(1)) == served, (
