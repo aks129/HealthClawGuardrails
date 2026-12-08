@@ -570,6 +570,22 @@ describe("the bucket maps are bounded", () => {
     expect((await ping({ xff: "198.51.100.99" })).status).toBe(401);
   });
 
+  it("a map a sweep emptied sweeps afresh the next time it fills", async () => {
+    // A sweep that frees every key leaves no live window to remember; were
+    // "no earliest end" kept, the map would refuse without sweeping forever.
+    // MUTATION: remember the sweep's result even when the map is no longer
+    // full -> red (the last request gets 429).
+    staticOnly();
+    for (let i = 0; i < MAX_KEYS; i++) await ping({ xff: `203.0.113.${250 + i}` });
+    now += RATE_LIMIT_WINDOW_FOR_TESTS + 1;
+    // The sweep frees all three; this key and two more fill the map again.
+    for (let i = 0; i < MAX_KEYS; i++) {
+      expect((await ping({ xff: `198.51.100.${200 + i}` })).status).toBe(401);
+    }
+    now += RATE_LIMIT_WINDOW_FOR_TESTS + 1;
+    expect((await ping({ xff: "198.51.100.250" })).status).toBe(401);
+  });
+
   it("a full map writes one line per window, with counts and no address", async () => {
     // MUTATION: drop the once-per-window gate in logSharedRefusal -> red.
     staticOnly();
