@@ -33,6 +33,10 @@ const PREAUTH_MAX = 10;
 process.env.RATE_LIMIT_MAX = String(POST_AUTH_MAX);
 process.env.RATE_LIMIT_PREAUTH_MAX = String(PREAUTH_MAX);
 process.env.TRUST_PROXY_HOPS = "1";
+// Above one address's ceiling, so only a test that spreads across addresses
+// reaches it.
+const INTROSPECTION_MAX = PREAUTH_MAX + 2;
+process.env.MCP_INTROSPECTION_MAX = String(INTROSPECTION_MAX);
 const index = require("./index") as typeof import("./index");
 const {
   app,
@@ -40,12 +44,16 @@ const {
   assertRateLimitConfigured,
   assertTrustProxyHopsConfigured,
   closeMCPServerForTests,
+  cleanupExpiredRuntimeStateForTests,
+  getRuntimeStateForTests,
   resetOAuthStateForTests,
   resetRateLimitForTests,
+  setRateLimitMaxKeysForTests,
 } = index;
 delete process.env.TRUST_PROXY_HOPS;
 
 const mockFetch = fetch as unknown as jest.Mock;
+const RATE_LIMIT_WINDOW_FOR_TESTS = 60_000;
 
 const CANONICAL = "https://mcp-ratelimit.example.test/mcp";
 const CANONICAL_HOST = "mcp-ratelimit.example.test";
@@ -53,10 +61,12 @@ const STATIC_TOKEN = "static-ratelimit-syn";
 const TOKEN_A1 = "oauth-ratelimit-a1-syn";
 const TOKEN_A2 = "oauth-ratelimit-a2-syn";
 const TOKEN_B = "oauth-ratelimit-b-syn";
+const TOKEN_C = "oauth-ratelimit-c-syn";
 const TENANT_FOR: Record<string, string> = {
   [TOKEN_A1]: "tenant-a-ratelimit",
   [TOKEN_A2]: "tenant-a-ratelimit",
   [TOKEN_B]: "tenant-b-ratelimit",
+  [TOKEN_C]: "tenant-c-ratelimit",
 };
 const ENV_KEYS = [
   "MCP_AUTHORIZATION_SERVER",
@@ -365,7 +375,7 @@ describe("TRUST_PROXY_HOPS", () => {
 });
 
 describe("RATE_LIMIT_MAX and RATE_LIMIT_PREAUTH_MAX", () => {
-  const NAMES = ["RATE_LIMIT_MAX", "RATE_LIMIT_PREAUTH_MAX"] as const;
+  const NAMES = ["RATE_LIMIT_MAX", "RATE_LIMIT_PREAUTH_MAX", "MCP_INTROSPECTION_MAX"] as const;
 
   it("boot accepts both unset", () => {
     expect(() => assertRateLimitConfigured({})).not.toThrow();
@@ -457,5 +467,163 @@ describe("the address key", () => {
     expect(sent.slice(0, PREAUTH_MAX).every((s) => s === 401)).toBe(true);
     expect(sent[PREAUTH_MAX]).toBe(429);
     expect((await ping({ xff: "2001:db8:5:6::1" })).status).toBe(401);
+  });
+});
+
+describe("the introspection budget is process-wide", () => {
+  function introspections(): number {
+    return mockFetch.mock.calls.filter(([url]) => String(url).endsWith("/oauth/introspect")).length;
+  }
+
+  it("past the budget a fresh token is refused with Retry-After and no introspection call", async () => {
+    enableOAuth();
+    // A grant cached before the budget runs out.
+    expect((await ping({ auth: `Bearer ${TOKEN_B}`, xff: "203.0.113.110" })).status).toBe(200);
+    // Fresh tokens spread over addresses, so no address bucket is the limit.
+    for (let i = 1; i < INTROSPECTION_MAX; i++) {
+      const res = await ping({ auth: `Bearer junk-${i}`, xff: `203.0.113.${111 + (i % 4)}` });
+      expect(res.status).toBe(401);
+    }
+    expect(introspections()).toBe(INTROSPECTION_MAX);
+
+    const refused = await ping({ auth: "Bearer junk-fresh", xff: "203.0.113.120" });
+    expect(refused.status).toBe(429);
+    expect(refused.headers["retry-after"]).toBe("60");
+    expect(introspections()).toBe(INTROSPECTION_MAX);
+
+    // Answers the caches already hold cost nothing and are still given.
+    expect((await ping({ auth: `Bearer ${TOKEN_B}`, xff: "203.0.113.121" })).status).toBe(200);
+    expect((await ping({ auth: "Bearer junk-1", xff: "203.0.113.122" })).status).toBe(401);
+    expect(introspections()).toBe(INTROSPECTION_MAX);
+
+    now += RATE_LIMIT_WINDOW_FOR_TESTS + 1;
+    expect((await ping({ auth: `Bearer ${TOKEN_A1}`, xff: "203.0.113.123" })).status).toBe(200);
+  });
+
+  it("a spent budget writes one line per window, with counts and no token", async () => {
+    // MUTATION: drop the once-per-window gate in logSharedRefusal -> red
+    // (one line per refused request).
+    enableOAuth();
+    for (let i = 0; i < INTROSPECTION_MAX; i++) {
+      await ping({ auth: `Bearer spend-${i}`, xff: `203.0.113.${180 + (i % 4)}` });
+    }
+    for (let i = 0; i < 3; i++) {
+      const refused = await ping({ auth: `Bearer spent-${i}`, xff: `203.0.113.${190 + i}` });
+      expect(refused.status).toBe(429);
+    }
+    const lines = rateLimitLines();
+    expect(lines).toEqual([
+      `[rate-limit] introspection budget spent: ${INTROSPECTION_MAX} calls this window, fresh tokens refused for 60 s`,
+    ]);
+    expect(lines.join("\n")).not.toMatch(/spen[dt]-|203\.0\.113/);
+  });
+
+  it("the runtime sweep removes the budget's window once it has ended", async () => {
+    // MUTATION: leave introspectionBudget out of cleanupExpiredRuntimeState -> red.
+    enableOAuth();
+    expect((await ping({ auth: "Bearer sweep-me", xff: "203.0.113.200" })).status).toBe(401);
+    expect(getRuntimeStateForTests().introspectionBudgetKeys).toBe(1);
+    cleanupExpiredRuntimeStateForTests(now + RATE_LIMIT_WINDOW_FOR_TESTS + 1);
+    expect(getRuntimeStateForTests().introspectionBudgetKeys).toBe(0);
+  });
+});
+
+function rateLimitLines(): string[] {
+  return errorSpy.mock.calls
+    .map((args) => String(args[0]))
+    .filter((line) => line.startsWith("[rate-limit]"));
+}
+
+describe("the bucket maps are bounded", () => {
+  const MAX_KEYS = 3;
+  beforeEach(() => setRateLimitMaxKeysForTests(MAX_KEYS));
+
+  it("the shipped cap is 10,000 keys a map", () => {
+    // Every other test lowers the cap; this pins the value that ships.
+    // MUTATION: change RATE_LIMIT_MAX_KEYS_DEFAULT -> red.
+    resetRateLimitForTests();
+    expect(getRuntimeStateForTests().rateLimitMaxKeys).toBe(10_000);
+  });
+
+  it("admits exactly the cap, then refuses", async () => {
+    // MUTATION: `size >= rateLimitMaxKeys` -> `size > rateLimitMaxKeys` -> red.
+    staticOnly();
+    for (let i = 0; i < MAX_KEYS; i++) {
+      expect((await ping({ xff: `203.0.113.${210 + i}` })).status).toBe(401);
+      expect(getRuntimeStateForTests().rateLimitBuckets).toBe(i + 1);
+    }
+    expect((await ping({ xff: "203.0.113.220" })).status).toBe(429);
+    expect(getRuntimeStateForTests().rateLimitBuckets).toBe(MAX_KEYS);
+  });
+
+  it("a full map of live keys refuses new keys without walking it each time", async () => {
+    // MUTATION: drop the fullMapLiveUntil shortcut (sweep on every refusal) -> red.
+    staticOnly();
+    for (let i = 0; i < MAX_KEYS; i++) await ping({ xff: `203.0.113.${230 + i}` });
+    const before = getRuntimeStateForTests().rateLimitSweeps;
+    for (let i = 0; i < 20; i++) {
+      expect((await ping({ xff: `198.51.100.${i + 1}` })).status).toBe(429);
+    }
+    expect(getRuntimeStateForTests().rateLimitSweeps - before).toBe(1);
+    // Control: once the held windows end, the next new key sweeps and is let in.
+    now += RATE_LIMIT_WINDOW_FOR_TESTS + 1;
+    expect((await ping({ xff: "198.51.100.99" })).status).toBe(401);
+  });
+
+  it("a map a sweep emptied sweeps afresh the next time it fills", async () => {
+    // A sweep that frees every key leaves no live window to remember; were
+    // "no earliest end" kept, the map would refuse without sweeping forever.
+    // MUTATION: remember the sweep's result even when the map is no longer
+    // full -> red (the last request gets 429).
+    staticOnly();
+    for (let i = 0; i < MAX_KEYS; i++) await ping({ xff: `203.0.113.${250 + i}` });
+    now += RATE_LIMIT_WINDOW_FOR_TESTS + 1;
+    // The sweep frees all three; this key and two more fill the map again.
+    for (let i = 0; i < MAX_KEYS; i++) {
+      expect((await ping({ xff: `198.51.100.${200 + i}` })).status).toBe(401);
+    }
+    now += RATE_LIMIT_WINDOW_FOR_TESTS + 1;
+    expect((await ping({ xff: "198.51.100.250" })).status).toBe(401);
+  });
+
+  it("a full map writes one line per window, with counts and no address", async () => {
+    // MUTATION: drop the once-per-window gate in logSharedRefusal -> red.
+    staticOnly();
+    for (let i = 0; i < MAX_KEYS; i++) await ping({ xff: `203.0.113.${240 + i}` });
+    for (let i = 0; i < 5; i++) await ping({ xff: `198.51.100.${120 + i}` });
+    const lines = rateLimitLines();
+    expect(lines).toEqual([`[rate-limit] pre-auth map full: ${MAX_KEYS} live keys, new callers refused for 60 s`]);
+    expect(lines.join("\n")).not.toMatch(/203\.0\.113|198\.51\.100/);
+  });
+
+  it("a full pre-auth map refuses a new address and keeps serving the ones it holds", async () => {
+    staticOnly();
+    for (let i = 0; i < MAX_KEYS; i++) {
+      expect((await ping({ xff: `203.0.113.${130 + i}` })).status).toBe(401);
+    }
+    const refused = await ping({ xff: "203.0.113.140" });
+    expect(refused.status).toBe(429);
+    expect(refused.headers["retry-after"]).toBe("60");
+    expect((await ping({ xff: "203.0.113.130" })).status).toBe(401);
+    expect(getRuntimeStateForTests().rateLimitBuckets).toBe(MAX_KEYS);
+  });
+
+  it("keys whose window has ended are swept to make room", async () => {
+    staticOnly();
+    for (let i = 0; i < MAX_KEYS; i++) await ping({ xff: `203.0.113.${150 + i}` });
+    now += RATE_LIMIT_WINDOW_FOR_TESTS + 1;
+    expect((await ping({ xff: "203.0.113.160" })).status).toBe(401);
+  });
+
+  it("a full post-auth map refuses a new tenant and keeps serving the ones it holds", async () => {
+    enableOAuth();
+    const xff = "203.0.113.170";
+    expect((await ping({ auth: `Bearer ${TOKEN_A1}`, xff })).status).toBe(200);
+    expect((await ping({ auth: `Bearer ${TOKEN_B}`, xff })).status).toBe(200);
+    expect((await ping({ auth: `Bearer ${STATIC_TOKEN}`, xff })).status).toBe(200);
+    const refused = await ping({ auth: `Bearer ${TOKEN_C}`, xff });
+    expect(refused.status).toBe(429);
+    expect(refused.headers["retry-after"]).toBe("60");
+    expect((await ping({ auth: `Bearer ${TOKEN_B}`, xff })).status).toBe(200);
   });
 });
