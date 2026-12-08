@@ -41,6 +41,8 @@
   },
   "overrides": {
     "brace-expansion": "^5.0.9",
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.8",
     "@istanbuljs/load-nyc-config": {
       "js-yaml": "^4.1.0"
     }
