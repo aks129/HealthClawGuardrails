@@ -199,7 +199,9 @@ FIXTURES = ["fhir_search", "fhir_read", "search", "fetch", "care_gaps"]
 # component that marks one whatever its panel code.
 BP_PANEL_CODES = {"85354-9", "55284-4"}
 SYSTOLIC = "8480-6"
-# Text that is an error dressed as an answer. Matched, never echoed.
+# Text that is an error dressed as an answer. Matched, never echoed, and only
+# against fields that are not a record (see error_texts): a clinical note that
+# happens to say "failed with status" is a record, not an error.
 GENERIC = [
     ("failed with status", re.compile(r"failed with status", re.I)),
     ("could not complete the request", re.compile(r"could not complete the request", re.I)),
@@ -214,6 +216,14 @@ GENERIC = [
 ]
 URL_RX = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s\"'<>]+")
 RECORD_ID = re.compile(r"^[A-Za-z0-9\-.]{1,64}$")
+# What may be printed from the server's own answer. A JSON key or a code that
+# is not shaped like one is shown as <key> or <code>: the table names where a
+# finding is, never what a record says. A record whose content is itself
+# identifier-shaped (one word, no spaces) would still be printed as a key; the
+# walkthrough runs on the synthetic tenant only, so that is accepted here.
+SAFE_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+SAFE_CODE = re.compile(r"^[A-Za-z0-9.\-]{1,20}$")
+SHORT = 200  # an error field is a sentence, not a document
 
 rows = []        # (name, ok, reason) for each tool, in call order
 checks = []      # the same, for checks that are not one tool
@@ -235,6 +245,9 @@ def needles():
 
 
 NEEDLES = needles()
+# A tenant id shorter than this matches too much of any URL to mean anything;
+# the scan is then not run, and a row says so.
+TENANT_SCANNED = len(TENANT) >= 3
 
 
 def unwrap(raw):
@@ -263,6 +276,7 @@ def walk(value, path, found):
     """Every place an engine address or the tenant id inside a URL appears."""
     if isinstance(value, dict):
         for k, v in value.items():
+            k = k if isinstance(k, str) and SAFE_KEY.match(k) else "<key>"
             walk(v, f"{path}.{k}" if path else k, found)
     elif isinstance(value, list):
         for v in value:
@@ -279,7 +293,7 @@ def walk(value, path, found):
             if needle and needle in value:
                 found.add((what, path))
                 break
-        if TENANT and len(TENANT) >= 3:
+        if TENANT_SCANNED:
             for url in URL_RX.findall(value):
                 if TENANT in url:
                     found.add(("tenant id in a URL", path))
@@ -298,6 +312,33 @@ def scan(label, raw, parsed):
     for what, where in sorted(found):
         leaks_seen.append((label, what, where))
     return sorted(found)
+
+
+def error_texts(value):
+    """The short strings of an answer that are not record content.
+
+    A FHIR resource other than an OperationOutcome is a record (a Bundle holds
+    records), and so is a search hit; neither is read. A string that is itself
+    JSON (fetch's record text) is not decoded, and a long string is a document.
+    """
+    if isinstance(value, dict):
+        rtype = value.get("resourceType")
+        if isinstance(rtype, str) and rtype != "OperationOutcome":
+            return
+        for k, v in value.items():
+            if k != "results":
+                yield from error_texts(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from error_texts(v)
+    elif isinstance(value, str):
+        s = value.strip()
+        if s and len(s) <= SHORT and s[:1] not in "{[":
+            yield s
+
+
+def show_code(code):
+    return code if isinstance(code, str) and SAFE_CODE.match(code) else "<code>"
 
 
 class Call:
@@ -320,7 +361,8 @@ class Call:
             self.problems.append("answer is not JSON-RPC")
         elif "error" in msg:
             err = msg.get("error")
-            self.problems.append(f"JSON-RPC error {err.get('code') if isinstance(err, dict) else ''}".strip())
+            ecode = err.get("code") if isinstance(err, dict) else None
+            self.problems.append(f"JSON-RPC error {ecode if isinstance(ecode, int) else ''}".strip())
         elif not isinstance(result, dict):
             self.problems.append("no result")
         else:
@@ -332,14 +374,16 @@ class Call:
             if not any(t.strip() for t in texts):
                 self.problems.append("empty or contentless result")
             else:
-                joined = "\n".join(texts)
-                for label, rx in GENERIC:
-                    if rx.search(joined):
-                        self.problems.append(f"generic error text ({label})")
                 try:
                     self.data = json.loads(texts[0])
                 except ValueError:
                     self.problems.append("result text is not JSON")
+                # Plain text is read whole; a JSON answer only where it is not a record.
+                fields = list(error_texts(self.data)) if self.data is not None else [texts[0]]
+                fields += [t for t in texts[1:] if t.strip()[:1] not in "{["]
+                for label, rx in GENERIC:
+                    if any(rx.search(f) for f in fields):
+                        self.problems.append(f"generic error text ({label})")
                 if self.data in ({}, []):
                     self.problems.append("empty or contentless result")
         for what, where in scan(name, raw, msg):
@@ -432,23 +476,28 @@ def main():
         else:
             problems, parts = [], []
             for code_ in bp_codes:
+                shown = show_code(code_)
                 c = Call("fhir_search", {"resource_type": "Observation", "code": code_,
                                          "patient": f"Patient/{pid}", "_count": CAP})
                 got = bundle_resources(c.data, "Observation")
                 total = c.data.get("total") if isinstance(c.data, dict) else None
                 seen = sum(1 for r in obs if is_bp(r) and code_ in codes(r))
-                problems.extend(f"code {code_}: {p}" for p in c.problems)
+                problems.extend(f"code {shown}: {p}" for p in c.problems)
                 if len(got) >= CAP:
-                    problems.append(f"code {code_}: at the {CAP}-entry cap, so not every reading is known to be here")
+                    problems.append(f"code {shown}: at the {CAP}-entry cap, so not every reading is known to be here")
                 if isinstance(total, int) and total != len(got):
-                    problems.append(f"code {code_}: {len(got)} of {total} readings returned")
+                    problems.append(f"code {shown}: {len(got)} of {total} readings returned")
                 if len(got) < seen:
-                    problems.append(f"code {code_}: {len(got)} returned by code, {seen} in the patient's list")
+                    problems.append(f"code {shown}: {len(got)} returned by code, {seen} in the patient's list")
+                # The synthetic demo tenant is seeded with at least three readings
+                # per blood-pressure code, so "the last three" has an answer. A
+                # real account with two would fail here for a reason that is not
+                # the engine's; this walkthrough runs on the demo tenant only.
                 if len(got) < 3:
-                    problems.append(f"code {code_}: {len(got)} readings, fewer than three")
+                    problems.append(f"code {shown}: {len(got)} readings, fewer than three")
                 if undated(got):
-                    problems.append(f"code {code_}: {undated(got)} readings carry no effectiveDateTime")
-                parts.append(f"code {code_}: {len(got)} of {total if isinstance(total, int) else '?'}, all dated")
+                    problems.append(f"code {shown}: {undated(got)} readings carry no effectiveDateTime")
+                parts.append(f"code {shown}: {len(got)} of {total if isinstance(total, int) else '?'}, all dated")
             checks.append(("blood-pressure readings", not problems,
                            "; ".join(problems) if problems else "; ".join(parts)))
 
@@ -573,6 +622,9 @@ def main():
         checks.append(("engine address", not tool_leaks,
                        f"found {len(tool_leaks)} times across the answers above" if tool_leaks
                        else "in no answer, tools/list included"))
+    if not TENANT_SCANNED:
+        checks.append(("tenant id in a URL", False,
+                       "the tenant id is shorter than 3 characters, so URLs were not scanned for it"))
     if tools_leaks:
         checks.append(("tools/list", False, "; ".join(f"carries the {w} at {p_}" for w, p_ in tools_leaks)))
 
@@ -598,11 +650,12 @@ def main():
     return 1 if failed else 0
 
 
-try:
-    sys.exit(main())
-except Exception as exc:  # noqa: BLE001 - name the type only, never a value
-    print(f"  the A8 checker stopped: {type(exc).__name__}")
-    sys.exit(3)
+if __name__ == "__main__":  # always, under `python3 -`; the tests import it instead
+    try:
+        sys.exit(main())
+    except Exception as exc:  # noqa: BLE001 - name the type only, never a value
+        print(f"  the A8 checker stopped: {type(exc).__name__}")
+        sys.exit(3)
 PY_TOOLS
 a8=$?
 case "$a8" in

@@ -3,8 +3,11 @@
 `services/agent-orchestrator/qa/oauth-walkthrough.sh` is run by hand against
 a deployed pair, so nothing else in CI would notice a syntax error until the
 day somebody needs it. These tests never execute it: its default target is a
-live host, and a test suite has no business reaching one.
+live host, and a test suite has no business reaching one. The embedded
+checker's judgements are exercised against a fake server in
+tests/test_oauth_walkthrough_checker.py.
 """
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -55,8 +58,19 @@ def test_a_broken_checker_does_not_compile():
         compile(source, "broken", "exec")
 
 
-@pytest.mark.skipif(shutil.which("shellcheck") is None, reason="shellcheck not installed")
+def test_the_embedded_checker_is_not_empty():
+    # compile("\n") passes, so an emptied heredoc would satisfy the test above.
+    source = _embedded_checker(SCRIPT.read_text())
+    assert "def main(" in source and len(source.splitlines()) > 100
+
+
 def test_shellcheck_finds_no_errors():
+    # The ubuntu-latest runner image ships shellcheck. In CI its absence is a
+    # failure, not a skip: a skipped lint reads like a passed one.
+    if shutil.which("shellcheck") is None:
+        if os.environ.get("CI"):
+            pytest.fail("shellcheck is not installed on this CI runner")
+        pytest.skip("shellcheck not installed (CI fails here instead of skipping)")
     result = subprocess.run(
         ["shellcheck", "-S", "error", str(SCRIPT)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
