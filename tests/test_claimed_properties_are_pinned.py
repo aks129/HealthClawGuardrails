@@ -183,6 +183,25 @@ def test_a_read_writes_its_own_audit_event(client, app):
     assert reads, "reading a resource emitted no read AuditEvent"
 
 
+def test_a_search_writes_its_own_audit_event(client, app):
+    """MUTATION: remove `record_audit_event` from the local search in r6/routes.py.
+
+    The MCP `search` description says a search is audit-logged. The AuditEvent search has its own handler and its own pin;
+    this filters to a search of the resource type itself.
+    """
+    _seed(app, "audit-search-probe")
+    r = client.get("/r6/fhir/Patient?_id=audit-search-probe",
+                   headers={"X-Tenant-Id": TENANT})
+    assert r.status_code == 200
+
+    from r6.models import AuditEventRecord
+    with app.app_context():
+        searches = AuditEventRecord.query.filter_by(
+            tenant_id=TENANT, resource_type="Patient", resource_id=None,
+            event_type="read").all()
+    assert [e.detail for e in searches] == ["search: 1 results"]
+
+
 @pytest.mark.parametrize("marker", [v for _, v in _MARKERS])
 def test_the_audit_trail_carries_no_phi(client, app, marker):
     """Operators and agents read the audit trail back; it must not become the leak."""
