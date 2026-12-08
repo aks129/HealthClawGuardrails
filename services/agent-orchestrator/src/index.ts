@@ -778,15 +778,27 @@ function negotiateProtocolVersion(clientVersion?: string): string {
   return SUPPORTED_PROTOCOL_VERSIONS[0]; // Default to latest supported
 }
 
-app.post("/mcp", async (req, res) => {
-  // Origin validation (DNS rebinding protection)
+// Origin validation (DNS rebinding protection) on the Streamable HTTP
+// endpoint. A present Origin that is not on ALLOWED_ORIGINS is 403, whether
+// the list is set or not: 2025-11-25 makes that a MUST, and with the list
+// unset no origin is allowed anyway (the CORS middleware gives none an
+// allow-origin, so no page could read the answer). A request with no Origin,
+// which is what a server-side client sends, is unaffected. It runs after the
+// credential check, so a caller without a credential still gets the 401 that
+// says where to authorize. /mcp/rpc, /sse and /messages are not covered yet
+// (#1211).
+function refuseForeignOrigin(req: express.Request, res: express.Response): boolean {
   const origin = req.headers.origin;
-  if (origin && ALLOWED_ORIGINS.length > 0 && !ALLOWED_ORIGINS.includes(origin)) {
-    return res.status(403).json({
-      jsonrpc: "2.0",
-      error: { code: -32600, message: "Origin not allowed" },
-    });
-  }
+  if (origin === undefined || ALLOWED_ORIGINS.includes(origin)) return false;
+  res.status(403).json({
+    jsonrpc: "2.0",
+    error: { code: -32600, message: "Origin not allowed" },
+  });
+  return true;
+}
+
+app.post("/mcp", async (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
 
   const body = req.body;
   if (!body || !body.jsonrpc) {
@@ -1011,7 +1023,8 @@ app.post("/mcp", async (req, res) => {
 // server-to-client SSE stream on this endpoint MUST return 405 (not 404)
 // so spec-strict clients (PromptOpinion, MCP Inspector, etc.) can tell the
 // channel is intentionally unsupported and continue with POST-only.
-app.get("/mcp", (_req, res) => {
+app.get("/mcp", (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
   res.setHeader("Allow", "POST, DELETE, OPTIONS");
   res.status(405).json({
     jsonrpc: "2.0",
@@ -1024,6 +1037,7 @@ app.get("/mcp", (_req, res) => {
 
 // DELETE /mcp — session cleanup
 app.delete("/mcp", (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
   const sessionId = req.headers["mcp-session-id"] as string;
   if (sessionId) {
     streamableSessions.delete(sessionId);
