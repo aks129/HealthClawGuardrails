@@ -16,6 +16,7 @@ jest.mock("node-fetch", () => jest.fn());
 import fetch from "node-fetch";
 import {
   app,
+  RATE_LIMIT_DEFAULTS,
   applyToolArgumentOverrides,
   assertMCPOAuthConfigured,
   closeMCPServerForTests,
@@ -585,7 +586,21 @@ describe("the limiter runs before the credential check", () => {
   // Resolving a bearer token costs a POST to the authorization server. If the
   // limiter sat after that check, an unauthenticated flood would reach Flask
   // once per request. Past the limit this server must answer alone.
-  const RATE_LIMIT_MAX = parseInt(process.env.RATE_LIMIT_MAX || "120", 10);
+  // Two limits stand in front of an introspection call: the pre-auth bucket
+  // per address, and the process-wide introspection budget. From one address
+  // with fresh tokens, whichever is lower is reached first; with the defaults
+  // that is the budget (300 under 1200), so this test passes if either limiter
+  // works and does not by itself show the pre-auth bucket sits in front of
+  // introspection. rate-limit.test.ts does: "a caller past the ceiling is
+  // refused without an introspection call" (pre-auth, budget set above it)
+  // and "past the budget a fresh token is refused with Retry-After and no
+  // introspection call" (the budget, spread over addresses).
+  // The ceilings come from the server's own defaults, so changing a default
+  // cannot leave this test counting to the old number.
+  const ceiling = (name: keyof typeof RATE_LIMIT_DEFAULTS) =>
+    Number(process.env[name] || RATE_LIMIT_DEFAULTS[name]);
+  const RATE_LIMIT_PREAUTH_MAX = ceiling("RATE_LIMIT_PREAUTH_MAX");
+  const FIRST_LIMIT = Math.min(RATE_LIMIT_PREAUTH_MAX, ceiling("MCP_INTROSPECTION_MAX"));
   // Each test makes over a hundred sequential requests, and on a busy machine
   // they failed in two ways that had nothing to do with the limiter.
   // - They took longer than jest's default 5 s. The test timed out, and its
@@ -626,12 +641,12 @@ describe("the limiter runs before the credential check", () => {
     // Flask answers "not a live token", so every one of these costs a call:
     // a distinct token each time, since a repeated one is remembered (#675).
     introspection = { active: false };
-    for (let i = 0; i < RATE_LIMIT_MAX; i++) {
+    for (let i = 0; i < FIRST_LIMIT; i++) {
       const res = await initialize(`Bearer not-a-token-this-server-knows-${i}`, server);
       expect(res.status).toBe(401);
     }
     const spent = introspections().length;
-    expect(spent).toBe(RATE_LIMIT_MAX);
+    expect(spent).toBe(FIRST_LIMIT);
 
     const refused = await initialize("Bearer not-a-token-this-server-knows", server);
     expect(refused.status).toBe(429);
@@ -639,7 +654,7 @@ describe("the limiter runs before the credential check", () => {
   }, SLOW_LOOP_TIMEOUT_MS);
 
   it("preflight does not consume the allowance", async () => {
-    for (let i = 0; i < RATE_LIMIT_MAX + 5; i++) {
+    for (let i = 0; i < RATE_LIMIT_PREAUTH_MAX + 5; i++) {
       const res = await request(server)
         .options("/mcp")
         .set("Host", CANONICAL_HOST)
