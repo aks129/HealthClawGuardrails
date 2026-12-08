@@ -479,7 +479,7 @@ export class FHIRTools {
         name: "fhir_search",
         title: "Search FHIR Resources",
         description:
-          "Search for FHIR resources. Supports FHIR R4 US Core v9 stable resources and FHIR R6 ballot3 experimental resources. Supports patient, code, status, _lastUpdated, _count, _sort parameters. Returns a redacted Bundle, requesting at most 50 records per page.",
+          "Search for FHIR resources. Supports FHIR R4 US Core v9 stable resources and FHIR R6 ballot3 experimental resources. Supports patient, code, status, _lastUpdated, _count, _sort parameters. Returns a redacted Bundle, requesting at most 50 records.",
         tier: "read",
         handler: ({ input, headers }) =>
           this.searchResources(

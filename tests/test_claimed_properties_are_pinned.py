@@ -186,8 +186,7 @@ def test_a_read_writes_its_own_audit_event(client, app):
 def test_a_search_writes_its_own_audit_event(client, app):
     """MUTATION: remove `record_audit_event` from the local search in r6/routes.py.
 
-    The MCP `search` and `fhir_search` descriptions say a search is
-    audit-logged. The AuditEvent search has its own handler and its own pin;
+    The MCP `search` description says a search is audit-logged. The AuditEvent search has its own handler and its own pin;
     this filters to a search of the resource type itself.
     """
     _seed(app, "audit-search-probe")

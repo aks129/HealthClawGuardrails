@@ -303,7 +303,7 @@ Tool names use underscores (not dots) for Claude Desktop / MCP client compatibil
 | `questionnaire_populate` | SDC `$populate` — pre-fill a Questionnaire for a subject |
 | `curatr_evaluate` | Evaluate a FHIR resource for data quality issues |
 | `action_status` | Poll a real-world action (call/SMS) |
-| `search` | Search by FHIR search string over the same endpoint as `fhir_search`; requests at most 50 matches, each `{id, title}` plus `url` on the token path (the signed-in path omits `url`). Redacted and audited by the engine |
+| `search` | Search by FHIR search string over the same endpoint as `fhir_search`; returns `{id, title}` per match plus `url` on the token path (the signed-in path omits `url`). Redacted and audited by the engine |
 | `fetch` | Fetch one record by `ResourceType/id` over the same endpoint as `fhir_read`; returns `{id, title, text, metadata}` plus `url` on the token path (the signed-in path omits `url`). Redacted and audited by the engine |
 
 **Write tools** (require step-up token):

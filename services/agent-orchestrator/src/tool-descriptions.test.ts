@@ -98,9 +98,9 @@ describe("descriptions of the tools listed on the signed-in path", () => {
 });
 
 describe("the result cap a search description states", () => {
-  // The number in the description and the `_count` the request carries have
-  // one owner, MAX_RESULT_ENTRIES: the test reads both and compares them, so
-  // neither can move alone. The engine may add a warning entry about the
+  // The description holds the number as a literal and the request carries
+  // MAX_RESULT_ENTRIES: two copies, tied here by reading both and comparing
+  // them, so neither can move alone. The engine may add a warning entry about the
   // search itself, so the descriptions speak of records requested.
   // MUTATION: raise MAX_RESULT_ENTRIES to 60, or write "at most 40" in either
   // description, and the row for that tool goes red.
