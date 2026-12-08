@@ -518,3 +518,140 @@ def test_the_reviewer_consults_a_stronger_advisor():
     settings = json.loads(step["with"]["settings"])
     assert settings["advisorModel"] == "claude-opus-5-5"
     assert "--model claude-sonnet-5-5" in step["with"]["claude_args"]
+
+
+# --- the verdict the gate reads is one this run set (#1226) -----------------
+#
+# The gate reads whatever `claude:` label is on the PR. Before #1226 that
+# included one left by the review of an earlier head: on #1212 a reviewer
+# finished without setting a label and the gate read the first review's
+# request-changes. The reverse also worked, and is the dangerous half: a stale
+# claude:approve passed a head nobody reviewed. The review job now clears both
+# labels before the reviewer runs. These tests run the clear step and the gate
+# verbatim against a stub `gh` that keeps the PR's labels in a file and runs
+# `--jq` through real jq, so a wrong filter cannot pass here and fail live.
+
+LABEL_STUB = r"""#!/bin/bash
+echo "$*" >> "$GH_LOG"
+jqf=""; prev=""
+for a in "$@"; do [ "$prev" = "--jq" ] && jqf="$a"; prev="$a"; done
+case "$1 $2" in
+  "pr view")
+    [ "${FAKE_VIEW_FAILS:-0}" = "1" ] && { echo "HTTP 502" >&2; exit 1; }
+    jq -R -s -c '{labels: [split("\n")[] | select(length > 0) | {name: .}]}' \
+      "$FAKE_LABELS" | jq -r "$jqf" ;;
+  "api -X")
+    [ "${FAKE_DELETE_NOOP:-0}" = "1" ] && exit 0
+    name=$(printf '%s' "${4##*/}" | sed 's/%3A/:/g')
+    grep -Fxv "$name" "$FAKE_LABELS" > "$FAKE_LABELS.new" || true
+    mv "$FAKE_LABELS.new" "$FAKE_LABELS" ;;
+  *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+esac
+"""
+
+CLEAR = "Clear verdict labels from earlier heads"
+GATE = "Gate on verdict label"
+
+
+def _review_step(name: str) -> str:
+    steps = [s for s in _jobs()["claude-standards-review"]["steps"]
+             if s.get("name") == name]
+    assert len(steps) == 1, f"expected one step named {name!r}"
+    return steps[0]["run"]
+
+
+class _Labels:
+    """One PR's labels, across the clear step, the reviewer and the gate."""
+
+    def __init__(self, tmp_path: Path, labels: list[str]) -> None:
+        self.dir = tmp_path
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        gh = bin_dir / "gh"
+        gh.write_text(LABEL_STUB)
+        gh.chmod(0o755)
+        self.path_env = f"{bin_dir}:{os.environ['PATH']}"
+        self.store = tmp_path / "labels.txt"
+        self.store.write_text("".join(f"{x}\n" for x in labels))
+        self.log = tmp_path / "gh.log"
+        self.log.write_text("")
+
+    def run(self, step: str, **fake: str) -> subprocess.CompletedProcess:
+        before = self.log.read_text()
+        env = {"PATH": self.path_env, "HOME": str(self.dir), "GH_TOKEN": "stub",
+               "PR": "7", "REPO": "owner/repo",
+               "FAKE_LABELS": str(self.store), "GH_LOG": str(self.log), **fake}
+        proc = subprocess.run(["bash", "-c", _review_step(step)], env=env,
+                              capture_output=True, text=True, cwd=self.dir)
+        # Catalogue §0: a step that called nothing has examined nothing.
+        assert self.log.read_text() != before, "the step made no gh call"
+        return proc
+
+    def labels(self) -> list[str]:
+        return [x for x in self.store.read_text().splitlines() if x]
+
+    def reviewer_sets(self, label: str) -> None:
+        self.store.write_text(self.store.read_text() + label + "\n")
+
+
+def test_the_clear_step_runs_before_the_reviewer_and_unconditionally():
+    """MUTATION: delete the clear step -> red. Move it after the reviewer or
+    the gate -> red."""
+    steps = _jobs()["claude-standards-review"]["steps"]
+    names = [s.get("name", s.get("uses", "")) for s in steps]
+    assert CLEAR in names, "nothing clears an earlier head's verdict (#1226)"
+    review = next(i for i, s in enumerate(steps)
+                  if s.get("uses", "").startswith("anthropics/claude-code-action"))
+    assert names.index(CLEAR) < review < names.index(GATE)
+    for name in (CLEAR, GATE):
+        assert "${{" not in _review_step(name), (
+            f"{name!r} is no longer executable outside Actions")
+
+
+@pytest.mark.parametrize("stale", ["claude:approve", "claude:request-changes"])
+def test_a_verdict_from_an_earlier_head_does_not_reach_the_gate(tmp_path, stale):
+    """The #1226 shape: an earlier review left a label, this run's reviewer
+    set none. The gate must say "no verdict", not read the old one.
+
+    MUTATION: make the clear step delete nothing -> red (the gate passes on
+    the stale claude:approve).
+    """
+    pr = _Labels(tmp_path, ["enhancement", stale])
+    assert pr.run(CLEAR).returncode == 0
+    assert pr.labels() == ["enhancement"], "a non-verdict label was touched"
+    gate = pr.run(GATE)
+    assert gate.returncode == 1
+    assert "no verdict label found" in gate.stdout
+
+
+@pytest.mark.parametrize("fresh, code", [("claude:approve", 0),
+                                         ("claude:request-changes", 1)])
+def test_a_verdict_this_run_sets_is_the_one_the_gate_reads(tmp_path, fresh, code):
+    """The harness is not vacuous: after the clear, the reviewer's own label
+    decides the gate, whichever way the earlier one went."""
+    stale = ("claude:request-changes" if fresh == "claude:approve"
+             else "claude:approve")
+    pr = _Labels(tmp_path, [stale])
+    assert pr.run(CLEAR).returncode == 0
+    pr.reviewer_sets(fresh)
+    assert pr.run(GATE).returncode == code
+
+
+def test_a_delete_that_does_not_take_fails_the_job(tmp_path):
+    """The read-back is the proof, not the DELETE's exit status.
+
+    MUTATION: drop the read-back -> red.
+    """
+    pr = _Labels(tmp_path, ["claude:approve"])
+    proc = pr.run(CLEAR, FAKE_DELETE_NOOP="1")
+    assert proc.returncode != 0
+    assert "still present" in proc.stdout
+
+
+def test_a_label_read_that_errors_fails_the_job(tmp_path):
+    """A failed read must not be taken for "no labels" and skip the delete.
+
+    MUTATION: drop `set -euo pipefail` from the clear step -> red.
+    """
+    pr = _Labels(tmp_path, ["claude:approve"])
+    assert pr.run(CLEAR, FAKE_VIEW_FAILS="1").returncode != 0
