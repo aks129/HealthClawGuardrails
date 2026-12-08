@@ -308,7 +308,11 @@ describe("every 429 says when to retry", () => {
   it("the post-auth refusal carries Retry-After", async () => {
     enableOAuth();
     await statuses(POST_AUTH_MAX, { auth: `Bearer ${TOKEN_B}`, xff: "203.0.113.90" });
-    now += 59_990;
+    // The window's last millisecond: the reset is 0 ms away, and the bucket
+    // has not reset yet (that needs now > resetAt). At 10 ms before it, the
+    // ceiling alone gives 1, so this is the only point where the clamp acts.
+    // MUTATION: Math.max(1, ...) -> Math.max(0, ...) in secondsUntil -> red.
+    now += 60_000;
     const refused = await ping({ auth: `Bearer ${TOKEN_B}`, xff: "203.0.113.90" });
     expect(refused.status).toBe(429);
     // Never 0: a client told to retry in 0 s retries at once.
