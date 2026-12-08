@@ -258,6 +258,7 @@ service, or it describes itself as the first one.
 | `RATE_LIMIT_PREAUTH_MAX` | optional, default 1200 a minute per client address, before the credential check |
 | `RATE_LIMIT_MAX` | optional, default 120 a minute per tenant (OAuth) or per address (static token) |
 | `MCP_INTROSPECTION_MAX` | optional, default 300 introspection calls a minute for the whole process; past it the caller gets 429, not a call to the engine |
+| `ALLOWED_ORIGINS` | **set it**: a comma-separated list of the browser origins allowed to call `/mcp`. With it unset, any request that carries an `Origin` header gets 403 on `/mcp` (POST, GET and DELETE; `refuseForeignOrigin`), whatever its credential. A client that sends no `Origin`, as a server-side connector normally does, is unaffected either way. Fill it from what the staging run sees (#1211), and copy the first service's value only if the same clients use both. `/mcp/rpc`, `/sse` and `/messages` do not check `Origin` yet (#1211) |
 
 The three limits are positive integers or the service refuses to start
 (`assertRateLimitConfigured`; defaults in `RATE_LIMIT_DEFAULTS`). Counts
