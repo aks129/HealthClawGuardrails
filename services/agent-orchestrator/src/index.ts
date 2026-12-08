@@ -1060,6 +1060,8 @@ app.post("/mcp", async (req, res) => {
   if (
     method !== "initialize" &&
     protocolVersionHeader !== undefined &&
+    // Untested on purpose: Node joins a repeated header into one string, so
+    // an array never arrives over HTTP. Kept as a type guard.
     (typeof protocolVersionHeader !== "string" ||
       !SUPPORTED_PROTOCOL_VERSIONS.includes(protocolVersionHeader))
   ) {
@@ -1138,6 +1140,7 @@ app.post("/mcp", async (req, res) => {
         // Notifications have no id and no response per JSON-RPC spec. The
         // transport asks for 202; this one stays 204 for now because an
         // existing regression test pins it. Clients treat both as accepted.
+        // Flip to 202 with that test once #1198's hold on it is gone (#1210).
         return res.sendStatus(204);
       }
 

@@ -38,7 +38,9 @@ logger = logging.getLogger(__name__)
 # Configuration
 OAUTH_SECRET = os.environ.get('OAUTH_SECRET', os.environ.get('STEP_UP_SECRET', ''))
 TOKEN_TTL_SECONDS = int(os.environ.get('OAUTH_TOKEN_TTL', '3600'))
-#: A registered client lives this long; `client_secret_expires_at` says so.
+#: A registered client lives this long after it was registered or was last
+#: issued a token, whichever is later. Registration therefore answers
+#: `client_secret_expires_at: 0`: there is no fixed time to give.
 CLIENT_TTL_SECONDS = 30 * 24 * 3600
 #: RFC 7591 methods a client may register with. `none` is a public client:
 #: no secret is issued and `client_id` is required at the token endpoint.
@@ -299,7 +301,8 @@ def discovery_document():
         'introspection_endpoint': f'{base}/r6/fhir/oauth/introspect',
         'introspection_endpoint_auth_methods_supported': [
             'client_secret_basic', 'client_secret_post'],
-        'service_documentation': f'{base}/r6/fhir/docs/privacy-policy',
+        # RFC 8414: a page for a person, so the HTML one, not the JSON route.
+        'service_documentation': f'{base}/privacy',
     }
 
 
@@ -329,15 +332,43 @@ def introspection_client_authorized(body):
             and constant_time_equal(client_secret, expected_secret))
 
 
-def _issue_tokens(grant, chain_id):
+def _extend_client_lifetime(client_id):
+    """A client that was just issued a token lives CLIENT_TTL_SECONDS from
+    now. The refresh chain slides, so a fixed lifetime would end a connection
+    in use, and a public client is never told when. A client that is already
+    gone stays gone: writing one back here would bring it back empty.
+
+    Best-effort. By the time a refresh gets here its token is spent, so a
+    store error raised from this write would turn the client's retry into a
+    replay and end the chain. A missed extension costs nothing until the
+    record's own expiry, and the next token issued tries again."""
+    registered_client = _oauth_store_get('client', client_id)
+    if not registered_client:
+        return
+    try:
+        _oauth_store_set('client', client_id, registered_client,
+                         ttl=CLIENT_TTL_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - the store's errors vary
+        logger.warning('OAuth client lifetime not extended: %s',
+                       type(exc).__name__)
+
+
+def _issue_tokens(grant, chain_id, access_scopes=None):
     """An access token and a fresh refresh token for `grant` (the code
     record or the refresh record being rotated). Both carry the audience, the
     tenant and the consent; the refresh token joins `chain_id`, the thread
-    that reuse detection cuts (§13.5)."""
+    that reuse detection cuts (§13.5).
+
+    `access_scopes` narrows this one access token (a refresh that asked for
+    less). The refresh token always carries the grant's own scopes, so the
+    next refresh can have them all again."""
+    if access_scopes is None:
+        access_scopes = grant['scopes']
+    _extend_client_lifetime(grant['client_id'])
     access_token = secrets.token_urlsafe(48)
     _oauth_store_set('access-token', access_token, {
         'client_id': grant['client_id'],
-        'scopes': grant['scopes'],
+        'scopes': access_scopes,
         'tenant_id': grant['tenant_id'],
         'aud': grant.get('aud'),
         'consent_id': grant.get('consent_id'),
@@ -365,7 +396,7 @@ def _issue_tokens(grant, chain_id):
         'token_type': 'Bearer',
         'expires_in': TOKEN_TTL_SECONDS,
         'refresh_token': refresh_token,
-        'scope': ' '.join(grant['scopes']),
+        'scope': ' '.join(access_scopes),
     })
     response.headers['Cache-Control'] = 'no-store'
     return response
@@ -412,10 +443,11 @@ def _revoke_refresh_chain(chain_id):
 def _refresh_grant(body):
     """`grant_type=refresh_token` with rotation (OAuth 2.1 §4.3.1, §13.5).
 
-    The presenter is authenticated first; only then is the token spent. A
-    token that was already spent is a reuse: the whole chain is revoked,
-    access tokens included, because either the client or somebody holding a
-    copy of its token is replaying, and the server cannot tell which.
+    The presenter is authenticated first, then what it asks for is checked;
+    only then is the token spent. A token that was already spent is a reuse:
+    the whole chain is revoked, access tokens included, because either the
+    client or somebody holding a copy of its token is replaying, and the
+    server cannot tell which.
     """
     presented = (body.get('refresh_token') or '').strip()
     if not presented:
@@ -434,6 +466,20 @@ def _refresh_grant(body):
     refused = _client_authenticates(body, record['client_id'])
     if refused is not None:
         return refused
+    # What the request asks for is checked BEFORE the token is spent too. A
+    # wrong `resource` or `scope` is the client's mistake, and it can correct
+    # it; spent first, its next refresh would be a replay and end the chain.
+    # A JSON body can carry either as something other than a string.
+    if not all(isinstance(body.get(name) or '', str)
+               for name in ('resource', 'scope')):
+        return jsonify({'error': 'invalid_request',
+                      'error_description': 'resource and scope must be strings'}), 400
+    resource = (body.get('resource') or '').strip()
+    if resource and resource != record.get('aud'):
+        return jsonify({'error': 'invalid_target'}), 400
+    requested = (body.get('scope') or '').split()
+    if requested and not set(requested) <= set(record['scopes']):
+        return jsonify({'error': 'invalid_scope'}), 400
     if _oauth_store_pop('refresh-token', presented) is None:
         # Spent between the read and now: a concurrent presentation. That is
         # the reuse rule's territory, and the chain goes with it.
@@ -448,15 +494,9 @@ def _refresh_grant(body):
         return jsonify({'error': 'invalid_grant'}), 400
     if tenant_closed(record.get('tenant_id')):
         return jsonify({'error': 'invalid_grant'}), 400
-    resource = (body.get('resource') or '').strip()
-    if resource and resource != record.get('aud'):
-        return jsonify({'error': 'invalid_target'}), 400
-    requested = (body.get('scope') or '').split()
-    if requested:
-        if not set(requested) <= set(record['scopes']):
-            return jsonify({'error': 'invalid_scope'}), 400
-        record = {**record, 'scopes': requested}
-    return _issue_tokens(record, chain_id=record['chain_id'])
+    # Fewer scopes narrow this access token only: the record keeps its own.
+    return _issue_tokens(record, chain_id=record['chain_id'],
+                         access_scopes=requested or None)
 
 
 def _presented_client_credentials(body):
@@ -749,7 +789,13 @@ def register_oauth_routes(blueprint):
         }
         if client_secret is not None:
             response['client_secret'] = client_secret
-            response['client_secret_expires_at'] = issued_at + CLIENT_TTL_SECONDS
+            # RFC 7591 §3.2.1: 0 means the secret has no set expiry. The
+            # record's lifetime restarts with every token issued, so no
+            # time given here would be true, and a client that believed one
+            # would register again and drop a working refresh chain. A
+            # client left unused still expires; it learns that from
+            # `invalid_client`, as a public client does.
+            response['client_secret_expires_at'] = 0
         return jsonify(response), 201
 
     # --- Authorization Endpoint ---

@@ -46,9 +46,14 @@ _OUTAGE = re.compile(
 # The tools' own verdict lines. Checked BEFORE the outage patterns: an
 # advisory title can contain "timeout" or "connection reset", and a real
 # finding must never be retried and then reported as an outage.
+# `npm audit` (npm 7+) does not say "found": its summary is a line that
+# starts with the count, "19 vulnerabilities (18 moderate, 1 critical)" or
+# "18 moderate severity vulnerabilities". Missing that once sent a real
+# critical advisory out as a registry outage.
 _FINDING = re.compile(
-    r'found \d+ .*vulnerabilit|Found \d+ known vulnerabilit',
-    re.IGNORECASE)
+    r'found \d+ .*vulnerabilit|Found \d+ known vulnerabilit|'
+    r'^\d+ (?:\w+ severity )?vulnerabilit',
+    re.IGNORECASE | re.MULTILINE)
 
 
 def classify(returncode: int, output: str) -> str:
