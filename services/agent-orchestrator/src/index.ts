@@ -453,10 +453,14 @@ function challengeHeader(req: express.Request): string {
 // limiter is one bucket for everybody.
 //
 // - In front of the credential check, one per client address with a high
-//   ceiling. A bearer is not checked yet, so the address is the only key a
-//   caller cannot pick, and this is what keeps a flood of bad tokens from
-//   turning into a flood of introspection requests. Clients that reach us
-//   from a shared range of addresses count together here.
+//   ceiling. A bearer is not checked yet, so the address is the only key
+//   available, and this is what keeps a flood of bad tokens from turning
+//   into a flood of introspection requests. A caller cannot pick its address
+//   only when TRUST_PROXY_HOPS is the exact hop count and every request comes
+//   through the proxy: a request that skips the proxy, or a count set too
+//   high, lets the caller's own X-Forwarded-For entries become the key.
+//   Clients that reach us from a shared range of addresses count together
+//   here.
 // - Behind it, one per tenant when the caller holds an OAuth grant. The
 //   tenant rather than the token, because each refresh issues a new token
 //   and a token-keyed count would start over. A static token, the demo and
@@ -580,8 +584,9 @@ function isRateLimited(req: express.Request): boolean {
 
 // The bucket key for a client address. Spellings of one address are one key:
 // an IPv4-mapped IPv6 address is its IPv4 address. An IPv6 address is keyed
-// by its /64, the usual allocation to one subscriber, so a caller cannot get a
-// fresh bucket per address inside its own prefix. Anything that is not an
+// by its /64, the usual allocation to one subscriber, so the addresses inside
+// one /64 share a bucket. A caller allocated a larger prefix (a /56 or /48)
+// still gets one bucket per /64 in it. Anything that is not an
 // address (a planted X-Forwarded-For entry when the hop count is too high)
 // shares one bucket rather than minting a bucket per string.
 const UNPARSEABLE_ADDRESS_KEY = "unparseable";
@@ -956,15 +961,27 @@ function negotiateProtocolVersion(clientVersion?: string): string {
   return SUPPORTED_PROTOCOL_VERSIONS[0]; // Default to latest supported
 }
 
-app.post("/mcp", async (req, res) => {
-  // Origin validation (DNS rebinding protection)
+// Origin validation (DNS rebinding protection) on the Streamable HTTP
+// endpoint. A present Origin that is not on ALLOWED_ORIGINS is 403, whether
+// the list is set or not: 2025-11-25 makes that a MUST, and with the list
+// unset no origin is allowed anyway (the CORS middleware gives none an
+// allow-origin, so no page could read the answer). A request with no Origin,
+// which is what a server-side client sends, is unaffected. It runs after the
+// credential check, so a caller without a credential still gets the 401 that
+// says where to authorize. /mcp/rpc, /sse and /messages are not covered yet
+// (#1211).
+function refuseForeignOrigin(req: express.Request, res: express.Response): boolean {
   const origin = req.headers.origin;
-  if (origin && ALLOWED_ORIGINS.length > 0 && !ALLOWED_ORIGINS.includes(origin)) {
-    return res.status(403).json({
-      jsonrpc: "2.0",
-      error: { code: -32600, message: "Origin not allowed" },
-    });
-  }
+  if (origin === undefined || ALLOWED_ORIGINS.includes(origin)) return false;
+  res.status(403).json({
+    jsonrpc: "2.0",
+    error: { code: -32600, message: "Origin not allowed" },
+  });
+  return true;
+}
+
+app.post("/mcp", async (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
 
   const body = req.body;
   if (!body || !body.jsonrpc) {
@@ -1189,7 +1206,8 @@ app.post("/mcp", async (req, res) => {
 // server-to-client SSE stream on this endpoint MUST return 405 (not 404)
 // so spec-strict clients (PromptOpinion, MCP Inspector, etc.) can tell the
 // channel is intentionally unsupported and continue with POST-only.
-app.get("/mcp", (_req, res) => {
+app.get("/mcp", (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
   res.setHeader("Allow", "POST, DELETE, OPTIONS");
   res.status(405).json({
     jsonrpc: "2.0",
@@ -1202,6 +1220,7 @@ app.get("/mcp", (_req, res) => {
 
 // DELETE /mcp — session cleanup
 app.delete("/mcp", (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
   const sessionId = req.headers["mcp-session-id"] as string;
   if (sessionId) {
     streamableSessions.delete(sessionId);

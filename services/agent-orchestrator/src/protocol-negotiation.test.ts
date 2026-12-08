@@ -21,6 +21,8 @@ import http from "http";
 import request from "supertest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+import { EmptyResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { app, closeMCPServerForTests } from "./index";
 
 const SUPPORTED = ["2025-11-25", "2025-06-18", "2024-11-05"];
@@ -94,6 +96,39 @@ describe("version negotiation", () => {
     const res = await initialize(NEWEST);
     expect(res.body.result.capabilities).not.toHaveProperty("logging");
     expect(res.body.result.capabilities).toHaveProperty("tools");
+  });
+});
+
+describe("/health", () => {
+  it("reports the newest supported version and the whole list", async () => {
+    // MUTATION: shrink the list back to ["2024-11-05"] -> red.
+    const res = await request(loopback).get("/health");
+    expect(res.status).toBe(200);
+    expect(res.body.protocolVersion).toBe(NEWEST);
+    expect(res.body.supportedProtocolVersions).toEqual(SUPPORTED);
+  });
+});
+
+describe("logging/setLevel on the SSE transport", () => {
+  // The SDK Server answers logging/setLevel only when the logging capability
+  // is declared. It was, though nothing read the level; it no longer is.
+  // MUTATION: put `logging: {}` back in SHARP_CAPABILITIES -> red (the SDK
+  // then accepts the call).
+  it("is method-not-found, and the same session still answers ping", async () => {
+    const client = new Client({ name: "sse-logging-test", version: "1.0.0" });
+    const transport = new SSEClientTransport(new URL(`http://127.0.0.1:${port}/sse`));
+    try {
+      await client.connect(transport);
+      expect(client.getServerCapabilities()).not.toHaveProperty("logging");
+      await expect(
+        client.request({ method: "logging/setLevel", params: { level: "debug" } }, EmptyResultSchema)
+      ).rejects.toMatchObject({ code: -32601 });
+      // Control: the session is live, so the refusal is the method's, not a
+      // dead connection's.
+      await expect(client.ping()).resolves.toEqual({});
+    } finally {
+      await client.close();
+    }
   });
 });
 
@@ -207,6 +242,8 @@ describe("notifications", () => {
   it.each(["notifications/cancelled", "notifications/progress", "notifications/roots/list_changed"])(
     "accepts %s with 202 and no body",
     async (method) => {
+      // MUTATION: remove the 202 notification branch -> red (the method
+      // switch answers Method not found).
       const res = await post({ jsonrpc: "2.0", method, params: { requestId: 1 } });
       expect(res.status).toBe(202);
       expect(res.text).toBe("");
