@@ -943,9 +943,12 @@ browser-context one.
 
 ### 9.5 Protocol version
 
-Live `/health` reports `supportedProtocolVersions: ["2024-11-05"]`, and the
-demo endpoint negotiated `2024-11-05` when probed with `2025-06-18`.
-Authorization discovery is HTTP-level and version-independent, so this does
+When this section was written (2026-08-16), live `/health` reported
+`supportedProtocolVersions: ["2024-11-05"]`, and the demo endpoint negotiated
+`2024-11-05` when probed with `2025-06-18`. Since #1209, `/mcp` negotiates
+`2025-11-25`, `2025-06-18` and `2024-11-05`, and `/health` lists those three
+(pinned in `protocol-negotiation.test.ts`); what a deployment reports depends
+on which build it runs. Authorization discovery is HTTP-level and version-independent, so this does
 not block the design. It is a risk note: a client that requires ≥2025-06-18
 before attempting authorization may never reach the 401 handling at all, and
 2026-07-28 replaces the initialize handshake with `server/discover` and an

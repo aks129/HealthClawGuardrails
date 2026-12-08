@@ -16,6 +16,7 @@ jest.mock("node-fetch", () => jest.fn());
 import fetch from "node-fetch";
 import {
   app,
+  RATE_LIMIT_DEFAULTS,
   applyToolArgumentOverrides,
   assertMCPOAuthConfigured,
   closeMCPServerForTests,
@@ -585,13 +586,19 @@ describe("the limiter runs before the credential check", () => {
   // once per request. Past the limit this server must answer alone.
   // Two limits stand in front of an introspection call: the pre-auth bucket
   // per address, and the process-wide introspection budget. From one address
-  // with fresh tokens, whichever is lower is reached first.
-  // rate-limit.test.ts covers each separately, and the tenant bucket after.
-  const RATE_LIMIT_PREAUTH_MAX = parseInt(process.env.RATE_LIMIT_PREAUTH_MAX || "1200", 10);
-  const FIRST_LIMIT = Math.min(
-    RATE_LIMIT_PREAUTH_MAX,
-    parseInt(process.env.MCP_INTROSPECTION_MAX || "300", 10)
-  );
+  // with fresh tokens, whichever is lower is reached first; with the defaults
+  // that is the budget (300 under 1200), so this test passes if either limiter
+  // works and does not by itself show the pre-auth bucket sits in front of
+  // introspection. rate-limit.test.ts does: "a caller past the ceiling is
+  // refused without an introspection call" (pre-auth, budget set above it)
+  // and "past the budget a fresh token is refused with Retry-After and no
+  // introspection call" (the budget, spread over addresses).
+  // The ceilings come from the server's own defaults, so changing a default
+  // cannot leave this test counting to the old number.
+  const ceiling = (name: keyof typeof RATE_LIMIT_DEFAULTS) =>
+    Number(process.env[name] || RATE_LIMIT_DEFAULTS[name]);
+  const RATE_LIMIT_PREAUTH_MAX = ceiling("RATE_LIMIT_PREAUTH_MAX");
+  const FIRST_LIMIT = Math.min(RATE_LIMIT_PREAUTH_MAX, ceiling("MCP_INTROSPECTION_MAX"));
   // Each test makes over a hundred sequential requests, and on a busy machine
   // they failed in two ways that had nothing to do with the limiter.
   // - They took longer than jest's default 5 s. The test timed out, and its
