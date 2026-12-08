@@ -86,8 +86,14 @@ grant, or per address for the static token (`RATE_LIMIT_MAX`). `/health` and
 the well-known metadata are not limited, and every 429 carries `Retry-After`.
 The client address comes from `X-Forwarded-For` only when `TRUST_PROXY_HOPS`
 is set, so until it is, every caller behind the proxy shares one address
-bucket. Set it on every MCP service and redeploy. Too high a value lets a
-caller choose its own address; anything but 0 to 3 refuses to start. IPv6 callers are counted per /64, and an entry that is not an address shares one bucket.
+bucket. Set it on every MCP service and redeploy. The value must be the
+exact hop count. Too high a value lets a caller choose its own address, and so
+does any way in that skips the proxy (a platform hostname, the private
+network): a request that arrives with fewer hops than the count has its
+caller-written `X-Forwarded-For` entries believed. Anything but 0 to 3 refuses
+to start. IPv6 callers are counted per /64, so a caller holding a larger
+prefix (a /56 or /48) gets one bucket per /64 in it. An entry that is not an
+address shares one bucket.
 
 **CareAgents (web and worker, from the same stage)**
 

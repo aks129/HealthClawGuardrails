@@ -443,10 +443,14 @@ function challengeHeader(req: express.Request): string {
 // limiter is one bucket for everybody.
 //
 // - In front of the credential check, one per client address with a high
-//   ceiling. A bearer is not checked yet, so the address is the only key a
-//   caller cannot pick, and this is what keeps a flood of bad tokens from
-//   turning into a flood of introspection requests. Clients that reach us
-//   from a shared range of addresses count together here.
+//   ceiling. A bearer is not checked yet, so the address is the only key
+//   available, and this is what keeps a flood of bad tokens from turning
+//   into a flood of introspection requests. A caller cannot pick its address
+//   only when TRUST_PROXY_HOPS is the exact hop count and every request comes
+//   through the proxy: a request that skips the proxy, or a count set too
+//   high, lets the caller's own X-Forwarded-For entries become the key.
+//   Clients that reach us from a shared range of addresses count together
+//   here.
 // - Behind it, one per tenant when the caller holds an OAuth grant. The
 //   tenant rather than the token, because each refresh issues a new token
 //   and a token-keyed count would start over. A static token, the demo and
@@ -534,8 +538,9 @@ function isRateLimited(req: express.Request): boolean {
 
 // The bucket key for a client address. Spellings of one address are one key:
 // an IPv4-mapped IPv6 address is its IPv4 address. An IPv6 address is keyed
-// by its /64, the usual allocation to one subscriber, so a caller cannot get a
-// fresh bucket per address inside its own prefix. Anything that is not an
+// by its /64, the usual allocation to one subscriber, so the addresses inside
+// one /64 share a bucket. A caller allocated a larger prefix (a /56 or /48)
+// still gets one bucket per /64 in it. Anything that is not an
 // address (a planted X-Forwarded-For entry when the hop count is too high)
 // shares one bucket rather than minting a bucket per string.
 const UNPARSEABLE_ADDRESS_KEY = "unparseable";
