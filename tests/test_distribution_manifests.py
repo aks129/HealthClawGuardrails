@@ -32,6 +32,8 @@ REGISTRY_DESCRIPTION_MAX = 100
 # the one server.json remote that must not require a credential.
 DEMO_URL = "https://mcp-demo-production-ee2c.up.railway.app/mcp"
 
+# Also a text match. It misses private-network hosts (`192.168.*`, `10.*`,
+# `*.local`), which an installer elsewhere cannot reach either.
 _LOOPBACK = re.compile(r"localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]", re.I)
 # A text match, not a parser: "29 tools", "29 MCP tools", "29-tool",
 # "29 MCP-tools". It misses a word between the number and "tools" ("29 hosted
@@ -55,6 +57,9 @@ def _marketplace_entry() -> dict:
 
 def _plugin_server_urls() -> dict[str, str]:
     """Every MCP server URL the plugin declares, labelled by file.
+
+    The plugin's server key is still `healthclaw-local` although it points at
+    the hosted demo; renaming it with the skills that call it is #1224.
 
     The plugin root is the repository root, so the root `.mcp.json` ships
     with the plugin alongside `plugin.json`'s inline servers. Each file is
@@ -170,8 +175,8 @@ def test_server_json_fits_the_registry_and_marks_locked_remotes():
     MUTATION: move the demo remote last, then give it a required header -> red.
 
     The registry rejects a description over 100 characters. The remote at
-    `DEMO_URL` (selected by URL, not position) is the keyless demo; every other remote is declared as requiring a
-    bearer, and a remote listed without that header reads as one anybody can
+    `DEMO_URL` (selected by URL, not position) is the keyless demo; every
+    other remote is declared as requiring a bearer, and a remote listed without that header reads as one anybody can
     add. Whether a deployment actually refuses a request without one is not
     observable from this repository.
     """
@@ -194,3 +199,86 @@ def test_server_json_fits_the_registry_and_marks_locked_remotes():
         assert len(auth) == 1 and auth[0].get("isRequired") is True \
             and auth[0].get("isSecret") is True, (
                 f"{remote['url']} needs a bearer but does not say so")
+
+
+def test_every_manifest_defaults_to_the_same_demo_url():
+    """MUTATION: plugin.json server URL to another https host -> red.
+    MUTATION: gemini-extension.json `httpUrl` to another https host -> red.
+    MUTATION: server.json demo remote to another https host -> red.
+
+    `RELEASING.md` says to update these together when the demo moves; this is
+    the check that they were.
+    """
+    plugin = _load(".claude-plugin/plugin.json")["mcpServers"]
+    gemini = _load("gemini-extension.json")["mcpServers"]
+    stated = {
+        "plugin.json": [c.get("url") for c in plugin.values()],
+        "gemini-extension.json": [c.get("httpUrl") for c in gemini.values()],
+        "server.json keyless remotes": [
+            r["url"] for r in _load("server.json")["remotes"]
+            if not any(h.get("isRequired") for h in r.get("headers", []))],
+    }
+    wrong = {where: urls for where, urls in stated.items()
+             if urls != [DEMO_URL]}
+    assert not wrong, f"expected exactly one server at {DEMO_URL}: {wrong}"
+
+
+def test_the_plugin_tells_installers_its_demo_tenant_is_shared():
+    """MUTATION: drop the shared-tenant sentence from plugin.json -> red.
+
+    Every installer lands on the same tenant, so the description must say so
+    and name it. What data the deployment holds is not observable here.
+    """
+    plugin = _load(".claude-plugin/plugin.json")
+    tenants = {cfg.get("headers", {}).get("X-Tenant-Id")
+               for cfg in plugin["mcpServers"].values()}
+    assert len(tenants) == 1 and None not in tenants, tenants
+    (tenant,) = tenants
+    text = plugin["description"]
+    assert tenant in text and "shared" in text and "real health data" in text, (
+        f"plugin.json description must say the default tenant {tenant!r} is "
+        "shared and not for real health data")
+
+
+# A line that says this repository's `.mcp.json` sets something up for the
+# reader. Text match: it reads only lines that mention `.mcp.json`, and misses
+# a claim split across lines or worded otherwise ("ships a server").
+_MCP_JSON_CLAIM = re.compile(
+    r"auto-configur"
+    r"|\.mcp\.json(?:</code>|`)?\s+(?:config\s+)?points\s+at"
+    r"|\.mcp\.json(?:</code>|`)?\s+in\s+(?:this|the)\s+repo", re.I)
+_DOC_DIRS = ("docs", "skills", "templates", "hermes", "scripts")
+
+
+def _doc_files() -> list[Path]:
+    files = [ROOT / "README.md"]
+    for directory in _DOC_DIRS:
+        files += [p for p in sorted((ROOT / directory).rglob("*"))
+                  if p.suffix in {".md", ".html", ".py"} and p.is_file()
+                  and "node_modules" not in p.parts]
+    return files
+
+
+def test_no_doc_says_this_repos_mcp_json_configures_healthclaw():
+    """MUTATION: restore README's "`.mcp.json` in this repo auto-configures
+    Claude Code" line -> red. MUTATION: restore faq.html's "the published
+    <code>.mcp.json</code> config points at one" -> red.
+
+    The root `.mcp.json` ships with the plugin and declares no HealthClaw
+    server, so a doc that says it does sends a reader to a config that is not
+    there.
+    """
+    declared = _load(".mcp.json").get("mcpServers", {})
+    assert not any("healthclaw" in name for name in declared), (
+        "the root .mcp.json declares a HealthClaw server again; this test and "
+        "test_no_manifest_points_an_installer_at_a_loopback_url assume not")
+    examined = _doc_files()
+    assert len(examined) > 10, f"only {len(examined)} doc files found"
+    claims = [f"{path.relative_to(ROOT)}:{n}"
+              for path in examined
+              for n, line in enumerate(path.read_text(
+                  encoding="utf-8", errors="ignore").splitlines(), 1)
+              if ".mcp.json" in line and _MCP_JSON_CLAIM.search(line)]
+    assert not claims, (
+        "these lines say this repository's .mcp.json configures a server it "
+        f"does not declare (examined {len(examined)} files): {claims}")

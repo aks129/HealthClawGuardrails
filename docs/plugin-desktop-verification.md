@@ -73,7 +73,8 @@ Expected: JSON response with `"created": [...]` listing Patient, Condition, Obse
 
 > The plugin itself points at the hosted keyless demo server with
 > `X-Tenant-Id: desktop-demo`, the tenant `POST /r6/fhir/internal/seed`
-> populates; no local stack is needed. The block below is the alternative for
+> populates; no local stack is needed. That tenant is shared by everyone who
+> installs the plugin, so do not send real health data to it. The block below is the alternative for
 > running against your own machine; it also exposes the two local-only utility
 > tools.
 

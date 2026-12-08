@@ -19,7 +19,7 @@
       "url": "https://mcp-server-production-5112.up.railway.app/mcp",
       "headers": [
         {
-          "description": "Deployment-scoped bearer credential, required on every request. Issued by the operator; not self-serve. For a keyless trial use the demo remote listed first.",
+          "description": "Deployment-scoped bearer credential, required on every request. Issued by the operator; not self-serve. For a keyless trial use the demo remote, which declares no required header.",
           "isRequired": true,
           "isSecret": true,
           "name": "Authorization"
@@ -42,7 +42,7 @@
       "url": "https://mcp.healthclaw.io/mcp",
       "headers": [
         {
-          "description": "Deployment-scoped bearer credential, required on every request. Issued by the operator; not self-serve. For a keyless trial use the demo remote listed first.",
+          "description": "Deployment-scoped bearer credential, required on every request. Issued by the operator; not self-serve. For a keyless trial use the demo remote, which declares no required header.",
           "isRequired": true,
           "isSecret": true,
           "name": "Authorization"

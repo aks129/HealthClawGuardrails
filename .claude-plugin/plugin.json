@@ -1,6 +1,6 @@
 {
   "name": "healthclaw-guardrails",
-  "description": "FHIR AI agent guardrails over a hosted MCP server. PHI redaction on every read, step-up authorization for writes, immutable audit trails, tenant isolation, Curatr data quality evaluation and correction, Fasten Connect EHR ingestion, and HealthEx portable health record export. FHIR R4 US Core v9 (stable) + FHIR R6 ballot3 (experimental). A healthclaw.io reference implementation.",
+  "description": "FHIR AI agent guardrails over a hosted MCP server. PHI redaction on every read, step-up authorization for writes, immutable audit trails, tenant isolation, Curatr data quality evaluation and correction, Fasten Connect EHR ingestion, and HealthEx portable health record export. FHIR R4 US Core v9 (stable) + FHIR R6 ballot3 (experimental). A healthclaw.io reference implementation. The default server is a shared public demo tenant (desktop-demo): do not send real health data to it.",
   "version": "2.1.0",
   "author": {
     "name": "aks129"
