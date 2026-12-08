@@ -44,6 +44,7 @@ const {
   assertRateLimitConfigured,
   assertTrustProxyHopsConfigured,
   closeMCPServerForTests,
+  cleanupExpiredRuntimeStateForTests,
   getRuntimeStateForTests,
   resetOAuthStateForTests,
   resetRateLimitForTests,
@@ -498,11 +499,86 @@ describe("the introspection budget is process-wide", () => {
     now += RATE_LIMIT_WINDOW_FOR_TESTS + 1;
     expect((await ping({ auth: `Bearer ${TOKEN_A1}`, xff: "203.0.113.123" })).status).toBe(200);
   });
+
+  it("a spent budget writes one line per window, with counts and no token", async () => {
+    // MUTATION: drop the once-per-window gate in logSharedRefusal -> red
+    // (one line per refused request).
+    enableOAuth();
+    for (let i = 0; i < INTROSPECTION_MAX; i++) {
+      await ping({ auth: `Bearer spend-${i}`, xff: `203.0.113.${180 + (i % 4)}` });
+    }
+    for (let i = 0; i < 3; i++) {
+      const refused = await ping({ auth: `Bearer spent-${i}`, xff: `203.0.113.${190 + i}` });
+      expect(refused.status).toBe(429);
+    }
+    const lines = rateLimitLines();
+    expect(lines).toEqual([
+      `[rate-limit] introspection budget spent: ${INTROSPECTION_MAX} calls this window, fresh tokens refused for 60 s`,
+    ]);
+    expect(lines.join("\n")).not.toMatch(/spen[dt]-|203\.0\.113/);
+  });
+
+  it("the runtime sweep removes the budget's window once it has ended", async () => {
+    // MUTATION: leave introspectionBudget out of cleanupExpiredRuntimeState -> red.
+    enableOAuth();
+    expect((await ping({ auth: "Bearer sweep-me", xff: "203.0.113.200" })).status).toBe(401);
+    expect(getRuntimeStateForTests().introspectionBudgetKeys).toBe(1);
+    cleanupExpiredRuntimeStateForTests(now + RATE_LIMIT_WINDOW_FOR_TESTS + 1);
+    expect(getRuntimeStateForTests().introspectionBudgetKeys).toBe(0);
+  });
 });
+
+function rateLimitLines(): string[] {
+  return errorSpy.mock.calls
+    .map((args) => String(args[0]))
+    .filter((line) => line.startsWith("[rate-limit]"));
+}
 
 describe("the bucket maps are bounded", () => {
   const MAX_KEYS = 3;
   beforeEach(() => setRateLimitMaxKeysForTests(MAX_KEYS));
+
+  it("the shipped cap is 10,000 keys a map", () => {
+    // Every other test lowers the cap; this pins the value that ships.
+    // MUTATION: change RATE_LIMIT_MAX_KEYS_DEFAULT -> red.
+    resetRateLimitForTests();
+    expect(getRuntimeStateForTests().rateLimitMaxKeys).toBe(10_000);
+  });
+
+  it("admits exactly the cap, then refuses", async () => {
+    // MUTATION: `size >= rateLimitMaxKeys` -> `size > rateLimitMaxKeys` -> red.
+    staticOnly();
+    for (let i = 0; i < MAX_KEYS; i++) {
+      expect((await ping({ xff: `203.0.113.${210 + i}` })).status).toBe(401);
+      expect(getRuntimeStateForTests().rateLimitBuckets).toBe(i + 1);
+    }
+    expect((await ping({ xff: "203.0.113.220" })).status).toBe(429);
+    expect(getRuntimeStateForTests().rateLimitBuckets).toBe(MAX_KEYS);
+  });
+
+  it("a full map of live keys refuses new keys without walking it each time", async () => {
+    // MUTATION: drop the fullMapLiveUntil shortcut (sweep on every refusal) -> red.
+    staticOnly();
+    for (let i = 0; i < MAX_KEYS; i++) await ping({ xff: `203.0.113.${230 + i}` });
+    const before = getRuntimeStateForTests().rateLimitSweeps;
+    for (let i = 0; i < 20; i++) {
+      expect((await ping({ xff: `198.51.100.${i + 1}` })).status).toBe(429);
+    }
+    expect(getRuntimeStateForTests().rateLimitSweeps - before).toBe(1);
+    // Control: once the held windows end, the next new key sweeps and is let in.
+    now += RATE_LIMIT_WINDOW_FOR_TESTS + 1;
+    expect((await ping({ xff: "198.51.100.99" })).status).toBe(401);
+  });
+
+  it("a full map writes one line per window, with counts and no address", async () => {
+    // MUTATION: drop the once-per-window gate in logSharedRefusal -> red.
+    staticOnly();
+    for (let i = 0; i < MAX_KEYS; i++) await ping({ xff: `203.0.113.${240 + i}` });
+    for (let i = 0; i < 5; i++) await ping({ xff: `198.51.100.${120 + i}` });
+    const lines = rateLimitLines();
+    expect(lines).toEqual([`[rate-limit] pre-auth map full: ${MAX_KEYS} live keys, new callers refused for 60 s`]);
+    expect(lines.join("\n")).not.toMatch(/203\.0\.113|198\.51\.100/);
+  });
 
   it("a full pre-auth map refuses a new address and keeps serving the ones it holds", async () => {
     staticOnly();

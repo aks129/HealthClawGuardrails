@@ -193,15 +193,17 @@ async function introspect(token: string): Promise<OAuthGrant | "rejected" | "una
   };
 }
 
+// The process-wide introspection budget is spent: answer 429, do not ask.
+// A class, so the caller tells it from a grant with instanceof rather than by
+// a field name a future grant field could share.
+class IntrospectionThrottled {
+  constructor(readonly retryAfter: number) {}
+}
+
 // Cached under the token's SHA-256 only, for at most five minutes and never
 // past the token's own expiry, so a revoked consent or a closed tenant stops
 // being served within the window (and is still served until it ends, #1183),
 // and the token value itself is never held (§9.7).
-// The process-wide introspection budget is spent: answer 429, do not ask.
-interface IntrospectionThrottled {
-  retryAfter: number;
-}
-
 async function resolveOAuthGrant(
   token: string
 ): Promise<OAuthGrant | IntrospectionThrottled | null> {
@@ -215,7 +217,7 @@ async function resolveOAuthGrant(
   INTROSPECTION_NEGATIVE_CACHE.delete(key);
   // Only a question the caches could not answer spends the budget.
   const retryAfter = spendIntrospectionBudget();
-  if (retryAfter !== null) return { retryAfter };
+  if (retryAfter !== null) return new IntrospectionThrottled(retryAfter);
   const answer = await introspect(token);
   if (answer === "unavailable") return null;
   if (answer === "rejected") {
@@ -539,6 +541,23 @@ const introspectionBudget = new Map<string, RateBucket>();
 // fresh allowance.
 const RATE_LIMIT_MAX_KEYS_DEFAULT = 10_000;
 let rateLimitMaxKeys = RATE_LIMIT_MAX_KEYS_DEFAULT;
+// Per full map, the earliest window end seen at its last sweep. A bucket's
+// window end only moves later, and a new key's ends after every key already
+// held, so until that time no key can have expired and a new key is refused
+// without walking the map. Past it, one sweep frees at least one key.
+const fullMapLiveUntil = new Map<Map<string, RateBucket>, number>();
+let rateLimitSweeps = 0;
+
+// A spent budget and a full map refuse every new caller at once, so each
+// writes one line per window: an operator seeing only 429s can then tell a
+// flood from a misconfiguration. Counts only, never an address or a token.
+const sharedRefusalLoggedUntil = new Map<string, number>();
+
+function logSharedRefusal(condition: string, detail: string, now: number): void {
+  if ((sharedRefusalLoggedUntil.get(condition) ?? 0) > now) return;
+  sharedRefusalLoggedUntil.set(condition, now + RATE_LIMIT_WINDOW_MS);
+  console.error(`[rate-limit] ${condition}: ${detail}`);
+}
 const SESSION_TTL_MS = 30 * 60 * 1000;
 
 // Never 0: a client told to retry in 0 s retries at once.
@@ -550,17 +569,34 @@ function secondsUntil(resetAt: number, now: number): number {
 function checkRateLimit(
   buckets: Map<string, RateBucket>,
   key: string,
-  max: number
+  max: number,
+  mapName: string
 ): number | null {
   const now = Date.now();
   const entry = buckets.get(key);
   if (!entry && buckets.size >= rateLimitMaxKeys) {
-    let soonest = Infinity;
-    for (const [other, bucket] of buckets) {
-      if (now > bucket.resetAt) buckets.delete(other);
-      else soonest = Math.min(soonest, bucket.resetAt);
+    let soonest = fullMapLiveUntil.get(buckets) ?? -Infinity;
+    if (now > soonest) {
+      rateLimitSweeps++;
+      soonest = Infinity;
+      for (const [other, bucket] of buckets) {
+        if (now > bucket.resetAt) buckets.delete(other);
+        else soonest = Math.min(soonest, bucket.resetAt);
+      }
+      // Remembered only while the map is still full; otherwise the next
+      // time it fills, it sweeps afresh.
+      if (buckets.size >= rateLimitMaxKeys) fullMapLiveUntil.set(buckets, soonest);
+      else fullMapLiveUntil.delete(buckets);
     }
-    if (buckets.size >= rateLimitMaxKeys) return secondsUntil(soonest, now);
+    if (buckets.size >= rateLimitMaxKeys) {
+      const retryAfter = secondsUntil(soonest, now);
+      logSharedRefusal(
+        `${mapName} map full`,
+        `${buckets.size} live keys, new callers refused for ${retryAfter} s`,
+        now
+      );
+      return retryAfter;
+    }
   }
   if (!entry || now > entry.resetAt) {
     buckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
@@ -572,7 +608,20 @@ function checkRateLimit(
 }
 
 function spendIntrospectionBudget(): number | null {
-  return checkRateLimit(introspectionBudget, "all", MCP_INTROSPECTION_MAX);
+  const retryAfter = checkRateLimit(
+    introspectionBudget,
+    "all",
+    MCP_INTROSPECTION_MAX,
+    "introspection budget"
+  );
+  if (retryAfter !== null) {
+    logSharedRefusal(
+      "introspection budget spent",
+      `${MCP_INTROSPECTION_MAX} calls this window, fresh tokens refused for ${retryAfter} s`,
+      Date.now()
+    );
+  }
+  return retryAfter;
 }
 
 function isRateLimited(req: express.Request): boolean {
@@ -633,7 +682,8 @@ app.use((req, res, next) => {
   const retryAfter = checkRateLimit(
     preAuthRateLimitMap,
     clientAddress(req),
-    RATE_LIMIT_PREAUTH_MAX
+    RATE_LIMIT_PREAUTH_MAX,
+    "pre-auth"
   );
   if (retryAfter !== null) return refuseRateLimited(res, retryAfter);
   next();
@@ -677,7 +727,7 @@ app.use(async (req, res, next) => {
   const onCanonicalHost = resource !== null && hostIsCanonical(req, resource);
   if (bearer && oauthEnabled() && onCanonicalHost) {
     const grant = await resolveOAuthGrant(bearer[1].trim());
-    if (grant && "retryAfter" in grant) return refuseRateLimited(res, grant.retryAfter);
+    if (grant instanceof IntrospectionThrottled) return refuseRateLimited(res, grant.retryAfter);
     if (grant) {
       res.locals.oauthGrant = grant;
       return next();
@@ -699,7 +749,7 @@ app.use((req, res, next) => {
   if (!isRateLimited(req)) return next();
   const grant = res.locals.oauthGrant as OAuthGrant | undefined;
   const key = grant ? `tenant:${grant.tenantId}` : `addr:${clientAddress(req)}`;
-  const retryAfter = checkRateLimit(rateLimitMap, key, RATE_LIMIT_MAX);
+  const retryAfter = checkRateLimit(rateLimitMap, key, RATE_LIMIT_MAX, "post-auth");
   if (retryAfter !== null) return refuseRateLimited(res, retryAfter);
   next();
 });
@@ -1593,6 +1643,9 @@ function resetRateLimitForTests(): void {
   rateLimitMap.clear();
   introspectionBudget.clear();
   rateLimitMaxKeys = RATE_LIMIT_MAX_KEYS_DEFAULT;
+  fullMapLiveUntil.clear();
+  sharedRefusalLoggedUntil.clear();
+  rateLimitSweeps = 0;
 }
 
 function setRateLimitMaxKeysForTests(maxKeys: number): void {
@@ -1613,15 +1666,22 @@ function cleanupExpiredRuntimeStateForTests(now: number): void {
 function getRuntimeStateForTests(): {
   streamableSessions: number;
   rateLimitBuckets: number;
+  introspectionBudgetKeys: number;
+  rateLimitMaxKeys: number;
+  rateLimitSweeps: number;
 } {
   return {
     streamableSessions: streamableSessions.size,
     rateLimitBuckets: preAuthRateLimitMap.size + rateLimitMap.size,
+    introspectionBudgetKeys: introspectionBudget.size,
+    rateLimitMaxKeys,
+    rateLimitSweeps,
   };
 }
 
 export {
   app,
+  RATE_LIMIT_DEFAULTS,
   resetRateLimitForTests,
   setRateLimitMaxKeysForTests,
   assertMCPAuthConfigured,

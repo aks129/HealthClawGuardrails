@@ -70,7 +70,7 @@ on purpose; they must be byte-identical.
 | `FHIR_BASE_URL` | Flask's internal base ending in `/r6/fhir` (already set) |
 | `MCP_AUTH_TOKEN` | already set; stays |
 | `MCP_OAUTH_ENABLED` | **unset until §4** |
-| `TRUST_PROXY_HOPS` | the platform's exact proxy hop count, read off the `X-Forwarded-For` chain the server sees on staging; unset trusts none |
+| `TRUST_PROXY_HOPS` | the platform's exact proxy hop count, read off the `X-Forwarded-For` chain the server sees on staging; unset trusts none. Too high, or any way in that skips the proxy, and one client rotating well-formed addresses can fill the pre-auth map (10,000 keys): every new address is then refused for up to a minute, signed-in callers included |
 | `RATE_LIMIT_PREAUTH_MAX`, `RATE_LIMIT_MAX`, `MCP_INTROSPECTION_MAX` | optional; default 1200 and 120 requests a minute, and 300 introspection calls a minute for the whole process; anything but a positive integer refuses to start |
 
 The server refuses to start with `MCP_OAUTH_ENABLED=true` and any of the
