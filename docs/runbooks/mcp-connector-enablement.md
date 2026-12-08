@@ -58,7 +58,7 @@ on purpose; they must be byte-identical.
 | `CAREAGENTS_CONSENT_URL` | `https://careagents.cloud/authorize` | **set last**, after #670 is deployed; switches the MCP audience from the demo policy to the consent surface |
 | `INTERNAL_TOKEN_MINT_SECRET` | already set | also keys the consent handoff |
 | `READ_AUTH_ENABLED` | already `true`; confirm by observation, not by reading the config | spec §10.2 |
-| `REDIS_URL` | the shared Redis | required at production boot (`r6/runtime_config.py:230`): registered clients, codes and refresh tokens live there (`r6/oauth.py:513-521`), so without it each worker has its own and a code issued by one is unknown to the next |
+| `REDIS_URL` | the shared Redis | required at production boot (`validate_runtime_environment` in `r6/runtime_config.py`): registered clients, codes and refresh tokens live there (`_get_redis_client` in `r6/oauth.py`), so without it each worker has its own and a code issued by one is unknown to the next |
 
 **MCP server (`mcp-server` service)**
 
@@ -122,7 +122,11 @@ caller choose its own address; anything but 0 to 3 refuses to start. IPv6 caller
    `ENGINE_BASE_URL` is required once the every-tool walkthrough (#1202) is
    on `main`: the script scans every answer for the engine's address and
    fails when it was not told what to look for.
-   Exit 0 is the gate. Exit 1 names the guarantee that broke; stop there.
+   Exit 0 is the gate for the rows the script ran, not for every row it
+   prints. Until #1202 merges, the script on `main` ignores
+   `ENGINE_BASE_URL`, so exit 0 includes no engine-address scan. Read the
+   output too: every `NOTE` line is a row this run did not check. Exit 1
+   names the guarantee that broke; stop there.
 3. Set `CAREAGENTS_CONSENT_URL` on Flask. From now on the MCP audience sends
    a browser to careagents.cloud to decide.
 4. The end-user run (spec §8.4): from claude.ai, Settings, Connectors, Add
@@ -207,63 +211,73 @@ Rules that follow from the table:
 
 The alternative to enabling OAuth on `mcp.healthclaw.io` in §4: run a second
 service from the same MCP server image, on its own hostname, as the only
-signed-in (OAuth) path. The first service is untouched and keeps the static
-token. Choose one or the other. The engine mints for exactly one MCP
-audience (`r6/oauth.py:87`, one `MCP_CANONICAL_RESOURCE`), so OAuth can be
+signed-in (OAuth) path. The first service keeps the static token, but it
+needs two changes (§8.1): `MCP_CANONICAL_RESOURCE` removed, and its own
+`TRUST_PROXY_HOPS` with a redeploy. Choose one or the other. The engine
+mints for exactly one MCP audience (`resource_policies` in `r6/oauth.py`
+reads one `MCP_CANONICAL_RESOURCE`), so OAuth can be
 live on one MCP hostname at a time; serving two needs engine multi-audience,
 which is not built.
 
 Why a separate process and not a second hostname on the first one: each
 process compares a token's `aud` with its own single resource
-(`introspect` in `services/agent-orchestrator/src/index.ts`, which the
-references below call `index.ts`), and accepts an OAuth token only when the request
-`Host` is that resource's host (`hostIsCanonical`, `index.ts:409`). A token
-minted for one service is refused by the other.
+(`introspect`) and accepts an OAuth token only when the request `Host` is
+that resource's host (`hostIsCanonical`). A token minted for one service is
+refused by the other. Functions named in this section without a file are in
+`services/agent-orchestrator/src/index.ts`.
 
 ### 8.1 Variables
 
-**Listing MCP service** (new). Every value below is checked at boot; a bad
-one refuses to start and names the variable, never the value
-(`index.ts:1452-1558`).
+**Listing MCP service** (new). The `assert…Configured` functions run at
+boot, before the server listens; a bad value refuses to start and names the
+variable, never the value. The four identity variables
+(`MCP_AUTHORIZATION_SERVER`, `MCP_RESOURCE_NAME`,
+`MCP_RESOURCE_DOCUMENTATION`, `MCP_SERVER_NAME`) fall back to HealthClaw's
+defaults when unset (`CONNECTOR_IDENTITY`): set them explicitly for this
+service, or it describes itself as the first one.
 
 | Variable | Value |
 |---|---|
 | `MCP_CANONICAL_RESOURCE` | the listing hostname's resource, e.g. `https://<listing host>/mcp`, in canonical form (lowercase, no port, query, fragment or trailing slash). Choose it before anyone connects: tokens carry it as their audience, so a later change invalidates every token issued and every connector a person has saved |
-| `MCP_AUTHORIZATION_SERVER` | the engine's `OAUTH_ISSUER`, character for character, no trailing slash. Required once `MCP_OAUTH_ENABLED` is on; unset, the metadata would name the default issuer |
-| `MCP_RESOURCE_NAME` | the name shown for the resource, 1 to 80 characters, no control characters |
-| `MCP_RESOURCE_DOCUMENTATION` | an absolute https URL of a human-readable page (privacy or documentation) |
-| `MCP_SERVER_NAME` | the `serverInfo.name` and `/health` `service`, a lowercase identifier (`a-z 0-9 . _ -`, up to 64) |
+| `MCP_AUTHORIZATION_SERVER` | the engine's `OAUTH_ISSUER`, character for character, no trailing slash. Unset falls back to the default issuer while `MCP_OAUTH_ENABLED` is off; once it is on, unset refuses to start (`assertMCPOAuthConfigured`) |
+| `MCP_RESOURCE_NAME` | the name shown for the resource, 1 to 80 characters, no control characters. Set explicitly, or you get the default name |
+| `MCP_RESOURCE_DOCUMENTATION` | an absolute https URL of a human-readable page (privacy or documentation). Set explicitly, or you get the default page |
+| `MCP_SERVER_NAME` | the `serverInfo.name` and `/health` `service`, a lowercase identifier (`a-z 0-9 . _ -`, up to 64). Set explicitly, or you get the default name |
 | `MCP_INTROSPECTION_CLIENT_ID`, `MCP_INTROSPECTION_CLIENT_SECRET` | the same pair as the engine's |
 | `INTERNAL_TOKEN_MINT_SECRET` | the same value as the engine's |
 | `FHIR_BASE_URL` | the engine's internal base ending in `/r6/fhir` |
-| `MCP_AUTH_TOKEN` | **a new random value, not the first service's.** The image sets `NODE_ENV=production`, so the server will not boot without one (`index.ts:1452`). A caller holding it reaches every tool, and the tenant is whatever `X-Tenant-Id` it sends (`index.ts:779`). Nobody needs it on this service: keep it only in the service's variables, never in a password manager, a harness vault or a note |
+| `MCP_AUTH_TOKEN` | **a new random value, not the first service's.** The image sets `NODE_ENV=production`, so the server will not boot without one (`assertMCPAuthConfigured`). A caller holding it can call every tool this server lists, and on this path the server forwards whatever `X-Tenant-Id` the caller sends (`extractHeaders`). The engine's read check still applies: with `READ_AUTH_ENABLED` on, a read of a non-public tenant needs a step-up token bound to that tenant (`authenticate_read` in `r6/routes.py`), and this server mints none on that path (`ensureReadToken` in `services/agent-orchestrator/src/tools.ts` returns early, because `fhirTools` is built without `allowPrivileged`). Nobody needs it on this service: keep it only in the service's variables, never in a password manager, a harness vault or a note |
 | `MCP_OAUTH_ENABLED` | unset for the first deploy; `true` after §8.3 step 3 |
-| `TRUST_PROXY_HOPS` | 0 to 3, from §8.4. Unset trusts no forwarded address, so every caller behind the proxy shares one bucket; above 3 or malformed refuses to start (`index.ts:477-487`) |
+| `TRUST_PROXY_HOPS` | 0 to 3, from §8.4. Unset trusts no forwarded address, so every caller behind the proxy shares one bucket; above 3 or malformed refuses to start (`assertTrustProxyHopsConfigured`) |
 | `RATE_LIMIT_PREAUTH_MAX` | optional, default 1200 a minute per client address, before the credential check |
 | `RATE_LIMIT_MAX` | optional, default 120 a minute per tenant (OAuth) or per address (static token) |
 | `MCP_INTROSPECTION_MAX` | optional, default 300 introspection calls a minute for the whole process; past it the caller gets 429, not a call to the engine |
 
 The three limits are positive integers or the service refuses to start
-(`assertRateLimitConfigured`, `index.ts:1540`; defaults at `index.ts:497-501`). Counts are per process: with more than one replica,
-each holds its own buckets.
+(`assertRateLimitConfigured`; defaults in `RATE_LIMIT_DEFAULTS`). Counts
+are per process: with more than one replica, each holds its own buckets.
 
-**First MCP service** (`mcp.healthclaw.io`). `MCP_OAUTH_ENABLED` stays
-unset. Remove `MCP_CANONICAL_RESOURCE` if §2 and §3 set it: left in place,
-the service publishes metadata for an audience the engine no longer mints
-for. Without it the service stays on the static token, with no metadata and
-a bare `Bearer` challenge. It still needs its own
-`TRUST_PROXY_HOPS` (§8.4) and a redeploy to stop being one shared bucket.
+**First MCP service** (`mcp.healthclaw.io`). It keeps the static token and
+`MCP_OAUTH_ENABLED` stays unset, but it needs two changes:
+
+1. Remove `MCP_CANONICAL_RESOURCE` if §2 and §3 set it. Left in place, the
+   service publishes metadata for an audience the engine no longer mints
+   for. Without it the service publishes no metadata and answers with a bare
+   `Bearer` challenge.
+2. Set its own `TRUST_PROXY_HOPS` (§8.4) and redeploy. Until then every
+   caller behind the proxy shares one bucket.
 
 **Engine.** The rest of §2's Flask table applies unchanged (`OAUTH_ISSUER`,
 `MCP_OAUTH_DEMO_TENANT`, the introspection pair). `MCP_CANONICAL_RESOURCE`
-is the listing service's value, not the first service's. `REDIS_URL` is required at production boot (§2).
+is the listing service's value, not the first service's. `REDIS_URL` is
+required at production boot (§2).
 `CAREAGENTS_CONSENT_URL` stays unset until the demo-policy walkthrough in
 §8.3 passes, as in §4.
 
 ### 8.2 One staged commit for both MCP services
 
 Deploy both MCP services from the same staged directory of the same commit,
-the way CareAgents' web and worker are deployed together, so the two
+the way the consumer app's web and worker are deployed together, so the two
 hostnames never run different code. Then compare:
 
 ```bash
@@ -271,12 +285,15 @@ curl -s https://mcp.healthclaw.io/health | python3 -c 'import json,sys; d=json.l
 curl -s https://<listing host>/health   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["version"], d["service"], d["oauth"])'
 ```
 
-`version` must match. It comes from `package.json` (`index.ts:34`), so it
+`version` must match. It comes from `package.json` (`SERVER_VERSION`), so it
 moves only when the package version is bumped: equal versions are
 necessary, not proof of the same commit. Record the commit you staged from
 and check that both services' latest deployment came from that stage.
-`service` differs by design when `MCP_SERVER_NAME` is set. Neither answer
-carries the engine's address.
+`service` differs by design when `MCP_SERVER_NAME` is set. The `/health`
+handler builds its answer without `FHIR_BASE_URL`, so neither answer should
+carry the engine's address. That is read from the code, not tested: the
+scan that tests it, including `/health`, is the every-tool walkthrough in
+#1202, which is not merged.
 
 ### 8.3 Order
 
@@ -296,15 +313,24 @@ carries the engine's address.
    bash services/agent-orchestrator/qa/oauth-walkthrough.sh
    ```
 
-   Leave `MCP_AUTH_TOKEN` out: the static-token row is optional, and this
-   service's token is not to be copied out of its variables. Exit 0 is the
-   gate. The every-tool form of the script and its `ENGINE_BASE_URL` scan
-   come with #1202.
+   Leave `MCP_AUTH_TOKEN` out: this service's token is not to be copied out
+   of its variables. Exit 0 is the gate for the rows the script ran, and it
+   does not cover two things:
+   - Without `MCP_AUTH_TOKEN`, the static-token row (R5) prints
+     `NOTE MCP_AUTH_TOKEN not provided; skipped` and the run still exits 0.
+     Nothing in this run shows the static token works on this service.
+     Nobody is meant to use it, so that is accepted, not checked.
+   - Until #1202 merges, the script on `main` ignores `ENGINE_BASE_URL`,
+     so exit 0 includes no engine-address scan.
+
+   Read the output, not only the exit code: every `NOTE` line is a row this
+   run did not check.
 4. Set `CAREAGENTS_CONSENT_URL` on the engine, then the end-user run in §4
    step 4 with the listing URL.
 
 Rollback is §5 on the listing service: `MCP_OAUTH_ENABLED=false` and
-redeploy. The first service is unaffected throughout.
+redeploy. Rollback does not touch the first service: it keeps the static
+token throughout, with its two §8.1 changes left in place.
 
 ### 8.4 Measure the proxy before setting `TRUST_PROXY_HOPS`
 
