@@ -534,8 +534,11 @@ const fhirTools = new FHIRTools(FHIR_BASE_URL, {
   enableShlGenerate: shlGenerateEnabled(),
 });
 
-// Supported MCP protocol versions (newest first)
-const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05"];
+// Supported MCP protocol versions (newest first). /mcp is a hand-rolled
+// JSON-RPC switch, so it claims only revisions whose transport rules it
+// implements. 2025-03-26 is left out on purpose: that revision requires a
+// server to accept JSON-RPC batches, and /mcp refuses them.
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"];
 
 // --- CORS Middleware (deny-by-default) ---
 
@@ -548,7 +551,7 @@ app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, X-Tenant-Id, X-Step-Up-Token, X-Agent-Id, X-Human-Confirmed, Mcp-Session-Id, X-FHIR-Server-URL, X-FHIR-Access-Token, X-Patient-ID, X-FHIR-Refresh-Token, X-FHIR-Refresh-Url"
+    "Content-Type, Authorization, X-Tenant-Id, X-Step-Up-Token, X-Agent-Id, X-Human-Confirmed, Mcp-Session-Id, MCP-Protocol-Version, X-FHIR-Server-URL, X-FHIR-Access-Token, X-Patient-ID, X-FHIR-Refresh-Token, X-FHIR-Refresh-Url"
   );
   res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id, WWW-Authenticate");
   if (req.method === "OPTIONS") {
@@ -651,7 +654,6 @@ function extractHeaders(
 // X-FHIR-Refresh-Url) so the underlying request flow is identical.
 const SHARP_CAPABILITIES = {
   tools: {},
-  logging: {},
   extensions: {
     "ai.promptopinion/fhir-context": {
       scopes: [
@@ -776,15 +778,27 @@ function negotiateProtocolVersion(clientVersion?: string): string {
   return SUPPORTED_PROTOCOL_VERSIONS[0]; // Default to latest supported
 }
 
-app.post("/mcp", async (req, res) => {
-  // Origin validation (DNS rebinding protection)
+// Origin validation (DNS rebinding protection) on the Streamable HTTP
+// endpoint. A present Origin that is not on ALLOWED_ORIGINS is 403, whether
+// the list is set or not: 2025-11-25 makes that a MUST, and with the list
+// unset no origin is allowed anyway (the CORS middleware gives none an
+// allow-origin, so no page could read the answer). A request with no Origin,
+// which is what a server-side client sends, is unaffected. It runs after the
+// credential check, so a caller without a credential still gets the 401 that
+// says where to authorize. /mcp/rpc, /sse and /messages are not covered yet
+// (#1211).
+function refuseForeignOrigin(req: express.Request, res: express.Response): boolean {
   const origin = req.headers.origin;
-  if (origin && ALLOWED_ORIGINS.length > 0 && !ALLOWED_ORIGINS.includes(origin)) {
-    return res.status(403).json({
-      jsonrpc: "2.0",
-      error: { code: -32600, message: "Origin not allowed" },
-    });
-  }
+  if (origin === undefined || ALLOWED_ORIGINS.includes(origin)) return false;
+  res.status(403).json({
+    jsonrpc: "2.0",
+    error: { code: -32600, message: "Origin not allowed" },
+  });
+  return true;
+}
+
+app.post("/mcp", async (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
 
   const body = req.body;
   if (!body || !body.jsonrpc) {
@@ -794,13 +808,66 @@ app.post("/mcp", async (req, res) => {
     });
   }
 
-  const reqHeaders = extractHeaders(req, res.locals.oauthGrant as OAuthGrant | undefined);
   const { id, method, params } = body;
+
+  // Every request after initialize carries MCP-Protocol-Version (2025-06-18
+  // and later). Absent is accepted: the 2024-11-05 floor never sends it.
+  // Present and not one we speak is a 400, as the transport spec requires.
+  const protocolVersionHeader = req.headers["mcp-protocol-version"];
+  if (
+    method !== "initialize" &&
+    protocolVersionHeader !== undefined &&
+    // Untested on purpose: Node joins a repeated header into one string, so
+    // an array never arrives over HTTP. Kept as a type guard.
+    (typeof protocolVersionHeader !== "string" ||
+      !SUPPORTED_PROTOCOL_VERSIONS.includes(protocolVersionHeader))
+  ) {
+    return res.status(400).json({
+      jsonrpc: "2.0",
+      error: {
+        code: -32600,
+        message: `Unsupported MCP-Protocol-Version. Supported: ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`,
+      },
+    });
+  }
+
+  const reqHeaders = extractHeaders(req, res.locals.oauthGrant as OAuthGrant | undefined);
   const requestSessionId = req.headers["mcp-session-id"] as string | undefined;
   const existingSession = requestSessionId
     ? streamableSessions.get(requestSessionId)
     : undefined;
   if (existingSession) existingSession.lastActivity = Date.now();
+
+  // A session id the server does not know (expired, restarted, never issued)
+  // is 404 for every method but initialize, so a keep-alive ping or a
+  // notification learns its session is gone the same way tools/call does.
+  // The transport makes this a MUST; 404 is what tells the client to
+  // re-initialize.
+  if (requestSessionId && !existingSession && method !== "initialize") {
+    return res.status(404).json({
+      jsonrpc: "2.0",
+      ...(id !== undefined ? { id } : {}),
+      error: {
+        code: -32600,
+        message:
+          "Unknown or expired session. Re-initialize to obtain a new " +
+          "Mcp-Session-Id, then retry.",
+      },
+    });
+  }
+
+  // Any other notification is accepted with 202 and no body (Streamable
+  // HTTP). Nothing here acts on them: cancelled, progress and
+  // roots/list_changed have no state to change on a server that answers
+  // every request inline.
+  if (
+    typeof method === "string" &&
+    method.startsWith("notifications/") &&
+    method !== "notifications/initialized" &&
+    id === undefined
+  ) {
+    return res.status(202).end();
+  }
 
   try {
     switch (method) {
@@ -827,8 +894,16 @@ app.post("/mcp", async (req, res) => {
       }
 
       case "notifications/initialized": {
-        // Notifications have no id and no response per JSON-RPC spec
+        // Notifications have no id and no response per JSON-RPC spec. The
+        // transport asks for 202; this one stays 204 for now because an
+        // existing regression test pins it. Clients treat both as accepted.
+        // Flip to 202 with that test once #1198's hold on it is gone (#1210).
         return res.sendStatus(204);
+      }
+
+      case "ping": {
+        // Liveness check: answered with an empty result, session or not.
+        return res.json({ jsonrpc: "2.0", id, result: {} });
       }
 
       case "tools/list": {
@@ -951,7 +1026,8 @@ app.post("/mcp", async (req, res) => {
 // server-to-client SSE stream on this endpoint MUST return 405 (not 404)
 // so spec-strict clients (PromptOpinion, MCP Inspector, etc.) can tell the
 // channel is intentionally unsupported and continue with POST-only.
-app.get("/mcp", (_req, res) => {
+app.get("/mcp", (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
   res.setHeader("Allow", "POST, DELETE, OPTIONS");
   res.status(405).json({
     jsonrpc: "2.0",
@@ -964,6 +1040,7 @@ app.get("/mcp", (_req, res) => {
 
 // DELETE /mcp — session cleanup
 app.delete("/mcp", (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
   const sessionId = req.headers["mcp-session-id"] as string;
   if (sessionId) {
     streamableSessions.delete(sessionId);
