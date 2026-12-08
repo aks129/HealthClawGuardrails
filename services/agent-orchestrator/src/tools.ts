@@ -195,6 +195,39 @@ function offListRefusal(toolName: string): Record<string, unknown> {
   };
 }
 
+// A consented connection is never told where the engine lives. In a hosted
+// deployment that is a private address, and the engine builds a search
+// Bundle's `fullUrl` and `link` on whatever address it was called at. Those
+// two, the `url` that `search` and `fetch` add, and `_meta` (an embeddable
+// page's address, with the tenant id in its query) are removed from what the
+// handler returned. Deliberately by name and place, never a blanket strip:
+// a FHIR `url` (an extension's) or `link` (a Patient's) is part of the record.
+function withoutUrl(value: unknown, key: "url" | "fullUrl"): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const copy = { ...(value as Record<string, unknown>) };
+  delete copy[key];
+  return copy;
+}
+
+function withoutEngineAddress(
+  toolName: string,
+  result: Record<string, unknown>
+): Record<string, unknown> {
+  const out = { ...result };
+  delete out._meta;
+  if (toolName === "fetch") delete out.url;
+  if (toolName === "search" && Array.isArray(out.results)) {
+    out.results = out.results.map((item) => withoutUrl(item, "url"));
+  }
+  if (out.resourceType === "Bundle") {
+    delete out.link;
+    if (Array.isArray(out.entry)) {
+      out.entry = out.entry.map((entry) => withoutUrl(entry, "fullUrl"));
+    }
+  }
+  return out;
+}
+
 export function resetGrantReadTokenCacheForTests(): void {
   GRANT_READ_TOKEN_CACHE.clear();
 }
@@ -290,24 +323,15 @@ function isResourceId(value: string): boolean {
 // runs the probe suite and its synthetic writes on demand; curatr_evaluate,
 // which persists curation state on the record it grades; and action_status,
 // which returns a full action payload and has nothing to report to a
-// connection that cannot propose actions.
+// connection that cannot propose actions. The other read-tier tools are off
+// it until each is shown to answer usefully for a person signing in to their
+// own records; adding one back is a decision, made here and nowhere else.
 export const OAUTH_READ_TOOL_NAMES: ReadonlySet<string> = new Set([
   "care_gaps",
-  "context_get",
   "fetch",
-  "fhir_compiled_truth",
-  "fhir_interpret_labs",
-  "fhir_lastn",
-  "fhir_permission_evaluate",
   "fhir_read",
   "fhir_search",
-  "fhir_stats",
-  "fhir_subscription_topics",
-  "fhir_validate",
-  "questionnaire_populate",
   "search",
-  "sources_check",
-  "wearables_sync_status",
 ]);
 
 export interface FHIRToolsOptions {
@@ -1389,7 +1413,8 @@ export class FHIRTools {
       "X-Step-Up-Token": readToken,
     };
     if (agentId) fwdHeaders["X-Agent-Id"] = agentId;
-    return tool.handler({ input, headers: fwdHeaders, tenantId: grant.tenantId });
+    const result = await tool.handler({ input, headers: fwdHeaders, tenantId: grant.tenantId });
+    return withoutEngineAddress(toolName, result);
   }
 
   private async ensureGrantReadToken(grant: OAuthGrantMarker): Promise<string | null> {
@@ -2018,7 +2043,7 @@ export class FHIRTools {
       { method: "POST", headers, body: JSON.stringify({}) }
     );
     if (!resp.ok) {
-      return { error: `$care-gaps failed with status ${resp.status}` };
+      return backendFailureResult(resp);
     }
     const result = (await resp.json()) as Record<string, unknown>;
     // Embeddable review UI (same pattern as wearables / compiled-truth):
@@ -2483,8 +2508,12 @@ export class FHIRTools {
 
     const bundle = (await resp.json()) as Record<string, unknown>;
     const entries = (bundle.entry as Array<Record<string, unknown>> | undefined) || [];
-    const results = entries.map((entry) => {
-      const resource = (entry.resource as Record<string, unknown>) || {};
+    // An entry with no id is the engine's note about the search (an
+    // OperationOutcome warning), not a record: nothing to list or fetch.
+    const records = entries
+      .map((entry) => (entry.resource as Record<string, unknown>) || {})
+      .filter((resource) => typeof resource.id === "string" && resource.id.length > 0);
+    const results = records.map((resource) => {
       return {
         id: `${resourceType}/${resource.id}`,
         title: this.summarizeResource(resourceType, resource),

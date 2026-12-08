@@ -236,11 +236,14 @@ def test_a_public_client_gets_no_secret_and_its_method_is_honoured(client):
     assert 'client_secret_expires_at' not in reg
 
 
-def test_a_confidential_client_is_told_when_its_secret_expires(client):
+def test_a_confidential_client_is_told_its_secret_has_no_set_expiry(client):
+    """RFC 7591 §3.2.1: the field is required with a secret, and 0 means no
+    set expiry. The client's lifetime restarts with every token it is issued,
+    so any time given here would be passed by a client in use. MUTATION:
+    answer the registration time plus CLIENT_TTL_SECONDS -> red."""
     reg = _register(client).get_json()
     assert reg['token_endpoint_auth_method'] == 'client_secret_post'
-    assert reg['client_secret_expires_at'] == (
-        reg['client_id_issued_at'] + oauth.CLIENT_TTL_SECONDS)
+    assert reg['client_secret_expires_at'] == 0
 
 
 @pytest.mark.parametrize('uri', [
