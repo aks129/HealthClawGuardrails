@@ -476,10 +476,13 @@ function challengeHeader(req: express.Request): string {
 // that many X-Forwarded-For entries, counted from the right; whatever a caller
 // prepends is ignored. Unset or 0 believes none, which is right for a server
 // reached directly. A value larger than the real hop count lets a caller
-// choose its own key, so it must be the platform's exact count. No real
-// deployment sits behind more than a few, so above MAX_TRUST_PROXY_HOPS is
-// treated as a mistake. Malformed or too large is refused at boot
-// (assertTrustProxyHopsConfigured); here it trusts nothing.
+// choose its own key, so it must be the platform's exact count. The cap of
+// MAX_TRUST_PROXY_HOPS is a guess, not a measurement: the production count is
+// unknown until the staging run reads the X-Forwarded-For chain (runbook
+// §8.4). If that reading is above the cap, the server refuses to start, and
+// the cap must be raised in the same change that sets the count. Malformed or
+// too large is refused at boot (assertTrustProxyHopsConfigured); here it
+// trusts nothing.
 const MAX_TRUST_PROXY_HOPS = 3;
 
 function parseTrustProxyHops(raw: string | undefined): number | null {
@@ -519,6 +522,17 @@ function parseRateLimitCeiling(
   return Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : null;
 }
 
+// Boot refuses a malformed ceiling (assertRateLimitConfigured). A module
+// loaded another way keeps the default, and says so once, naming the
+// variable and never the value.
+for (const name of Object.keys(RATE_LIMIT_DEFAULTS) as RateLimitVariable[]) {
+  if (parseRateLimitCeiling(name, process.env) === null) {
+    console.error(
+      `[rate-limit] ${name} is not a positive integer; using the default, ${RATE_LIMIT_DEFAULTS[name]}`
+    );
+  }
+}
+
 const RATE_LIMIT_MAX =
   parseRateLimitCeiling("RATE_LIMIT_MAX", process.env) ??
   RATE_LIMIT_DEFAULTS.RATE_LIMIT_MAX;
@@ -548,9 +562,11 @@ let rateLimitMaxKeys = RATE_LIMIT_MAX_KEYS_DEFAULT;
 const fullMapLiveUntil = new Map<Map<string, RateBucket>, number>();
 let rateLimitSweeps = 0;
 
-// A spent budget and a full map refuse every new caller at once, so each
-// writes one line per window: an operator seeing only 429s can then tell a
-// flood from a misconfiguration. Counts only, never an address or a token.
+// Every kind of refusal writes one line per window: a ceiling reached in
+// each map (pre-auth, post-auth, the introspection budget) and a full map.
+// An operator seeing only 429s can then tell a flood from a quiet day or a
+// misconfiguration. The map's name and counts only, never an address, a
+// tenant or a token; one line per kind per window however many refusals.
 const sharedRefusalLoggedUntil = new Map<string, number>();
 
 function logSharedRefusal(condition: string, detail: string, now: number): void {
@@ -604,24 +620,13 @@ function checkRateLimit(
   }
   entry.count++;
   if (entry.count <= max) return null;
-  return secondsUntil(entry.resetAt, now);
+  const retryAfter = secondsUntil(entry.resetAt, now);
+  logSharedRefusal(`${mapName} ceiling reached`, `${max} a minute, refused for ${retryAfter} s`, now);
+  return retryAfter;
 }
 
 function spendIntrospectionBudget(): number | null {
-  const retryAfter = checkRateLimit(
-    introspectionBudget,
-    "all",
-    MCP_INTROSPECTION_MAX,
-    "introspection budget"
-  );
-  if (retryAfter !== null) {
-    logSharedRefusal(
-      "introspection budget spent",
-      `${MCP_INTROSPECTION_MAX} calls this window, fresh tokens refused for ${retryAfter} s`,
-      Date.now()
-    );
-  }
-  return retryAfter;
+  return checkRateLimit(introspectionBudget, "all", MCP_INTROSPECTION_MAX, "introspection budget");
 }
 
 function isRateLimited(req: express.Request): boolean {
@@ -640,29 +645,34 @@ function isRateLimited(req: express.Request): boolean {
 // shares one bucket rather than minting a bucket per string.
 const UNPARSEABLE_ADDRESS_KEY = "unparseable";
 
-function ipv6Slash64(address: string): string {
+// The eight 16-bit groups of a valid IPv6 address (net.isIPv6 first). A
+// dotted IPv4 tail is two groups.
+function ipv6Groups(address: string): number[] {
   const [head, tail] = address.split("::");
-  const groups = (part: string | undefined) =>
-    // A dotted IPv4 tail fills the last two groups; it never reaches the
-    // first four, so its value does not matter here.
-    part ? part.split(":").flatMap((g) => (g.includes(".") ? ["0", "0"] : [g])) : [];
+  const groups = (part: string | undefined): number[] =>
+    part
+      ? part.split(":").flatMap((g) => {
+          if (!g.includes(".")) return [parseInt(g, 16)];
+          const [a, b, c, d] = g.split(".").map(Number);
+          return [(a << 8) | b, (c << 8) | d];
+        })
+      : [];
   const left = groups(head);
   const right = tail === undefined ? [] : groups(tail);
-  const zeros = Array(8 - left.length - right.length).fill("0");
-  return `${[...left, ...zeros, ...right]
-    .slice(0, 4)
-    .map((g) => parseInt(g, 16).toString(16))
-    .join(":")}::/64`;
+  return [...left, ...Array(8 - left.length - right.length).fill(0), ...right];
 }
 
 function addressKey(raw: string | undefined): string {
-  let address = (raw || "").trim().toLowerCase();
-  if (address.startsWith("::ffff:") && net.isIPv4(address.slice(7))) {
-    address = address.slice(7);
-  }
+  const address = (raw || "").trim().toLowerCase();
   if (net.isIPv4(address)) return address;
-  if (net.isIPv6(address)) return ipv6Slash64(address.split("%")[0]);
-  return UNPARSEABLE_ADDRESS_KEY;
+  if (!net.isIPv6(address)) return UNPARSEABLE_ADDRESS_KEY;
+  const groups = ipv6Groups(address.split("%")[0]);
+  // An IPv4-mapped address (::ffff:0:0/96) is its IPv4 address, in any
+  // spelling: dotted, hex (::ffff:102:304) or written out in full.
+  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join(".");
+  }
+  return `${groups.slice(0, 4).map((g) => g.toString(16)).join(":")}::/64`;
 }
 
 function clientAddress(req: express.Request): string {
@@ -1050,6 +1060,8 @@ app.post("/mcp", async (req, res) => {
   if (
     method !== "initialize" &&
     protocolVersionHeader !== undefined &&
+    // Untested on purpose: Node joins a repeated header into one string, so
+    // an array never arrives over HTTP. Kept as a type guard.
     (typeof protocolVersionHeader !== "string" ||
       !SUPPORTED_PROTOCOL_VERSIONS.includes(protocolVersionHeader))
   ) {
@@ -1128,6 +1140,7 @@ app.post("/mcp", async (req, res) => {
         // Notifications have no id and no response per JSON-RPC spec. The
         // transport asks for 202; this one stays 204 for now because an
         // existing regression test pins it. Clients treat both as accepted.
+        // Flip to 202 with that test once #1198's hold on it is gone (#1210).
         return res.sendStatus(204);
       }
 

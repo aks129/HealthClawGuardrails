@@ -404,7 +404,7 @@ describe("the tenant a consented connection reaches", () => {
   // sets, and only /internal/* routes read one from a body.
   test("a tenant nested in a resource body leaves the grant tenant as the only one sent", async () => {
     const sessionId = await session();
-    await call(sessionId, "fhir_validate", {
+    await call(sessionId, "care_gaps", {
       resource: { resourceType: "Patient", meta: { tag: [{ code: "victim-tenant" }] }, tenant_id: "victim-tenant" },
     });
     expect(flaskReads()).toHaveLength(1);
@@ -441,10 +441,12 @@ describe("an allow-listed tool reaches only the path it was built for", () => {
   });
 
   // Caught by the URL guard alone: context_get validates nothing about its id,
-  // so this is the shape of the next tool that forgets to.
+  // so this is the shape of the next tool that forgets to. A consented
+  // connection no longer offers context_get, so the guard is reached on a
+  // static-token session.
   test.each(["..", "."])("context_get with id %s never leaves /context", async (contextId) => {
-    const sessionId = await session();
-    const res = await call(sessionId, "context_get", { context_id: contextId });
+    const init = await initialize(`Bearer ${STATIC_TOKEN}`);
+    const res = await call(init.headers["mcp-session-id"], "context_get", { context_id: contextId }, `Bearer ${STATIC_TOKEN}`);
     expect(res.body.result.isError).toBe(true);
     expect(res.body.result.content[0].text).toContain("invalid_request_path");
     expect(flaskReads()).toHaveLength(0);
