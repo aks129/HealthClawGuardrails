@@ -71,9 +71,11 @@ Expected: JSON response with `"created": [...]` listing Patient, Condition, Obse
 
 ### 1c. Wire Claude Desktop to the MCP server
 
-> The plugin itself points at the hosted keyless demo server (synthetic data,
-> no local stack needed). The block below is the alternative for running
-> against your own machine; it also exposes the two local-only utility tools.
+> The plugin itself points at the hosted keyless demo server with
+> `X-Tenant-Id: desktop-demo`, the tenant `POST /r6/fhir/internal/seed`
+> populates; no local stack is needed. The block below is the alternative for
+> running against your own machine; it also exposes the two local-only utility
+> tools.
 
 Open `claude_desktop_config.json` and merge this in:
 
@@ -95,11 +97,12 @@ Save the file and **fully quit Claude Desktop** (tray icon → Quit — not just
 
 ### 1d. Verify tools are visible
 
-In a new Claude Desktop conversation, click the `🔧` tools icon in the composer. You should see `healthclaw-local` listed with all 14 tools:
+In a new Claude Desktop conversation, click the `🔧` tools icon in the composer. You should see `healthclaw-local` listed with its tools. The full catalogue is
+`adapters/tools.manifest.json`; check that at least these appear:
 
-- Read tools (9): `context_get`, `fhir_read`, `fhir_search`, `fhir_validate`, `fhir_stats`, `fhir_lastn`, `fhir_permission_evaluate`, `fhir_subscription_topics`, `curatr_evaluate`
-- Write tools (3): `fhir_propose_write`, `fhir_commit_write`, `curatr_apply_fix`
-- Utility tools (2): `fhir_get_token`, `fhir_seed`
+- Read tools: `context_get`, `fhir_read`, `fhir_search`, `fhir_validate`, `fhir_stats`, `fhir_lastn`, `fhir_permission_evaluate`, `fhir_subscription_topics`, `curatr_evaluate`
+- Write tools: `fhir_propose_write`, `fhir_commit_write`, `curatr_apply_fix`
+- Utility tools (local stack only): `fhir_get_token`, `fhir_seed`
 
 ### 1e. Execution test prompts
 

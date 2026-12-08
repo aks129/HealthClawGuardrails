@@ -28,6 +28,9 @@ REGISTRY_SCHEMA = (
     "https://static.modelcontextprotocol.io/schemas/2025-12-11/"
     "server.schema.json")
 REGISTRY_DESCRIPTION_MAX = 100
+# The keyless demo: the plugin and gemini extension default to it, and it is
+# the one server.json remote that must not require a credential.
+DEMO_URL = "https://mcp-demo-production-ee2c.up.railway.app/mcp"
 
 _LOOPBACK = re.compile(r"localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]", re.I)
 # A text match, not a parser: "29 tools", "29 MCP tools", "29-tool",
@@ -131,6 +134,8 @@ def test_a_stated_tool_count_is_the_count_a_hosted_client_lists():
     MUTATION: "29-tool" in the marketplace entry's description -> red.
     MUTATION: "29 MCP-tools" in gemini-extension.json's description -> red.
     MUTATION: "29 tools" in server.json's description -> red.
+    MUTATION: `manifest_names()` returns an empty set -> red (hosted > 0).
+    MUTATION: gemini-extension.json description set to "" -> red.
 
     These manifests all point at hosted servers, which withhold the privileged
     and flag-gated tools, so the catalogue total is the wrong number for them.
@@ -138,8 +143,12 @@ def test_a_stated_tool_count_is_the_count_a_hosted_client_lists():
     textual; see `_STATED_COUNT` for the phrasings it does not catch.
     """
     hosted = len(manifest_names() - withheld_names())
+    assert hosted > 0, "the catalogue parse found no hosted tools"
+    descriptions = _descriptions()
+    assert all(descriptions.values()), (
+        f"a manifest description is empty, so nothing was read: {descriptions}")
     wrong = {where: claimed
-             for where, text in _descriptions().items()
+             for where, text in descriptions.items()
              for claimed in _STATED_COUNT.findall(text)
              if int(claimed) != hosted}
     assert not wrong, (
@@ -158,9 +167,10 @@ def test_server_json_fits_the_registry_and_marks_locked_remotes():
     """MUTATION: drop `isRequired` from the last remote's Authorization
     header -> red. MUTATION: pad the description past 100 characters -> red.
     MUTATION: give the demo remote a required header -> red.
+    MUTATION: move the demo remote last, then give it a required header -> red.
 
-    The registry rejects a description over 100 characters. The first remote
-    is the keyless demo; every other remote is declared as requiring a
+    The registry rejects a description over 100 characters. The remote at
+    `DEMO_URL` (selected by URL, not position) is the keyless demo; every other remote is declared as requiring a
     bearer, and a remote listed without that header reads as one anybody can
     add. Whether a deployment actually refuses a request without one is not
     observable from this repository.
@@ -169,9 +179,11 @@ def test_server_json_fits_the_registry_and_marks_locked_remotes():
     assert server["$schema"] == REGISTRY_SCHEMA
     assert 1 <= len(server["description"]) <= REGISTRY_DESCRIPTION_MAX
 
-    demo, *locked = server["remotes"]
-    assert not [h for h in demo.get("headers", []) if h.get("isRequired")], (
-        "the first remote is the keyless demo and must not require a header")
+    demo = [r for r in server["remotes"] if r["url"] == DEMO_URL]
+    assert len(demo) == 1, f"expected one remote at the demo URL {DEMO_URL}"
+    locked = [r for r in server["remotes"] if r["url"] != DEMO_URL]
+    assert not [h for h in demo[0].get("headers", []) if h.get("isRequired")], (
+        f"{DEMO_URL} is the keyless demo and must not require a header")
     assert locked, "expected at least one credentialed remote"
     for remote in server["remotes"]:
         assert remote["type"] == "streamable-http"
