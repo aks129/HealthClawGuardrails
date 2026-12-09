@@ -152,8 +152,8 @@ This is a **vendor-neutral guardrail proxy** that sits between any AI agent and 
 
 ```text
 AI Agent ──▶ MCP Server ──▶ Guardrail Proxy ──▶ Any FHIR Server
-                              ↓                    (HAPI, Epic,
-                         PHI redaction              Medplum, etc.)
+                              ↓                    (HAPI, Epic, Medplum,
+                         PHI redaction              WSO2, etc.)
                          Audit trail
                          Step-up auth
                          Approval (action rail)
@@ -170,6 +170,14 @@ AI Agent ──▶ MCP Server ──▶ Guardrail Proxy ──▶ Any FHIR Serve
 | Tenant isolation | One credential, one view of the server | Every query is scoped to a tenant; cross-tenant access is refused |
 
 Direct clinical FHIR writes are the exception to the approval row: they still gate on a header the caller sets ([#214](../../issues/214)).
+
+## Works with
+
+Runnable setups with the guardrails in front of, or beside, another platform.
+
+| Platform | What it adds | Example |
+| --- | --- | --- |
+| WSO2 FHIR Server | The system of record. HealthClaw runs in upstream-proxy mode over it, so an agent reads redacted, audited data and cannot write without step-up or approve its own action. | [examples/wso2-fhir-server-healthclaw-guardrails](examples/wso2-fhir-server-healthclaw-guardrails/) |
 
 ## Prove it: guardrail conformance
 
@@ -391,7 +399,7 @@ cd e2e && npm run test:ui        # interactive UI mode
 | `/r6/fhir/QuestionnaireResponse/$extract` | POST | SDC — extract a transaction Bundle (`?dryRun=true` to preview) |
 | `/r6/fhir/{type}/{id}/$deidentify` | GET | Conservative de-identification preview (expert review required) |
 | `/r6/fhir/Observation/$stats` | GET | Observation statistics |
-| `/r6/fhir/Observation/$lastn` | GET | Most recent observations |
+| `/r6/fhir/Observation/$lastn` | GET | Most recent observations (forwarded to the upstream server in proxy mode) |
 | `/r6/fhir/Permission/$evaluate` | POST | R6 access control evaluation |
 | `/r6/fhir/SubscriptionTopic/$list` | GET | Subscription topic discovery |
 | `/r6/fhir/Bundle/$ingest-context` | POST | Bundle ingestion + context envelope |
@@ -424,7 +432,7 @@ FHIR_UPSTREAM_URL=https://hapi.fhir.org/baseR4 python main.py
 - **Writes**: Validated locally first, then forwarded with step-up auth check
 - **URL rewriting**: Upstream URLs never leak to clients
 
-Tested with: HAPI FHIR R4/R5, SMART Health IT, Epic Sandbox.
+Tested with: HAPI FHIR R4/R5, SMART Health IT, Epic Sandbox, WSO2 FHIR Server.
 
 **Put the guardrails in front of your FHIR server** — recipe for running the
 redaction + audit + step-up stack in front of **Medplum**

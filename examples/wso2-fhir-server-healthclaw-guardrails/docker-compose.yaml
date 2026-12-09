@@ -1,0 +1,152 @@
+name: wso2-fhir-healthclaw
+
+x-healthclaw-env: &healthclaw-env
+  FLASK_ENV: development
+  SQLALCHEMY_DATABASE_URI: sqlite:///mcp_server.db
+  REDIS_URL: redis://redis:6379/0
+  STEP_UP_SECRET: ${STEP_UP_SECRET:?run scripts/init-env.sh}
+  INTERNAL_TOKEN_MINT_SECRET: ${INTERNAL_TOKEN_MINT_SECRET:?run scripts/init-env.sh}
+
+services:
+  # The system of record. Holds the COMPLETE, fully-identified resources.
+  # Nothing below modifies it on the agent's behalf: redaction is a property of
+  # the path the agent takes, not an edit to the data.
+  fhir-db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: fhirdb
+      POSTGRES_USER: fhir
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.sh}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fhir -d fhirdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # WSO2 FHIR Server (Go, Apache-2.0), built from its GitHub repository so the
+  # example runs what is on main. Set WSO2_FHIR_REF in .env to build a tag or
+  # branch instead. Base path is /fhir/r4.
+  fhir-server:
+    build:
+      context: https://github.com/wso2/fhir-server.git#${WSO2_FHIR_REF:-main}
+    image: wso2-fhir-healthclaw/fhir-server:local
+    ports:
+      # Bound to loopback. This port is the unredacted record: anything that
+      # can reach it is outside the guardrails.
+      - "${BIND:-127.0.0.1}:${FHIR_SERVER_PORT:-9090}:9090"
+    environment:
+      DATABASE_URL: postgres://fhir:${POSTGRES_PASSWORD}@fhir-db:5432/fhirdb?sslmode=disable&pool_max_conns=20
+      FHIR_CREATE_TABLES: "true"
+      SERVER_PORT: "9090"
+      BASE_URL: http://fhir-server:9090/fhir/r4
+      LOG_LEVEL: info
+    depends_on:
+      fhir-db:
+        condition: service_healthy
+    restart: on-failure
+
+  # The guardrail layer. Every agent-facing read and write goes through here.
+  # Built from this checkout, not pulled: Observation $lastn and $stats in
+  # upstream mode need the code in this tree (see the README).
+  guardrails:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: wso2-fhir-healthclaw/guardrails:local
+    ports:
+      - "${BIND:-127.0.0.1}:${HEALTHCLAW_PORT:-5000}:5000"
+    environment:
+      <<: *healthclaw-env
+      AGENT_RUN_RECONCILE_SECRET: ${AGENT_RUN_RECONCILE_SECRET:?run scripts/init-env.sh}
+      OAUTH_SECRET: ${OAUTH_SECRET:?run scripts/init-env.sh}
+      READ_AUTH_ENABLED: "true"
+      PUBLIC_TENANTS: desktop-demo
+      # Upstream-proxy mode. The server needs no credential here; if yours
+      # does, see FHIR_UPSTREAM_* in INTEGRATION.md.
+      FHIR_UPSTREAM_URL: http://fhir-server:9090/fhir/r4
+      FHIR_UPSTREAM_TIMEOUT: "15"
+      # Responses are rewritten so this base URL, and never the FHIR server's,
+      # is what the agent sees.
+      FHIR_LOCAL_BASE_URL: http://localhost:${HEALTHCLAW_PORT:-5000}/r6/fhir
+      PUBLIC_BASE_URL: http://127.0.0.1:${HEALTHCLAW_PORT:-5000}
+    depends_on:
+      redis: {condition: service_started}
+      migrate: {condition: service_completed_successfully}
+      seed-demo: {condition: service_completed_successfully}
+      fhir-server: {condition: service_started}
+    volumes:
+      - hc-instance:/app/instance
+    healthcheck:
+      # python, not curl: the image does not ship curl. urlopen raises on any
+      # non-2xx, so a degraded 503 fails the probe like a refused connection.
+      test: ["CMD-SHELL",
+             "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/r6/fhir/health', timeout=4)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 15s
+
+  # Schema lifecycle and demo-tenant seed run as one-shots before the web
+  # process starts, as in the repository's own docker-compose.yml.
+  migrate:
+    image: wso2-fhir-healthclaw/guardrails:local
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    command: ["flask", "--app", "main", "init-db"]
+    environment: *healthclaw-env
+    volumes:
+      - hc-instance:/app/instance
+    depends_on:
+      redis: {condition: service_started}
+
+  seed-demo:
+    image: wso2-fhir-healthclaw/guardrails:local
+    command: ["flask", "--app", "main", "seed-demo", "--tenant-id", "desktop-demo"]
+    environment: *healthclaw-env
+    volumes:
+      - hc-instance:/app/instance
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+
+  # What the agent actually connects to: HealthClaw's MCP server.
+  agent-orchestrator:
+    build:
+      context: ../../services/agent-orchestrator
+      dockerfile: Dockerfile
+    image: wso2-fhir-healthclaw/agent-orchestrator:local
+    ports:
+      - "${BIND:-127.0.0.1}:${MCP_PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      # Required. The server refuses to start without it rather than serving
+      # an unauthenticated tool endpoint.
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:?run scripts/init-env.sh}
+      MCP_PORT: "3001"
+      FHIR_BASE_URL: http://guardrails:5000/r6/fhir
+      TENANT_ID: ${TENANT_ID:-wso2-demo}
+      INTERNAL_TOKEN_MINT_SECRET: ${INTERNAL_TOKEN_MINT_SECRET}
+      # Over HTTP the caller sends its own X-Step-Up-Token. This only mints a
+      # read token for read-tier tools when the caller sent none.
+      READ_TOKEN_AUTOMINT: "true"
+      ALLOWED_ORIGINS: ""
+      RATE_LIMIT_MAX: "120"
+    depends_on:
+      guardrails:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+volumes:
+  pgdata:
+  hc-instance:
