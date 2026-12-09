@@ -56,10 +56,18 @@ def enroll():
     tenant = _tenant()
     if tenant is None:
         return jsonify(_oo("error", "security", "X-Tenant-Id required")), 400
-    tenant_id = tenant.id
-    # enroll is a WRITE guarded by the tenant header alone (see the matrix
-    # row), so this parse is reachable with no credential. No gate to move
-    # above it; the depth bound is the fix (#312).
+    # enroll is a WRITE (it binds a patient and records consent), so it needs
+    # a write grant like /reading does (#1217); before it, the tenant header
+    # was the whole credential. The gate sits above the parse, so an
+    # anonymous body is never read. The depth bound below still matters
+    # (#312): a token for a public tenant costs nothing to mint.
+    grant = require_grant(
+        scope=Scope.WRITE,
+        tenant=tenant,
+        absent_status=401,
+        rejected_status=401,
+    )
+    tenant_id = grant.tenant_id
     body, too_deep = json_body_within_depth()
     if too_deep:
         return jsonify(_oo("error", "invalid",
