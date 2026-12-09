@@ -1,7 +1,8 @@
 """SMBP Flask blueprint — enroll, log reading, clinician report.
 
-Read-shaped endpoints are tenant-authenticated; the reading write requires a
-step-up token (it creates an Observation). All FHIR writes emit an AuditEvent.
+Read-shaped endpoints are tenant-authenticated; both writes require a write
+step-up token: enroll (it creates an SMBPSession, #1217) and reading (it
+creates an Observation). All FHIR writes emit an AuditEvent.
 Outbound patient contact (reminders, calls) is NOT issued here — it goes through
 the r6/actions propose -> human-confirm -> commit loop.
 """
@@ -68,6 +69,8 @@ def enroll():
         rejected_status=401,
     )
     tenant_id = grant.tenant_id
+    # No require_open_tenant here, unlike /reading: enroll into a closed
+    # tenant is pinned as open today and the freeze belongs at one exit (#914).
     body, too_deep = json_body_within_depth()
     if too_deep:
         return jsonify(_oo("error", "invalid",

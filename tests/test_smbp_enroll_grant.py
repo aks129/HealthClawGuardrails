@@ -9,6 +9,13 @@ body is parsed, as its sibling /reading does (401 on absent or rejected).
 MUTATION: delete the require_grant call from r6/smbp/routes.py::enroll ->
 every refusal row answers 201 and writes a session.
 
+Not a mutation: swapping `grant.tenant_id` back to `tenant.id` changes
+nothing, because require_grant builds the Grant from the tenant it is handed
+(r6/access._evaluate), so the two are equal on every request that gets past
+the gate. A foreign tenant's token never gets that far: the other-tenant row
+below is refused at the grant. grant.tenant_id is used for the spec §3(e)
+habit, not because a test can tell the two apart.
+
 Synthetic data only; the patient reference is a canary.
 """
 
@@ -30,9 +37,11 @@ def _sessions(tenant):
     return SMBPSession.query.filter_by(tenant_id=tenant).count()
 
 
-def _audit_details(tenant):
-    return [r.detail or "" for r in AuditEventRecord.query.filter_by(
-        tenant_id=tenant).all()]
+def _audit_details(tenant, outcome=None):
+    q = AuditEventRecord.query.filter_by(tenant_id=tenant)
+    if outcome is not None:
+        q = q.filter_by(outcome=outcome)
+    return [r.detail or "" for r in q.all()]
 
 
 @pytest.mark.parametrize("make_headers", [
@@ -56,7 +65,13 @@ def test_enroll_refuses_a_bad_grant_and_writes_nothing(
         assert _sessions(tenant) == 0
         assert _sessions(OTHER) == 0
         details = _audit_details(tenant)
-    assert details, "a refusal must leave an audit row"
+        failures = _audit_details(tenant, outcome="failure")
+    refusals = [d for d in failures
+                if d.startswith("step-up refused (")
+                and " at smbp.enroll: " in d]
+    assert len(refusals) == 1, (
+        "the refusal must leave exactly one audit row, written by "
+        "r6.access._audit_refusal: %r" % details)
     assert all("zelda" not in d.lower() for d in details), details
 
 
