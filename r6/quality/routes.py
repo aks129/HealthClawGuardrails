@@ -15,6 +15,7 @@ from models import db
 from r6.models import R6Resource
 from r6.audit import add_audit_event
 from r6.safe_read import subject_reference
+from r6.caregaps.routes import referenced_patient_id
 from r6.quality.measures import evaluate_nqf0018, evaluate_population
 from r6.quality.report import (
     build_individual_report, build_summary_report, build_measure_resource,
@@ -48,10 +49,12 @@ def register_quality_routes(blueprint, deps):
             resource_type=resource_type, tenant_id=tenant_id,
             is_deleted=False).all()]
 
-    def _for_subject(resources, subject_ref):
-        # A subject of the wrong shape reads as no subject (#879).
+    def _for_subject(resources, patient_id):
+        # The matcher care gaps and labs use, so relative, absolute and
+        # urn:uuid references all reach the patient (#893). A subject of the
+        # wrong shape, or none at all, matches nobody (#879).
         return [r for r in resources
-                if subject_reference(r) == subject_ref]
+                if referenced_patient_id(subject_reference(r)) == patient_id]
 
     @blueprint.route(f"/Measure/{MEASURE_ID}", methods=["GET"])
     def get_measure():
@@ -82,24 +85,26 @@ def register_quality_routes(blueprint, deps):
         observations = _load("Observation", tenant_id)
 
         if subject:
-            subj_ref = subject if "/" in subject else f"Patient/{subject}"
+            subj_ref = (subject if "/" in subject or ":" in subject
+                        else f"Patient/{subject}")
+            pid = referenced_patient_id(subj_ref)
             patient = next(
                 (p for p in patients
-                 if f"Patient/{p.get('id')}" == subj_ref), None)
+                 if pid is not None and p.get("id") == pid), None)
             if patient is None:
                 return jsonify(operation_outcome(
                     "error", "not-found", "subject Patient not found")), 404
             result = evaluate_nqf0018(
-                patient, _for_subject(conditions, subj_ref),
-                _for_subject(observations, subj_ref), period_start, period_end)
+                patient, _for_subject(conditions, pid),
+                _for_subject(observations, pid), period_start, period_end)
             report = build_individual_report(subj_ref, result,
                                              period_start, period_end)
             detail = f"nqf0018 individual numerator={result['in_numerator']}"
         else:
             cohort = [{
                 "patient": p,
-                "conditions": _for_subject(conditions, f"Patient/{p.get('id')}"),
-                "observations": _for_subject(observations, f"Patient/{p.get('id')}"),
+                "conditions": _for_subject(conditions, p.get("id")),
+                "observations": _for_subject(observations, p.get("id")),
             } for p in patients]
             pop = evaluate_population(cohort, period_start, period_end)
             report = build_summary_report(pop, period_start, period_end)

@@ -5,7 +5,7 @@ Python), NOT a CQL execution engine. It emits standards-shaped results that the
 report layer turns into a FHIR MeasureReport.
 
 Measure definition (core logic):
-  - Initial population: patients 18–85 at the start of the measurement period.
+  - Initial population: patients 18–85 by the end of the measurement period.
   - Denominator: initial population WITH an active essential-hypertension
     diagnosis.
   - Denominator exclusions (v1, PARTIAL): pregnancy, ESRD/dialysis. The full
@@ -51,6 +51,8 @@ ESRD_ICD10_PREFIXES = ("N18.6",)                     # end-stage renal disease
 ESRD_SNOMED = {"46177005", "236434000"}              # ESRD / dependence on dialysis
 
 _ACTIVE_STATUSES = {"active", "recurrence", "relapse"}
+# A diagnosis ruled out does not put a patient in, or take one out (#893).
+_REFUTED = "refuted"
 
 
 # Stored rows are read through r6/safe_read.py: a `code`, `coding`,
@@ -61,6 +63,8 @@ def _codings(resource):
 
 
 def _clinical_active(condition):
+    if _REFUTED in codes(condition.get("verificationStatus")):
+        return False
     return any(c in _ACTIVE_STATUSES
                for c in codes(condition.get("clinicalStatus")))
 
@@ -97,9 +101,16 @@ def _has_exclusion(conditions):
 
 
 def _age_at(birth_date, on_date):
-    """Whole years from birth_date to on_date (ISO YYYY-MM-DD)."""
+    """Whole years from birth_date to on_date (ISO YYYY-MM-DD).
+
+    FHIR allows a birthDate of YYYY or YYYY-MM. A missing month or day reads
+    as the first (YYYY -> Jan 1, YYYY-MM -> the 1st), so the patient stays in
+    the measure; over a calendar-year period the age is then exact (#893).
+    """
     try:
-        by, bm, bd = int(birth_date[0:4]), int(birth_date[5:7]), int(birth_date[8:10])
+        by = int(birth_date[0:4])
+        bm = int(birth_date[5:7]) if len(birth_date) >= 7 else 1
+        bd = int(birth_date[8:10]) if len(birth_date) >= 10 else 1
         oy, om, od = int(on_date[0:4]), int(on_date[5:7]), int(on_date[8:10])
     except (ValueError, IndexError, TypeError):
         return None

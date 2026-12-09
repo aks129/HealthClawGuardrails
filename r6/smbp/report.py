@@ -9,13 +9,22 @@ DocumentReference.
 import html as _html
 import io
 
-from r6.smbp.monitoring import averages, adherence, slot_of, _components
+from r6.smbp.monitoring import (
+    averages, adherence, home_readings, slot_of, _components,
+)
 from r6.smbp.triage import classify, HOME_SYSTOLIC, HOME_DIASTOLIC
 from r6.safe_read import string_field
 
 
-def build_report(patient_ref, patient_label, days, observations):
-    """Return a report dict computed from BP-panel Observations."""
+def build_report(patient_ref, patient_label, days, observations,
+                 window_start=None):
+    """Return a report dict computed from the patient's home BP readings.
+
+    Labs and clinic readings are dropped first, and with `window_start` so is
+    anything outside the `days`-day window, so the rows, averages, adherence
+    and flag count all describe the same readings (#893).
+    """
+    observations = home_readings(observations, window_start, days)
     rows = []
     for obs in sorted(observations,
                       key=lambda o: string_field(o, "effectiveDateTime")):
@@ -33,7 +42,7 @@ def build_report(patient_ref, patient_label, days, observations):
             "flag": band != "at_goal",
         })
     avg = averages(observations)
-    adh = adherence(days, observations)
+    adh = adherence(days, observations, window_start)
     return {
         "patient_ref": patient_ref,
         "patient_label": patient_label,

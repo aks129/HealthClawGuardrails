@@ -3,9 +3,18 @@
 Readings are FHIR BP-panel Observations (LOINC 85354-9) with systolic (8480-6)
 and diastolic (8462-4) components in mm[Hg]. AM/PM is derived from the
 effectiveDateTime hour (< 12:00 local-naive => AM, else PM).
+
+A HOME reading is a BP panel with both components and no `encounter`: the
+convention r6/smbp/trend.py and demo_history.py draw on, where an office
+reading points at its visit. Labs and clinic readings are not home readings,
+and the report counts only home readings inside the monitoring window (#893).
 """
 
+from datetime import date, datetime, timedelta
+
 from r6.safe_read import as_dict, as_list, codes, is_number, string_field
+
+BP_PANEL = "85354-9"
 
 UCUM_MMHG = {"unit": "mm[Hg]", "system": "http://unitsofmeasure.org", "code": "mm[Hg]"}
 
@@ -93,9 +102,46 @@ def averages(observations):
             "valid_days": len(days)}
 
 
-def adherence(days, observations):
-    """Completed readings vs prescribed (2/day over the window)."""
+def _as_date(value):
+    """A date from a date, a datetime or an ISO string; None if unreadable."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def home_readings(observations, window_start=None, days=None):
+    """The home BP readings among `observations`, in the window if one is set.
+
+    The window is `days` calendar days from `window_start`'s date, by the
+    reading's own date. A reading whose date cannot be read is outside any
+    window. With no `window_start`, every home reading is kept.
+    """
+    start = _as_date(window_start) if window_start is not None else None
+    end = start + timedelta(days=days) if start and days else None
+    out = []
+    for obs in observations:
+        obs = as_dict(obs)
+        if BP_PANEL not in codes(obs.get("code")) or obs.get("encounter"):
+            continue
+        s, d = _components(obs)
+        if s is None or d is None:
+            continue
+        if start is not None:
+            when = _as_date(string_field(obs, "effectiveDateTime"))
+            if when is None or when < start or (end and when >= end):
+                continue
+        out.append(obs)
+    return out
+
+
+def adherence(days, observations, window_start=None):
+    """Completed home readings vs prescribed (2/day over the window)."""
     prescribed = days * 2
-    completed = len(observations)
+    completed = len(home_readings(observations, window_start, days))
     rate = round(completed / prescribed, 2) if prescribed else 0.0
     return {"completed": completed, "prescribed": prescribed, "rate": rate}
