@@ -71,7 +71,7 @@ on purpose; they must be byte-identical.
 | `FHIR_BASE_URL` | Flask's internal base ending in `/r6/fhir` (already set) |
 | `MCP_AUTH_TOKEN` | already set; stays |
 | `MCP_OAUTH_ENABLED` | **unset until §4** |
-| `TRUST_PROXY_HOPS` | the platform's exact proxy hop count, read off the `X-Forwarded-For` chain the server sees on staging (§8.4); unset trusts none. Too high, or any way in that skips the proxy, and one client rotating well-formed addresses can fill the pre-auth map (10,000 keys): every new address is then refused for up to a minute, signed-in callers included |
+| `TRUST_PROXY_HOPS` | the platform's exact proxy hop count, read off the `X-Forwarded-For` chain the server sees on staging (the proxy measurement at the end of §8); unset trusts none. Too high, or any way in that skips the proxy, and one client rotating well-formed addresses can fill the pre-auth map (10,000 keys): every new address is then refused for up to a minute, signed-in callers included |
 | `RATE_LIMIT_PREAUTH_MAX`, `RATE_LIMIT_MAX`, `MCP_INTROSPECTION_MAX` | optional; default 1200 and 120 requests a minute, and 300 introspection calls a minute for the whole process; anything but a positive integer refuses to start |
 
 The server refuses to start with `MCP_OAUTH_ENABLED=true` and any of the
@@ -125,14 +125,12 @@ address shares one bucket.
 2. Run the walkthrough against production with the demo policy
    (`CAREAGENTS_CONSENT_URL` still unset on Flask):
    `MCP_URL=https://mcp.healthclaw.io/mcp ENGINE_BASE_URL=<the MCP server's FHIR_BASE_URL> MCP_AUTH_TOKEN=<static> bash services/agent-orchestrator/qa/oauth-walkthrough.sh`.
-   `ENGINE_BASE_URL` is required once the every-tool walkthrough (#1202) is
-   on `main`: the script scans every answer for the engine's address and
-   fails when it was not told what to look for.
+   `ENGINE_BASE_URL` is required: A8 scans every tool answer and `/health`
+   for the engine's address, and without it the walkthrough fails the
+   engine-address row.
    Exit 0 is the gate for the rows the script ran, not for every row it
-   prints. Until #1202 merges, the script on `main` ignores
-   `ENGINE_BASE_URL`, so exit 0 includes no engine-address scan. Read the
-   output too: every `NOTE` line is a row this run did not check. Exit 1
-   names the guarantee that broke; stop there.
+   prints. Read the output too: every `NOTE` line is a row this run did not
+   check. Exit 1 names the guarantee that broke; stop there.
 3. Set `CAREAGENTS_CONSENT_URL` on Flask. From now on the MCP audience sends
    a browser to careagents.cloud to decide.
 4. The end-user run (spec §8.4): from claude.ai, Settings, Connectors, Add
@@ -236,8 +234,17 @@ refused by the other. Functions named in this section without a file are in
 
 **Listing MCP service** (new). The `assert…Configured` functions run at
 boot, before the server listens; a bad value refuses to start and names the
-variable, never the value. The four identity variables
-(`MCP_AUTHORIZATION_SERVER`, `MCP_RESOURCE_NAME`,
+variable, never the value. Tests pin the omission of the value for
+`TRUST_PROXY_HOPS` and the three limits (`rate-limit.test.ts`: "boot
+refuses %j without echoing it", "boot refuses %s=%j, names it, and does
+not echo the value"), the four identity variables
+(`connector-identity.test.ts`: "%s refuses a bad value and never prints
+it") and `MCP_CANONICAL_RESOURCE` (`protected-resource-metadata.test.ts`:
+"never puts the rejected value in the boot error").
+`assertMCPAuthConfigured` and `assertMCPOAuthConfigured` refuse on a
+missing variable, and their messages are fixed text plus variable names;
+that they print no value is by construction, not pinned by a test. The four
+identity variables (`MCP_AUTHORIZATION_SERVER`, `MCP_RESOURCE_NAME`,
 `MCP_RESOURCE_DOCUMENTATION`, `MCP_SERVER_NAME`) fall back to HealthClaw's
 defaults when unset (`CONNECTOR_IDENTITY`): set them explicitly for this
 service, or it describes itself as the first one.
@@ -254,7 +261,7 @@ service, or it describes itself as the first one.
 | `FHIR_BASE_URL` | the engine's internal base ending in `/r6/fhir` |
 | `MCP_AUTH_TOKEN` | **a new random value, not the first service's.** The image sets `NODE_ENV=production`, so the server will not boot without one (`assertMCPAuthConfigured`). A caller holding it can call every tool this server lists, and on this path the server forwards whatever `X-Tenant-Id` the caller sends (`extractHeaders`). The engine's read check still applies: with `READ_AUTH_ENABLED` on, a read of a non-public tenant needs a step-up token bound to that tenant (`authenticate_read` in `r6/routes.py`), and this server mints none on that path (`ensureReadToken` in `services/agent-orchestrator/src/tools.ts` returns early, because `fhirTools` is built without `allowPrivileged`). Nobody needs it on this service: keep it only in the service's variables, never in a password manager, a harness vault or a note |
 | `MCP_OAUTH_ENABLED` | unset for the first deploy; `true` after §8.3 step 3 |
-| `TRUST_PROXY_HOPS` | 0 to 3, from §8.4. Unset trusts no forwarded address, so every caller behind the proxy shares one bucket; above 3 or malformed refuses to start (`assertTrustProxyHopsConfigured`) |
+| `TRUST_PROXY_HOPS` | 0 to 3, from the proxy measurement at the end of §8. Unset trusts no forwarded address, so every caller behind the proxy shares one bucket; above 3 or malformed refuses to start (`assertTrustProxyHopsConfigured`) |
 | `RATE_LIMIT_PREAUTH_MAX` | optional, default 1200 a minute per client address, before the credential check |
 | `RATE_LIMIT_MAX` | optional, default 120 a minute per tenant (OAuth) or per address (static token) |
 | `MCP_INTROSPECTION_MAX` | optional, default 300 introspection calls a minute for the whole process; past it the caller gets 429, not a call to the engine |
@@ -271,8 +278,9 @@ are per process: with more than one replica, each holds its own buckets.
    service publishes metadata for an audience the engine no longer mints
    for. Without it the service publishes no metadata and answers with a bare
    `Bearer` challenge.
-2. Set its own `TRUST_PROXY_HOPS` (§8.4) and redeploy. Until then every
-   caller behind the proxy shares one bucket.
+2. Set its own `TRUST_PROXY_HOPS` (the proxy measurement at the end of
+   §8) and redeploy. Until then every caller behind the proxy shares one
+   bucket.
 
 **Engine.** The rest of §2's Flask table applies unchanged (`OAUTH_ISSUER`,
 `MCP_OAUTH_DEMO_TENANT`, the introspection pair). `MCP_CANONICAL_RESOURCE`
@@ -297,10 +305,10 @@ moves only when the package version is bumped: equal versions are
 necessary, not proof of the same commit. Record the commit you staged from
 and check that both services' latest deployment came from that stage.
 `service` differs by design when `MCP_SERVER_NAME` is set. The `/health`
-handler builds its answer without `FHIR_BASE_URL`, so neither answer should
-carry the engine's address. That is read from the code, not tested: the
-scan that tests it, including `/health`, is the every-tool walkthrough in
-#1202, which is not merged.
+handler builds its answer without `FHIR_BASE_URL`, so neither answer
+carries the engine's address. The walkthrough's A8 step checks this on each
+run: it fetches `/health` and fails its `/health` row if the answer carries
+the engine's address, taken from `ENGINE_BASE_URL` (§8.3 step 3).
 
 ### 8.3 Order
 
@@ -310,7 +318,9 @@ scan that tests it, including `/health`, is the every-tool walkthrough in
 2. Engine variables (§8.1), then the listing service with
    `MCP_OAUTH_ENABLED` unset. `/health` shows `oauth.enabled: false`; an
    unauthenticated `initialize` to `https://<listing host>/mcp` is 401 with
-   `resource_metadata` in the challenge.
+   `resource_metadata` in the challenge (pinned on the canonical host by
+   `protected-resource-metadata.test.ts`: "names the metadata URL and the
+   scopes in the challenge, with no error").
 3. Set `MCP_OAUTH_ENABLED=true` and redeploy. Run the walkthrough with the
    demo policy (`CAREAGENTS_CONSENT_URL` still unset on the engine):
 
@@ -321,14 +331,13 @@ scan that tests it, including `/health`, is the every-tool walkthrough in
    ```
 
    Leave `MCP_AUTH_TOKEN` out: this service's token is not to be copied out
-   of its variables. Exit 0 is the gate for the rows the script ran, and it
-   does not cover two things:
+   of its variables. `ENGINE_BASE_URL` is required: without it A8 fails the
+   engine-address row. Exit 0 is the gate for the rows the script ran, and
+   it does not cover one thing:
    - Without `MCP_AUTH_TOKEN`, the static-token row (R5) prints
      `NOTE MCP_AUTH_TOKEN not provided; skipped` and the run still exits 0.
      Nothing in this run shows the static token works on this service.
      Nobody is meant to use it, so that is accepted, not checked.
-   - Until #1202 merges, the script on `main` ignores `ENGINE_BASE_URL`,
-     so exit 0 includes no engine-address scan.
 
    Read the output, not only the exit code: every `NOTE` line is a row this
    run did not check.
@@ -339,13 +348,15 @@ Rollback is §5 on the listing service: `MCP_OAUTH_ENABLED=false` and
 redeploy. Rollback does not touch the first service: it keeps the static
 token throughout, with its two §8.1 changes left in place.
 
-### 8.4 Measure the proxy before setting `TRUST_PROXY_HOPS`
+### Proxy measurement, before setting `TRUST_PROXY_HOPS`
 
 Express believes exactly `TRUST_PROXY_HOPS` entries of `X-Forwarded-For`,
 counted from the right. Too low and callers share the proxy's bucket; too
 high and a caller writes its own address. Measure on staging; it needs the
 staging-only forwarded-chain logging in #1213 item 3, which is not built yet.
-Do this on each MCP service, the first one too.
+**Do not set `TRUST_PROXY_HOPS` until that logging exists** and this
+measurement is done; leave it unset meanwhile. Do this on each MCP service,
+the first one too.
 
 1. With no client-supplied `X-Forwarded-For`, record how many entries
    arrive (call it N).
