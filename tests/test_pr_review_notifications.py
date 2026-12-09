@@ -538,6 +538,12 @@ for a in "$@"; do [ "$prev" = "--jq" ] && jqf="$a"; prev="$a"; done
 case "$1 $2" in
   "pr view")
     [ "${FAKE_VIEW_FAILS:-0}" = "1" ] && { echo "HTTP 502" >&2; exit 1; }
+    # FAKE_VIEW_FAILS_AFTER=N: the first N reads answer, every later one fails.
+    n=$(( $(cat "$FAKE_LABELS.views" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$FAKE_LABELS.views"
+    if [ -n "${FAKE_VIEW_FAILS_AFTER:-}" ] && [ "$n" -gt "$FAKE_VIEW_FAILS_AFTER" ]; then
+      echo "HTTP 502" >&2; exit 1
+    fi
     jq -R -s -c '{labels: [split("\n")[] | select(length > 0) | {name: .}]}' \
       "$FAKE_LABELS" | jq -r "$jqf" ;;
   "api -X")
@@ -655,3 +661,19 @@ def test_a_label_read_that_errors_fails_the_job(tmp_path):
     """
     pr = _Labels(tmp_path, ["claude:approve"])
     assert pr.run(CLEAR, FAKE_VIEW_FAILS="1").returncode != 0
+
+
+def test_a_read_back_that_errors_fails_the_job(tmp_path):
+    """The read-back is the proof, so a failed read-back cannot read as "no
+    verdict label left". The first read answers, the DELETE does not take,
+    and the second read errors: the stale approve would reach the gate if
+    the step passed.
+
+    MUTATION: fold the read-back into `gh ... | grep ... || true` -> red.
+    """
+    pr = _Labels(tmp_path, ["claude:approve"])
+    proc = pr.run(CLEAR, FAKE_DELETE_NOOP="1", FAKE_VIEW_FAILS_AFTER="1")
+    assert proc.returncode != 0
+    assert (tmp_path / "labels.txt.views").read_text().strip() == "2", (
+        "the read-back was never attempted, so this tested nothing")
+    assert pr.labels() == ["claude:approve"]
