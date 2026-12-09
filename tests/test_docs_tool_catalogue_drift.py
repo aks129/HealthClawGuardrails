@@ -83,3 +83,94 @@ def test_the_documented_count_matches_what_a_hosted_client_sees():
     assert int(m.group(1)) == served, (
         f"docs say a hosted deployment serves {m.group(1)}; catalogue minus "
         f"withheld is {served}")
+
+
+# --- docs/plugin-desktop-verification.md ------------------------------------
+#
+# §1c hands the reader a `"type": "http"` block for a local stack, and §1d
+# tells them which tools to look for. The HTTP server builds its registry
+# without `allowPrivileged`, so `tools.ts` filters the privileged tools out;
+# only `stdio.ts` (and the manifest generator) sets it. A §1d that lists them
+# sends the reader hunting for tools that will never appear.
+#
+# Scope is §1c-§1d only. §1e's prompts also name `fhir_get_token`; that is a
+# separate follow-up, not covered here.
+
+DESKTOP_DOC = REPO_ROOT / "docs" / "plugin-desktop-verification.md"
+INDEX_TS = REPO_ROOT / "services" / "agent-orchestrator" / "src" / "index.ts"
+
+_DESKTOP_SECTION = re.compile(r"^### 1c\.(.*?)^### 1e\.", re.M | re.S)
+# A unit that says a withheld tool is NOT available here. Blind spot: a unit
+# that negates one thing and affirms another ("withholds X but lists Y")
+# passes.
+_SAYS_NOT_HERE = re.compile(r"withh|not appear|do not|does not|only the "
+                            r"stdio", re.I)
+# Words that offer the withheld tools without naming them, as the sentence
+# "it also exposes the two local-only utility tools" did.
+_WITHHELD_WORDS = re.compile(r"local-only|utility tools?|privileged tools?",
+                             re.I)
+_TOOL_NAME = re.compile(r"`([a-z][a-z0-9_]+)`")
+
+
+def _desktop_section() -> str:
+    m = _DESKTOP_SECTION.search(DESKTOP_DOC.read_text(encoding="utf-8"))
+    assert m, "plugin-desktop-verification.md: §1c-§1e headings are gone"
+    return m.group(1)
+
+
+def _desktop_units() -> list[str]:
+    """§1c-§1d prose as units: each bullet line, and each sentence otherwise.
+
+    Bullets are split one per line so that an explanation added inside the
+    list cannot exempt the lines around it. Code fences are dropped; the JSON
+    block is checked by the premise test.
+    """
+    prose = re.sub(r"^```.*?^```", "", _desktop_section(), flags=re.M | re.S)
+    units = []
+    for para in re.split(r"\n\s*\n", prose):
+        lines = [ln.lstrip("> ").strip() for ln in para.splitlines()]
+        if any(ln.startswith("- ") for ln in lines):
+            units += [ln for ln in lines if ln]
+        else:
+            units += re.split(r"(?<=[.;])\s+", " ".join(lines))
+    return [u for u in units if u]
+
+
+def test_the_desktop_doc_premise_still_holds():
+    """MUTATION: add `allowPrivileged: true` to index.ts's FHIRTools -> red.
+    MUTATION: change the §1c block's "type" to "stdio" -> red.
+
+    The next test is only right while §1c's block is HTTP and the HTTP
+    server withholds the privileged tools. If either changes, §1d's tool list
+    needs rereading, not this test loosening.
+    """
+    assert '"type": "http"' in _desktop_section(), (
+        "plugin-desktop-verification.md §1c no longer shows an HTTP block")
+    ctor = re.findall(r"new FHIRTools\([^)]*?\{(.*?)\}\s*\)",
+                      INDEX_TS.read_text(encoding="utf-8"), re.S)
+    assert len(ctor) == 1, f"expected one FHIRTools in index.ts, found {ctor}"
+    assert "allowPrivileged" not in ctor[0], (
+        "index.ts now passes allowPrivileged; reread "
+        "plugin-desktop-verification.md §1d's tool list")
+
+
+def test_the_desktop_doc_does_not_offer_withheld_tools_over_http():
+    """MUTATION: restore §1d's "Utility tools (local stack only):
+    `fhir_get_token`, `fhir_seed`" bullet -> red. MUTATION: restore §1c's
+    "it also exposes the two local-only utility tools" -> red. MUTATION: add
+    `fhir_read` (listed in §1d) to PRIVILEGED_TOOL_NAMES in tools.ts -> red.
+    MUTATION: `_desktop_units()` returns [] -> red (nothing examined).
+    """
+    withheld = withheld_names()
+    units = _desktop_units()
+    named = {n for u in units for n in _TOOL_NAME.findall(u)}
+    assert named & manifest_names(), (
+        "plugin-desktop-verification.md §1c-§1d: no tool names found to check")
+    offered = [u for u in units
+               if (set(_TOOL_NAME.findall(u)) & withheld
+                   or _WITHHELD_WORDS.search(u))
+               and not _SAYS_NOT_HERE.search(u)]
+    assert not offered, (
+        "plugin-desktop-verification.md §1c-§1d offers tools the local HTTP "
+        f"server withholds ({sorted(withheld)}); only stdio lists them. "
+        f"Examined {len(units)} units: {offered}")

@@ -41,6 +41,8 @@ references:
 
 # Personal health records — HealthEx + HealthClaw
 
+> **Shared demo tenant:** the plugin's default HealthClaw server is a shared public demo tenant, so do not send real health data to it; point `healthclaw-local` at your own HealthClaw stack first.
+
 Connect your health records from any US health system, pull your complete clinical history, analyze it with Claude, and optionally store it in a personal FHIR data store with data quality curation.
 
 **Standards:** All resources use **FHIR R4** with **US Core v6.1** profiles — the production standard used by US health systems. The `/r6/fhir` URL path in HealthClaw is a legacy route prefix from the project's experimental R6 ballot resource support; the actual clinical data (Conditions, Observations, Immunizations, etc.) is R4 and validated against US Core required fields.

@@ -173,6 +173,10 @@ def test_server_json_fits_the_registry_and_marks_locked_remotes():
     header -> red. MUTATION: pad the description past 100 characters -> red.
     MUTATION: give the demo remote a required header -> red.
     MUTATION: move the demo remote last, then give it a required header -> red.
+    MUTATION: `$schema` to another registry schema URL -> red.
+    MUTATION: a locked remote's `type` to "sse" -> red.
+    MUTATION: a locked remote's URL to `http://` -> red.
+    MUTATION: a locked remote's Authorization `isSecret` to false -> red.
 
     The registry rejects a description over 100 characters. The remote at
     `DEMO_URL` (selected by URL, not position) is the keyless demo; every
@@ -225,9 +229,12 @@ def test_every_manifest_defaults_to_the_same_demo_url():
 
 def test_the_plugin_tells_installers_its_demo_tenant_is_shared():
     """MUTATION: drop the shared-tenant sentence from plugin.json -> red.
+    MUTATION: replace it with "This tenant is not shared; real health data is
+    fine." -> red.
 
-    Every installer lands on the same tenant, so the description must say so
-    and name it. What data the deployment holds is not observable here.
+    Every installer lands on the same tenant, so the description must name it,
+    say it is shared, and tell the reader not to send real health data. What
+    data the deployment holds is not observable here.
     """
     plugin = _load(".claude-plugin/plugin.json")
     tenants = {cfg.get("headers", {}).get("X-Tenant-Id")
@@ -235,9 +242,10 @@ def test_the_plugin_tells_installers_its_demo_tenant_is_shared():
     assert len(tenants) == 1 and None not in tenants, tenants
     (tenant,) = tenants
     text = plugin["description"]
-    assert tenant in text and "shared" in text and "real health data" in text, (
-        f"plugin.json description must say the default tenant {tenant!r} is "
-        "shared and not for real health data")
+    assert tenant in text and "shared" in text \
+        and "do not send real health data" in text.lower(), (
+            f"plugin.json description must name the default tenant {tenant!r},"
+            " say it is shared, and say: do not send real health data")
 
 
 # A line that says this repository's `.mcp.json` sets something up for the
@@ -250,19 +258,25 @@ _MCP_JSON_CLAIM = re.compile(
 _DOC_DIRS = ("docs", "skills", "templates", "hermes", "scripts")
 
 
-def _doc_files() -> list[Path]:
-    files = [ROOT / "README.md"]
+def _doc_files() -> dict[str, list[Path]]:
+    """Doc files to scan, keyed by where they came from, so a source that
+    contributes nothing is visible rather than hidden in a total."""
+    files = {"README.md": [p for p in [ROOT / "README.md"] if p.is_file()]}
     for directory in _DOC_DIRS:
-        files += [p for p in sorted((ROOT / directory).rglob("*"))
-                  if p.suffix in {".md", ".html", ".py"} and p.is_file()
-                  and "node_modules" not in p.parts]
+        files[directory] = [
+            p for p in sorted((ROOT / directory).rglob("*"))
+            if p.suffix in {".md", ".html", ".py"} and p.is_file()
+            and "node_modules" not in p.parts]
     return files
 
 
 def test_no_doc_says_this_repos_mcp_json_configures_healthclaw():
     """MUTATION: restore README's "`.mcp.json` in this repo auto-configures
     Claude Code" line -> red. MUTATION: restore faq.html's "the published
-    <code>.mcp.json</code> config points at one" -> red.
+    <code>.mcp.json</code> config points at one" -> red. MUTATION: add a
+    `healthclaw-demo` https server to .mcp.json -> red (the `declared`
+    guard). MUTATION: `_doc_files()` yields no files for `hermes` -> red
+    (per-source check).
 
     The root `.mcp.json` ships with the plugin and declares no HealthClaw
     server, so a doc that says it does sends a reader to a config that is not
@@ -272,8 +286,10 @@ def test_no_doc_says_this_repos_mcp_json_configures_healthclaw():
     assert not any("healthclaw" in name for name in declared), (
         "the root .mcp.json declares a HealthClaw server again; this test and "
         "test_no_manifest_points_an_installer_at_a_loopback_url assume not")
-    examined = _doc_files()
-    assert len(examined) > 10, f"only {len(examined)} doc files found"
+    by_source = _doc_files()
+    empty = sorted(source for source, paths in by_source.items() if not paths)
+    assert not empty, f"no doc files found in {empty}; the scan is blind there"
+    examined = [p for paths in by_source.values() for p in paths]
     claims = [f"{path.relative_to(ROOT)}:{n}"
               for path in examined
               for n, line in enumerate(path.read_text(
