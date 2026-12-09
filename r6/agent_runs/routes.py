@@ -17,6 +17,7 @@ from r6.agent_runs.service import (
     append_event,
     claim_next,
     create_run,
+    queued_traceparent,
     expire_overdue_runs,
     expire_overdue_run,
     finalize_run,
@@ -109,7 +110,8 @@ def create_agent_run():
         return jsonify({"error": "deadline_seconds must be 5-3600"}), 400
     try:
         run, created = create_run(
-            tenant_id, message_id, deadline_seconds=deadline_seconds)
+            tenant_id, message_id, deadline_seconds=deadline_seconds,
+            traceparent=body.get("traceparent"))
     except LookupError as exc:
         return jsonify({"error": str(exc)}), 404
     result = run.to_dict()
@@ -235,6 +237,7 @@ def claim_agent_run():
     message = ConversationMessage.query.filter_by(
         tenant_id=run.tenant_id, id=run.message_id).first()
     result = run.to_dict()
+    result["traceparent"] = queued_traceparent(run)
     result["message"] = {
         "id": message.id,
         "role": message.role,

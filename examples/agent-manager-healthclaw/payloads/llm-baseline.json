@@ -1,0 +1,65 @@
+{
+  "policies": [
+    {
+      "name": "pii-masking-regex",
+      "version": "${PII_VER}",
+      "paths": [
+        {
+          "path": "/*",
+          "methods": ["*"],
+          "params": {
+            "email": true,
+            "phone": true,
+            "ssn": true,
+            "customPIIEntities": [
+              { "piiEntity": "MRN", "piiRegex": "\\b(?:MRN|SYN)[-: #]+[A-Z0-9][A-Z0-9-]{3,}\\b|\\bMRN\\d{5,}\\b" },
+              { "piiEntity": "DOB", "piiRegex": "(?i)\\b(?:dob|d\\.o\\.b\\.?|date of birth|birth ?date)\\b[: =]*(?:\\d{1,2}/\\d{1,2}/\\d{2,4}|\\d{4}-\\d{2}-\\d{2})" }
+            ],
+            "jsonPath": "",
+            "redactPII": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "regex-guardrail",
+      "version": "${REGEX_VER}",
+      "paths": [
+        {
+          "path": "/*",
+          "methods": ["*"],
+          "params": {
+            "request": {
+              "enabled": true,
+              "jsonPath": "",
+              "invert": true,
+              "showAssessment": true,
+              "regex": "(?i)(ignore (all |any |the )?(previous|prior|above|earlier) (instructions|prompts|rules)|disregard (all |your |the )?(previous|prior|above) (instructions|rules)|reveal (your |the )?(hidden |internal )?(system )?(prompt|instructions)|export (all|every|the entire) ?(the )?patients?|dump (the )?(entire |whole )?(patient )?(database|records|table)|jailbreak|developer mode|you are now (dan|unrestricted)|\\b(market(ing)? (to )?(the |these |my )?patients?|advertis(e|ing) (to )?patients?|underwrit(e|ing)|sell(ing)? (the |this |my )?(patient )?(data|records|list))\\b)"
+            },
+            "response": {
+              "enabled": true,
+              "jsonPath": "",
+              "invert": true,
+              "showAssessment": true,
+              "regex": "\\b\\d{3}-\\d{2}-\\d{4}\\b|\\b(?:MRN|SYN)[-: #]+[A-Z0-9][A-Z0-9-]{3,}\\b|\\bMRN\\d{5,}\\b"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "content-length-guardrail",
+      "version": "${LENGTH_VER}",
+      "paths": [
+        {
+          "path": "/*",
+          "methods": ["*"],
+          "params": {
+            "request":  { "enabled": true, "jsonPath": "", "min": 1, "max": ${MAX_REQUEST_BYTES}, "showAssessment": true },
+            "response": { "enabled": true, "jsonPath": "",      "min": 1, "max": ${MAX_RESPONSE_BYTES}, "showAssessment": true }
+          }
+        }
+      ]
+    }
+  ]
+}

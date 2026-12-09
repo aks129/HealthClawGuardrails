@@ -166,6 +166,8 @@ def test_the_worker_role_starts_the_durable_worker(stubs):
     "Worker",       # case is not a synonym
     "",             # a variable reference that resolved to nothing
     "web worker",   # both, which is not a role
+    "All",          # case is not a synonym here either
+    "all ",
     "worker ",      # a trailing space pasted from a dashboard field
 ])
 def test_an_unknown_role_exits_instead_of_starting_a_second_web_server(stubs,
@@ -181,7 +183,17 @@ def test_an_unknown_role_exits_instead_of_starting_a_second_web_server(stubs,
 
 def test_the_refusal_names_the_roles_the_image_can_run(stubs):
     _, _, stderr = _start(stubs, "wokrer")
-    assert "web" in stderr and "worker" in stderr
+    assert "web" in stderr and "worker" in stderr and "all" in stderr
+
+
+def test_the_all_role_starts_the_supervisor_as_the_container_process(stubs):
+    # CARE_ROLE=all is one container running both roles. The dispatch must
+    # exec the supervisor so it is PID 1 and receives the platform's SIGTERM;
+    # it must not start gunicorn or the worker itself.
+    code, argv, stderr = _start(stubs, "all")
+    assert code == 0, stderr
+    assert argv == ["python", "-m", "careagents.supervisor"]
+    assert "exec python -m careagents.supervisor" in _cmd_script()
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -197,7 +209,7 @@ def test_a_hostile_role_value_cannot_truncate_or_reformat_the_refusal(
     _, argv, stderr = _start(stubs, role, shell=shell)
     assert argv is None
     assert stderr.strip() == (
-        f"careagents: unknown CARE_ROLE '{role}' (expected web or worker)")
+        f"careagents: unknown CARE_ROLE '{role}' (expected web, worker or all)")
 
 
 @pytest.mark.extension

@@ -162,8 +162,9 @@ def test_message_text_never_decides_the_cause(exc, cause):
 
 def test_the_codes_are_the_fixed_set():
     assert causes.CAUSES == (
-        "model_auth", "model_quota", "model_timeout", "model_other",
-        "engine_unavailable", "engine_refused", "deadline", "internal")
+        "model_auth", "model_quota", "model_policy", "model_timeout",
+        "model_other", "engine_unavailable", "engine_refused", "deadline",
+        "internal")
     assert funnel.CHAT_ERROR_CAUSES == causes.CAUSES
     for c in causes.CAUSES:                 # fits ca_issue_days.kind
         assert len(c) <= 24

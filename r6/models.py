@@ -20,6 +20,8 @@ from r6.record_source import (  # noqa: F401
 from r6.us_core_profiles import filter_all as filter_profiles
 
 
+AUDIT_TRACE_ID_URL = 'https://healthclaw.io/fhir/StructureDefinition/audit-trace-id'
+
 _AUDIT_OUTCOME_DETAIL_TEXT = {
     'ignored-date': 'ignored unsupported parameter date',
     'ignored-datetime': 'ignored unsupported parameter datetime',
@@ -270,6 +272,10 @@ class AuditEventRecord(db.Model):
     # an internal operational note and is never projected into the response.
     outcome_detail_code = db.Column(db.String(64), nullable=True)
     detail = db.Column(db.Text, nullable=True)
+    # The W3C trace id (32 hex) of the request that wrote this row, from its
+    # `traceparent` header (r6/trace_context.py). Null when the request sent
+    # none. Correlation only: it holds no patient or credential content.
+    trace_id = db.Column(db.String(32), nullable=True, index=True)
     recorded = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     def to_fhir_json(self):
@@ -293,6 +299,9 @@ class AuditEventRecord(db.Model):
         return {
             'resourceType': 'AuditEvent',
             'id': self.id,
+            **({'extension': [{'url': AUDIT_TRACE_ID_URL,
+                               'valueString': self.trace_id}]}
+               if self.trace_id else {}),
             'meta': {
                 'lastUpdated': self.recorded.strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
             },

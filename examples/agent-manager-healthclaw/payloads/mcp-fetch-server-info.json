@@ -1,0 +1,4 @@
+{
+  "url": "${DISCOVERY_URL}",
+  "auth": ${UPSTREAM_AUTH_JSON}
+}
