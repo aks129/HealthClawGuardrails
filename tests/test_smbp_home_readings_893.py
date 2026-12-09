@@ -92,3 +92,17 @@ def test_window_drops_a_reading_with_no_readable_date():
     obs = [_home(128, 78, 10)]
     obs[0]["effectiveDateTime"] = "not-a-date"
     assert home_readings(obs, window_start=BASE, days=14) == []
+
+
+@pytest.mark.parametrize("start", ["not-a-date", "", "2026-13-40"])
+def test_an_unreadable_window_start_is_refused_not_ignored(start):
+    with pytest.raises(ValueError):
+        home_readings([_home(128, 78, 10)], window_start=start, days=14)
+    with pytest.raises(ValueError):
+        adherence(days=14, observations=[], window_start=start)
+
+
+@pytest.mark.parametrize("days", [0, -1, None])
+def test_a_window_with_no_positive_length_is_refused(days):
+    with pytest.raises(ValueError):
+        home_readings([_home(128, 78, 10)], window_start=BASE, days=days)

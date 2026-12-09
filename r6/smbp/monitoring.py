@@ -7,7 +7,8 @@ effectiveDateTime hour (< 12:00 local-naive => AM, else PM).
 A HOME reading is a BP panel with both components and no `encounter`: the
 convention r6/smbp/trend.py and demo_history.py draw on, where an office
 reading points at its visit. Labs and clinic readings are not home readings,
-and the report counts only home readings inside the monitoring window (#893).
+and the report counts only home readings (#893). A day window applies only
+when the caller passes `window_start`; the report route does not yet.
 """
 
 from datetime import date, datetime, timedelta
@@ -120,9 +121,19 @@ def home_readings(observations, window_start=None, days=None):
     The window is `days` calendar days from `window_start`'s date, by the
     reading's own date. A reading whose date cannot be read is outside any
     window. With no `window_start`, every home reading is kept.
+
+    A window that cannot be built is refused with ValueError, not dropped: an
+    unreadable `window_start`, or a `days` that is not a positive number,
+    would otherwise keep every reading and look like a windowed answer.
     """
-    start = _as_date(window_start) if window_start is not None else None
-    end = start + timedelta(days=days) if start and days else None
+    start = end = None
+    if window_start is not None:
+        start = _as_date(window_start)
+        if start is None:
+            raise ValueError("window_start is not a date")
+        if not isinstance(days, int) or isinstance(days, bool) or days <= 0:
+            raise ValueError("a window needs a positive number of days")
+        end = start + timedelta(days=days)
     out = []
     for obs in observations:
         obs = as_dict(obs)
@@ -133,7 +144,7 @@ def home_readings(observations, window_start=None, days=None):
             continue
         if start is not None:
             when = _as_date(string_field(obs, "effectiveDateTime"))
-            if when is None or when < start or (end and when >= end):
+            if when is None or when < start or when >= end:
                 continue
         out.append(obs)
     return out

@@ -52,7 +52,11 @@ def register_quality_routes(blueprint, deps):
     def _for_subject(resources, patient_id):
         # The matcher care gaps and labs use, so relative, absolute and
         # urn:uuid references all reach the patient (#893). A subject of the
-        # wrong shape, or none at all, matches nobody (#879).
+        # wrong shape, or none at all, matches nobody (#879). A Patient with
+        # no id is nobody too: None == None would hand it every record that
+        # names no patient.
+        if patient_id is None:
+            return []
         return [r for r in resources
                 if referenced_patient_id(subject_reference(r)) == patient_id]
 

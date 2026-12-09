@@ -135,6 +135,43 @@ def test_a_record_naming_no_patient_is_nobodys(
     assert _pop(rep, "numerator") == 1
 
 
+def test_cohort_patient_with_no_id_collects_no_subjectless_records(
+        client, app, tenant_id, tenant_headers, monkeypatch):
+    # A Patient read back with no id must not match records that name no
+    # patient: both sides of the comparison would be None. Every stored row
+    # gets an id today, so the read is patched to drop it.
+    _store(app, {"resourceType": "Patient", "birthDate": "1970-06-01"},
+           tenant_id)
+    _store(app, {"resourceType": "Condition",
+                 "clinicalStatus": {"coding": [{"code": "active"}]},
+                 "code": {"coding": [{"system": "http://hl7.org/fhir/sid/icd-10-cm",
+                                      "code": "I10"}]}}, tenant_id)
+    _store(app, {"resourceType": "Observation", "status": "final",
+                 "code": {"coding": [{"system": "http://loinc.org",
+                                      "code": "85354-9"}]},
+                 "effectiveDateTime": "2026-09-01",
+                 "component": [
+                     {"code": {"coding": [{"system": "http://loinc.org",
+                                           "code": "8480-6"}]},
+                      "valueQuantity": {"value": 132}},
+                     {"code": {"coding": [{"system": "http://loinc.org",
+                                           "code": "8462-4"}]},
+                      "valueQuantity": {"value": 82}}]}, tenant_id)
+    original = R6Resource.to_fhir_json
+
+    def _no_patient_id(self):
+        res = original(self)
+        if res.get("resourceType") == "Patient":
+            res.pop("id", None)
+        return res
+
+    monkeypatch.setattr(R6Resource, "to_fhir_json", _no_patient_id)
+    rep = _summary(client, tenant_headers)
+    assert _pop(rep, "initial-population") == 1
+    assert _pop(rep, "denominator") == 0
+    assert _pop(rep, "numerator") == 0
+
+
 # --- birthDate precision -------------------------------------------------
 
 def _htn(status="active", verification=None):
@@ -151,17 +188,17 @@ def _patient(birth_date):
     return {"resourceType": "Patient", "id": "p1", "birthDate": birth_date}
 
 
-@pytest.mark.parametrize("birth_date,age", [
-    ("1970", 56),
-    ("1970-06", 56),
-    ("2008", 18),     # turns 18 in the period: in
-    ("1940", 86),     # turns 86 in the period: out
+@pytest.mark.parametrize("birth_date,age,in_ip", [
+    ("1970", 56, True),
+    ("1970-06", 56, True),
+    ("2008", 18, True),     # turns 18 in the period: in
+    ("1940", 86, False),    # turns 86 in the period: out
 ])
-def test_partial_birth_date_keeps_the_patient(birth_date, age):
+def test_partial_birth_date_keeps_the_patient(birth_date, age, in_ip):
     r = evaluate_nqf0018(_patient(birth_date), [_htn()], [],
                          "2026-01-01", "2026-12-31")
     assert r["age"] == age
-    assert r["in_initial_population"] is (18 <= age <= 85)
+    assert r["in_initial_population"] is in_ip
 
 
 def test_year_only_birth_date_reads_as_january_first():
