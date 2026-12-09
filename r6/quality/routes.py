@@ -15,7 +15,6 @@ from models import db
 from r6.models import R6Resource
 from r6.audit import add_audit_event
 from r6.safe_read import subject_reference
-from r6.caregaps.routes import referenced_patient_id
 from r6.quality.measures import evaluate_nqf0018, evaluate_population
 from r6.quality.report import (
     build_individual_report, build_summary_report, build_measure_resource,
@@ -50,11 +49,11 @@ def register_quality_routes(blueprint, deps):
             is_deleted=False).all()]
 
     def _for_subject(resources, patient_id):
-        # The matcher care gaps and labs use, so relative, absolute and
-        # urn:uuid references all reach the patient (#893). A subject of the
-        # wrong shape, or none at all, matches nobody (#879). A Patient with
-        # no id is nobody too: None == None would hand it every record that
-        # names no patient.
+        # Imported here, as labs and the brief do, not at module scope.
+        from r6.caregaps.routes import referenced_patient_id
+        # Relative, absolute and urn:uuid references all match (#893).
+        # A subject of the wrong shape, or none, matches nobody (#879).
+        # A Patient with no id matches nothing, or None == None would.
         if patient_id is None:
             return []
         return [r for r in resources
@@ -67,6 +66,7 @@ def register_quality_routes(blueprint, deps):
     @blueprint.route(f"/Measure/{MEASURE_ID}/$evaluate-measure",
                      methods=["POST", "GET"])
     def evaluate_measure():
+        from r6.caregaps.routes import referenced_patient_id
         # enforce_tenant_id already refused an absent or malformed id.
         tenant_id = tenant_from_request(sources=(TenantSource.HEADER,)).id
         auth_err = authenticate_tenant_read(tenant_id)

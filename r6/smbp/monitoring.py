@@ -4,11 +4,12 @@ Readings are FHIR BP-panel Observations (LOINC 85354-9) with systolic (8480-6)
 and diastolic (8462-4) components in mm[Hg]. AM/PM is derived from the
 effectiveDateTime hour (< 12:00 local-naive => AM, else PM).
 
-A HOME reading is a BP panel with both components and no `encounter`: the
-convention r6/smbp/trend.py and demo_history.py draw on, where an office
-reading points at its visit. Labs and clinic readings are not home readings,
-and the report counts only home readings (#893). A day window applies only
-when the caller passes `window_start`; the report route does not yet.
+A HOME reading has both BP components and no `encounter`: the convention
+r6/smbp/trend.py and demo_history.py draw on, where an office reading points
+at its visit. Labs and clinic readings are not home readings, and the report
+counts only home readings (#893). The code also requires the 85354-9 panel
+code, but no test covers that check (#1235). A day window applies only when
+the caller passes `window_start`; the report route does not yet.
 """
 
 from datetime import date, datetime, timedelta
@@ -117,6 +118,9 @@ def _as_date(value):
 
 def home_readings(observations, window_start=None, days=None):
     """The home BP readings among `observations`, in the window if one is set.
+
+    Tests pin a reading with both components and no `encounter`. The 85354-9
+    panel-code check is not covered by a test (#1235).
 
     The window is `days` calendar days from `window_start`'s date, by the
     reading's own date. A reading whose date cannot be read is outside any
