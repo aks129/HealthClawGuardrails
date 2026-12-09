@@ -1138,18 +1138,37 @@ end-user run.
   port.
 - A manual client id and secret can be pasted under "Advanced settings"; that
   path is not designed for and not needed.
-- **Claude registers as a confidential client**: its registration body carries
-  `token_endpoint_auth_method: client_secret_post`, and at the token endpoint
-  it sends `client_id` and `client_secret` in the form body, as
-  `application/x-www-form-urlencoded`, for the code exchange and for refresh
-  (Anthropic's connector authentication notes, read 2026-09-06). The MCP
-  Python SDK's client, which Claude's user agent identifies, sends the
-  credential the way the registration answered, refuses a registration that
-  names a secret-bearing method without a secret, uses the refresh grant, and
-  sends RFC 8707 `resource` when the protocol version calls for it. So the
-  token endpoint's client authentication (P2-d, #669) is what Claude expects,
-  and the refresh chain (§13.5) will be exercised. Still measured only by the
-  §8.4 run.
+- **Which client type Claude registers as is not measured yet; it may be a
+  public client (`none`) through Dynamic Client Registration.** Corrected
+  2026-12-07: this bullet said, as fact, that Claude registers as
+  confidential (`client_secret_post`), from the notes read on 2026-09-06.
+  Neither reading has been measured against our deployment. The engine
+  accepts either, and treats each the way it registered (all in
+  `r6/oauth.py`):
+  - `token_endpoint_auth_method: none` is a public client. No secret is
+    issued (`register_client`), and at the token endpoint, for the code
+    exchange and for refresh, only `client_id` is required, which must be
+    the client the grant was issued to (code exchange in `token`, refresh
+    in `_client_authenticates`). PKCE is what binds the code to the caller.
+  - `client_secret_post` or `client_secret_basic` gets a secret, and the
+    token endpoint requires it, or answers `invalid_client` (the same two
+    places).
+  - A registration that names no method is `client_secret_post`
+    (`register_client`), so a client that sends nothing is confidential.
+  - Registration is open; each one is logged with its id, method and
+    redirect hosts (`register_client`). A registered client lives 30 days
+    (`CLIENT_TTL_SECONDS`). A public client is not told so, because
+    `register_client` publishes the expiry only with a secret; #1197
+    slides the lifetime on each token issued.
+
+  Which method Claude actually sends is measured on the staging run, not
+  assumed: the registration log line above names it. Unsourced since this
+  correction, and to be checked on the same run: that the MCP Python SDK's
+  client sends the credential the way the registration answered, uses the
+  refresh grant, and sends RFC 8707 `resource` when the protocol version
+  calls for it. It was written beside the 2026-09-06 reading and cited
+  nothing of its own. If it holds, the
+  refresh chain (§13.5) is exercised whichever method Claude picks.
 
 ### 13.2 The shape: Flask stays the issuer, CareAgents is the front door
 
