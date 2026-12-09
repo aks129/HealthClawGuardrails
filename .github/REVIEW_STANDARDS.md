@@ -149,9 +149,14 @@ review bot reads THIS file, so keep it current.)
     (`tool_count` + entry), `README.md` (badge, anchors, text, table),
     `templates/index.html` (counter + text), `templates/wiki.html`,
     `docs/recipes/any-agent-framework.md`, `docs/quickstarts/mcp-generic.md`.
-14. Version strings live in `pyproject.toml` (canonical), `package.json`,
-    `.health-context.yaml`, `templates/base.html`, README badges,
-    `gemini-extension.json`, `server.json`. Don't update one without the rest.
+14. Version strings live in `services/agent-orchestrator/package.json`,
+    `pyproject.toml`, `.health-context.yaml`, `templates/base.html`, README
+    badges, `gemini-extension.json`, `server.json`,
+    `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`. Don't
+    update one without the rest. `tests/test_distribution_manifests.py` checks
+    `pyproject.toml` and the distribution manifests against `package.json`
+    (the version the running MCP server reports); `tests/test_site_version_sync.py`
+    checks the site, badge and `.health-context.yaml` against `pyproject.toml`.
 
 ## Table stakes (docs/constitution.md + design.md)
 
