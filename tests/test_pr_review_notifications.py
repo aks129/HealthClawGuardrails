@@ -602,10 +602,16 @@ class _Labels:
 
 def test_the_clear_step_runs_before_the_reviewer_and_unconditionally():
     """MUTATION: delete the clear step -> red. Move it after the reviewer or
-    the gate -> red."""
+    the gate -> red. Give it any `if:` (`false`, or
+    `github.event.action == 'opened'`, which brings #1226 back on every
+    synchronize) -> red."""
     steps = _jobs()["claude-standards-review"]["steps"]
     names = [s.get("name", s.get("uses", "")) for s in steps]
     assert CLEAR in names, "nothing clears an earlier head's verdict (#1226)"
+    clear = next(s for s in steps if s.get("name") == CLEAR)
+    assert "if" not in clear, (
+        "the clear step is conditional; a skipped clear lets a stale "
+        "verdict through (#1226)")
     review = next(i for i, s in enumerate(steps)
                   if s.get("uses", "").startswith("anthropics/claude-code-action"))
     assert names.index(CLEAR) < review < names.index(GATE)
