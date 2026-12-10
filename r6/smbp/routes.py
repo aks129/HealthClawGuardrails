@@ -140,7 +140,7 @@ def reading():
     add_audit_event("create", "Observation", row.id,
                     agent_id=request.headers.get("X-Agent-Id"),
                     tenant_id=grant.tenant_id,
-                    detail="smbp reading band=%s" % triage["band"])
+                    detail="smbp reading recorded")
     db.session.commit()
     return jsonify({"observation_id": row.id, "triage": triage}), 201
 
