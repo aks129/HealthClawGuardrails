@@ -10,10 +10,19 @@ import html as _html
 import io
 
 from r6.smbp.monitoring import (
-    averages, adherence, home_readings, slot_of, _components,
+    EXCLUSION_REASONS, averages, adherence, slot_of, sort_readings, _components,
 )
 from r6.smbp.triage import classify, HOME_SYSTOLIC, HOME_DIASTOLIC
 from r6.safe_read import string_field
+
+#: How the report names each reason an Observation was left out. Our own
+#: words, keyed by reason, never text from the record.
+EXCLUSION_LABELS = {
+    "not_bp_panel": "not a blood pressure reading",
+    "clinic": "taken at a clinic visit",
+    "missing_component": "missing the systolic or diastolic value",
+    "out_of_window": "outside the monitoring window",
+}
 
 
 def build_report(patient_ref, patient_label, days, observations,
@@ -22,9 +31,12 @@ def build_report(patient_ref, patient_label, days, observations,
 
     Labs and clinic readings are dropped first, and with `window_start` so is
     anything outside the `days`-day window, so the rows, averages, adherence
-    and flag count all describe the same readings (#893).
+    and flag count all describe the same readings (#893). `excluded` counts
+    what was dropped, by reason, so an empty report from a feed the rule
+    does not fit reads differently from a patient who took no readings
+    (#1235).
     """
-    observations = home_readings(observations, window_start, days)
+    observations, dropped = sort_readings(observations, window_start, days)
     rows = []
     for obs in sorted(observations,
                       key=lambda o: string_field(o, "effectiveDateTime")):
@@ -55,7 +67,18 @@ def build_report(patient_ref, patient_label, days, observations,
         "adherence": adh,
         "threshold": {"systolic": HOME_SYSTOLIC, "diastolic": HOME_DIASTOLIC},
         "flagged_count": sum(1 for r in rows if r["flag"]),
+        "excluded": {"total": sum(dropped.values()), "by_reason": dropped},
     }
+
+
+def excluded_line(report):
+    """One plain sentence: how many Observations the report left out, and why."""
+    ex = report["excluded"]
+    if not ex["total"]:
+        return "No other records were left out."
+    why = "; ".join(f"{ex['by_reason'][k]} {EXCLUSION_LABELS[k]}"
+                    for k in EXCLUSION_REASONS if ex["by_reason"].get(k))
+    return f"{ex['total']} other record(s) not counted: {why}."
 
 
 def _avg_str(a):
@@ -104,6 +127,7 @@ def render_html(report):
 <tbody>{rows_html}</tbody></table>
 <p class="thr">{report['flagged_count']} reading(s) flagged at or above {thr}.
  Administrative summary — not a diagnosis.</p>
+<p class="thr excluded">{_html.escape(excluded_line(report))}</p>
 </body></html>"""
 
 
@@ -147,5 +171,6 @@ def render_pdf(report):
     elems.append(table)
     elems.append(Spacer(1, 0.15 * inch))
     elems.append(Paragraph("Administrative summary — not a diagnosis.", styles["Italic"]))
+    elems.append(Paragraph(_html.escape(excluded_line(report)), styles["Normal"]))
     doc.build(elems)
     return buf.getvalue()

@@ -28,10 +28,17 @@ by r6/smbp/triage.py — a patient can be hypertensive (>130/80) yet controlled
 for the measure (<140/90). Both are correct for their purpose.
 """
 
+import re
+from datetime import date
+
 from r6.safe_read import (
     as_dict, as_list, codes, coding_code, coding_system, codings, is_number,
     string_field,
 )
+
+# A FHIR birthDate: YYYY, YYYY-MM or YYYY-MM-DD (a time after the full date
+# is tolerated, as the old slicing did). A truncated part matches nothing.
+_BIRTH_DATE = re.compile(r"(\d{4})(?:-(\d{2})(?:-(\d{2})(?:T.*)?)?)?")
 
 # Control target for the numerator (CMS165 office control threshold).
 CONTROL_SYSTOLIC = 140
@@ -106,11 +113,16 @@ def _age_at(birth_date, on_date):
     FHIR allows a birthDate of YYYY or YYYY-MM. A missing month or day reads
     as the first (YYYY -> Jan 1, YYYY-MM -> the 1st), so the patient stays in
     the measure; over a calendar-year period the age is then exact (#893).
+    Anything else, a truncated `1970-` or `1970-07-1` included, is None.
     """
     try:
-        by = int(birth_date[0:4])
-        bm = int(birth_date[5:7]) if len(birth_date) >= 7 else 1
-        bd = int(birth_date[8:10]) if len(birth_date) >= 10 else 1
+        m = _BIRTH_DATE.fullmatch(birth_date)
+        if m is None:
+            return None
+        by = int(m.group(1))
+        bm = int(m.group(2) or 1)
+        bd = int(m.group(3) or 1)
+        date(by, bm, bd)  # a month 13 or a day 32 is not a birthDate
         oy, om, od = int(on_date[0:4]), int(on_date[5:7]), int(on_date[8:10])
     except (ValueError, IndexError, TypeError):
         return None

@@ -1,14 +1,15 @@
 """SMBP monitoring math — pure. BP Observation builder + averages + adherence.
 
-Readings are FHIR BP-panel Observations (LOINC 85354-9) with systolic (8480-6)
-and diastolic (8462-4) components in mm[Hg]. AM/PM is derived from the
+Readings are FHIR BP-panel Observations (LOINC 85354-9 or 55284-4) with
+systolic (8480-6) and diastolic (8462-4) components in mm[Hg]. AM/PM is derived from the
 effectiveDateTime hour (< 12:00 local-naive => AM, else PM).
 
-A HOME reading has both BP components and no `encounter`: the convention
-r6/smbp/trend.py and demo_history.py draw on, where an office reading points
-at its visit. Labs and clinic readings are not home readings, and the report
-counts only home readings (#893). The code also requires the 85354-9 panel
-code, but no test covers that check (#1235). A day window applies only when
+A HOME reading carries either BP panel code, both BP components and no
+`encounter`: the convention r6/smbp/trend.py and demo_history.py draw on,
+where an office reading points at its visit. The panel code does not tell
+home from clinic; the `encounter` does. Labs and clinic readings are not home
+readings. The report counts only home readings (#893) and says how many
+Observations it left out, and why (#1235). A day window applies only when
 the caller passes `window_start`; the report route does not yet.
 """
 
@@ -16,7 +17,13 @@ from datetime import date, datetime, timedelta
 
 from r6.safe_read import as_dict, as_list, codes, is_number, string_field
 
-BP_PANEL = "85354-9"
+#: Both LOINC codes feeds use for a systolic + diastolic reading (#1235).
+BP_PANEL_CODES = frozenset({"85354-9", "55284-4"})
+
+#: Why an Observation is not a home reading, checked in this order, so each
+#: Observation lands in exactly one. Counts only: no value leaves this module.
+EXCLUSION_REASONS = ("not_bp_panel", "clinic", "missing_component",
+                     "out_of_window")
 
 UCUM_MMHG = {"unit": "mm[Hg]", "system": "http://unitsofmeasure.org", "code": "mm[Hg]"}
 
@@ -116,42 +123,72 @@ def _as_date(value):
         return None
 
 
+def _window(window_start, days):
+    """(start, end) dates of the window; (None, None) with no window_start.
+
+    A window that cannot be built is refused with ValueError, not dropped: an
+    unreadable `window_start`, or a `days` that is not a positive integer,
+    would otherwise keep every reading and look like a windowed answer.
+    """
+    if window_start is None:
+        return None, None
+    start = _as_date(window_start)
+    if start is None:
+        raise ValueError("window_start is not a date")
+    if not isinstance(days, int) or isinstance(days, bool) or days <= 0:
+        raise ValueError("a window needs days to be a positive integer")
+    return start, start + timedelta(days=days)
+
+
+def _exclusion(obs, start, end):
+    """The EXCLUSION_REASONS entry that keeps `obs` out, or None to keep it."""
+    if not BP_PANEL_CODES.intersection(codes(obs.get("code"))):
+        return "not_bp_panel"
+    if obs.get("encounter"):
+        return "clinic"
+    s, d = _components(obs)
+    if s is None or d is None:
+        return "missing_component"
+    if start is not None:
+        when = _as_date(string_field(obs, "effectiveDateTime"))
+        if when is None or when < start or when >= end:
+            return "out_of_window"
+    return None
+
+
+def sort_readings(observations, window_start=None, days=None):
+    """(home readings, excluded counts) from one pass over `observations`.
+
+    The counts map each EXCLUSION_REASONS entry to how many Observations it
+    kept out, so kept + sum(counts) == len(observations). home_readings
+    gives the rule and the window.
+    """
+    start, end = _window(window_start, days)
+    kept = []
+    excluded = dict.fromkeys(EXCLUSION_REASONS, 0)
+    for obs in observations:
+        obs = as_dict(obs)
+        reason = _exclusion(obs, start, end)
+        if reason is None:
+            kept.append(obs)
+        else:
+            excluded[reason] += 1
+    return kept, excluded
+
+
 def home_readings(observations, window_start=None, days=None):
     """The home BP readings among `observations`, in the window if one is set.
 
-    Tests pin a reading with both components and no `encounter`. The 85354-9
-    panel-code check is not covered by a test (#1235).
+    A home reading is coded 85354-9 or 55284-4, has both components and has
+    no `encounter`. Tests pin each of the three checks (#1235).
 
     The window is `days` calendar days from `window_start`'s date, by the
     reading's own date. A reading whose date cannot be read is outside any
-    window. With no `window_start`, every home reading is kept.
-
-    A window that cannot be built is refused with ValueError, not dropped: an
-    unreadable `window_start`, or a `days` that is not a positive number,
-    would otherwise keep every reading and look like a windowed answer.
+    window. With no `window_start`, every home reading is kept. A window that
+    cannot be built raises ValueError: an unreadable `window_start`, or a
+    `days` that is not a positive integer.
     """
-    start = end = None
-    if window_start is not None:
-        start = _as_date(window_start)
-        if start is None:
-            raise ValueError("window_start is not a date")
-        if not isinstance(days, int) or isinstance(days, bool) or days <= 0:
-            raise ValueError("a window needs a positive number of days")
-        end = start + timedelta(days=days)
-    out = []
-    for obs in observations:
-        obs = as_dict(obs)
-        if BP_PANEL not in codes(obs.get("code")) or obs.get("encounter"):
-            continue
-        s, d = _components(obs)
-        if s is None or d is None:
-            continue
-        if start is not None:
-            when = _as_date(string_field(obs, "effectiveDateTime"))
-            if when is None or when < start or when >= end:
-                continue
-        out.append(obs)
-    return out
+    return sort_readings(observations, window_start, days)[0]
 
 
 def adherence(days, observations, window_start=None):

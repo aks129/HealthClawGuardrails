@@ -164,7 +164,8 @@ def report(session_id):
     add_audit_event("read", "SMBPSession", session.id,
                     agent_id=request.headers.get("X-Agent-Id"),
                     tenant_id=tenant_id,
-                    detail="smbp report readings=%d" % len(observations))
+                    # The readings the report used, not every Observation.
+                    detail="smbp report readings=%d" % len(rep["rows"]))
     db.session.commit()
 
     if request.args.get("format") == "pdf":

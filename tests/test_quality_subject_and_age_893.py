@@ -108,6 +108,24 @@ def test_subject_parameter_may_be_an_absolute_reference(
     assert _pop(rep, "numerator") == 1
 
 
+@pytest.mark.parametrize("subject", [
+    "https://ehr.example.org/fhir/Patient/p1",
+    "urn:uuid:p1",
+    "p1",
+])
+def test_report_subject_names_the_tenants_patient_not_the_ref_as_sent(
+        client, app, tenant_id, tenant_headers, subject):
+    """The individual MeasureReport names the Patient the measure ran on,
+    Patient/<id> in this tenant, as it did before absolute subjects matched.
+    An echoed absolute or urn:uuid reference would point at another server.
+
+    MUTATION: pass the request's subject to build_individual_report -> red."""
+    _seed(app, tenant_id, "Patient/p1")
+    rep = _individual(client, tenant_headers, subject=subject)
+    assert _pop(rep, "initial-population") == 1
+    assert rep["subject"] == {"reference": "Patient/p1"}
+
+
 def test_another_patients_absolute_reference_does_not_match(
         client, app, tenant_id, tenant_headers):
     _seed(app, tenant_id, "https://ehr.example.org/fhir/Patient/p2")
@@ -217,6 +235,28 @@ def test_unreadable_birth_date_still_drops_the_patient():
                          "2026-01-01", "2026-12-31")
     assert r["age"] is None
     assert r["in_initial_population"] is False
+
+
+@pytest.mark.parametrize("birth_date", [
+    "1970-", "1970-0", "1970-06-", "1970-06-1",   # a truncated month or day
+    "1970-13", "1970-02-30",                      # no such month or day
+    "19700",
+])
+def test_malformed_birth_date_is_unreadable_not_year_only(birth_date):
+    """A truncated or impossible birthDate is malformed, not a partial date:
+    it drops the patient as any unreadable birthDate does.
+
+    MUTATION: test only the length, as before -> red."""
+    r = evaluate_nqf0018(_patient(birth_date), [_htn()], [],
+                         "2026-01-01", "2026-12-31")
+    assert r["age"] is None
+    assert r["in_initial_population"] is False
+
+
+def test_full_birth_date_with_a_time_still_reads():
+    r = evaluate_nqf0018(_patient("1970-06-01T00:00:00"), [_htn()], [],
+                         "2026-01-01", "2026-12-31")
+    assert r["age"] == 56
 
 
 # --- verificationStatus -------------------------------------------------

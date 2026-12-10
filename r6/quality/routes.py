@@ -101,7 +101,9 @@ def register_quality_routes(blueprint, deps):
             result = evaluate_nqf0018(
                 patient, _for_subject(conditions, pid),
                 _for_subject(observations, pid), period_start, period_end)
-            report = build_individual_report(subj_ref, result,
+            # The tenant's own Patient, not the reference as sent: an
+            # absolute or urn:uuid subject names it on another server.
+            report = build_individual_report(f"Patient/{pid}", result,
                                              period_start, period_end)
             detail = f"nqf0018 individual numerator={result['in_numerator']}"
         else:
