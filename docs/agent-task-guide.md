@@ -72,7 +72,9 @@ found about a person. In practice:
 - Not allowed: a measurement (a blood pressure, a lab value), a triage band or
   risk level, a matched symptom or red-flag phrase, a clinical code or
   category, a per-patient yes/no result (whether one patient is controlled or
-  in a measure numerator), and a resource reference or identifier.
+  in a measure numerator), and a reference to the patient or one of their
+  records (`Patient/…`, `Observation/…`). The row's own `resource_id` field
+  is where the record it touched is named.
 
 A clinical finding stays out even when it is derived from code-owned data,
 such as a phrase from our own lexicon or a boolean we computed. Where the
