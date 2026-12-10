@@ -166,18 +166,24 @@ def test_each_left_out_observation_is_counted_once_under_its_reason():
     assert len(rep["rows"]) + rep["excluded"]["total"] == len(obs)
 
 
-def test_the_rendered_report_says_how_many_records_it_left_out():
+def test_the_rendered_report_says_how_many_records_it_left_out(monkeypatch):
     """An empty report from a feed the rule does not fit must not read like a
     patient who took no readings. Counts and our own labels only.
 
-    MUTATION: drop the line from the HTML -> red."""
+    MUTATION: drop the line from the HTML, or from the PDF -> red."""
+    import reportlab.rl_config
+    # Uncompressed page streams, so the PDF's text can be searched.
+    monkeypatch.setattr(reportlab.rl_config, "pageCompression", 0)
     rep = build_report("Patient/p1", "p1", 14,
                        [_lab(0), _clinic(150, 95, 1), _clinic(152, 96, 2)])
     assert rep["rows"] == []
-    html = render_html(rep)
-    assert ("3 other record(s) not counted: 1 not a blood pressure reading; "
-            "2 taken at a clinic visit.") in html
-    assert render_pdf(rep)[:4] == b"%PDF"
+    line = ("3 other record(s) not counted: 1 not a blood pressure reading; "
+            "2 taken at a clinic visit.")
+    assert line in render_html(rep)
+    pdf = render_pdf(rep)
+    assert pdf[:4] == b"%PDF"
+    # A PDF string escapes its parentheses.
+    assert b"3 other record\\(s\\) not counted: 1 not a blood" in pdf
     none_left = render_html(build_report("Patient/p1", "p1", 14,
                                          [_home(128, 78, 0)]))
     assert "No other records were left out." in none_left
