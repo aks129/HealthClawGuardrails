@@ -94,7 +94,8 @@ def register_quality_routes(blueprint, deps):
                 _for_subject(observations, subj_ref), period_start, period_end)
             report = build_individual_report(subj_ref, result,
                                              period_start, period_end)
-            detail = f"nqf0018 individual numerator={result['in_numerator']}"
+            # Not the result: one patient's control status is clinical (#1239).
+            detail = "nqf0018 individual"
         else:
             cohort = [{
                 "patient": p,
