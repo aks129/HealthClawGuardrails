@@ -108,6 +108,41 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
 
+      # The gate below reads whatever verdict label is on the PR. Without this
+      # step that includes one set by the review of an EARLIER head, so a
+      # stale claude:approve passed a head nobody reviewed (#1226). Clearing
+      # both labels first means the only verdict the gate can see is one this
+      # run's reviewer set; a reviewer that sets none fails as "no verdict".
+      # Runs on one PR are serialised (concurrency above, pinned by
+      # test_runs_on_one_pull_request_are_serialised), so no other run can
+      # relabel between this step and the gate.
+      - name: Clear verdict labels from earlier heads
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Plain assignments, not `if gh ... | grep`: a read that fails
+          # inside a condition reads as "no label", the delete is skipped,
+          # and the stale verdict survives (defect catalogue section 0).
+          LABELS=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name')
+          for L in claude:approve claude:request-changes; do
+            if grep -Fxq "$L" <<<"$LABELS"; then
+              gh api -X DELETE "repos/$REPO/issues/$PR/labels/${L/:/%3A}" >/dev/null
+              echo "removed $L left by an earlier review"
+            fi
+          done
+          # Read back. This, not the DELETE's exit status, is the proof. The
+          # read is its own assignment so a failed read fails the job; the
+          # `|| true` covers only grep's "no match".
+          NOW=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name')
+          LEFT=$(grep -Fx -e claude:approve -e claude:request-changes <<<"$NOW" || true)
+          if [ -n "$LEFT" ]; then
+            echo "::error::verdict label still present after clearing: $LEFT"
+            exit 1
+          fi
+
       - name: Claude standards review
         uses: anthropics/claude-code-action@v1
         with:
@@ -167,8 +202,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
         run: |
-          LABELS=$(gh pr view "$PR" --repo "${{ github.repository }}" --json labels --jq '[.labels[].name] | join(",")')
+          LABELS=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '[.labels[].name] | join(",")')
           echo "labels: $LABELS"
           case "$LABELS" in
             *claude:approve*)          echo "verdict: approve";  exit 0 ;;

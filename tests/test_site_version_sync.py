@@ -38,13 +38,8 @@ def test_no_stale_tool_counts_in_site_copy():
         for claimed in re.findall(r"(\d+) MCP tools", html):
             assert int(claimed) == count, (
                 f"{name} claims '{claimed} MCP tools' but the manifest has {count}")
-    # The plugin manifests describe the same server to Claude Code users; they
-    # said 16 and 14 tools while the manifest had 29.
-    for rel in (".claude-plugin/marketplace.json", ".claude-plugin/plugin.json"):
-        text = (ROOT / rel).read_text()
-        for claimed in re.findall(r"(\d+) MCP tools", text):
-            assert int(claimed) == count, (
-                f"{rel} claims '{claimed} MCP tools' but the manifest has {count}")
+    # The plugin manifests point at a hosted server, which lists fewer tools
+    # than the catalogue; tests/test_distribution_manifests.py owns that count.
 
 
 def test_base_nav_badge_matches_released_version():

@@ -143,6 +143,10 @@ ROWS = [
         'POST', '/r6/actions/no-such-action/review', 401, body={}),
     Row('actions-contacts-list', 'r6/actions/contacts.py:list_contacts',
         'GET', '/r6/actions/contacts', 401),
+    # #1217. The grant is checked before the body is parsed.
+    Row('smbp-enroll', 'r6/smbp/routes.py:enroll',
+        'POST', '/r6/smbp/enroll', 401,
+        body={'patient_ref': 'Patient/non-ascii-probe'}),
     Row('smbp-reading', 'r6/smbp/routes.py:reading',
         'POST', '/r6/smbp/reading', 401, body={'systolic': 120,
                                                'diastolic': 80}),

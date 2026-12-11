@@ -654,7 +654,7 @@ python scripts/import_healthex.py \
 
 ### 3. Connect Claude Code via MCP
 
-`.mcp.json` in this repo auto-configures Claude Code when you open the project.
+Add this block to your own MCP config; this repository's `.mcp.json` does not include it.
 Update `X-Tenant-ID` to match your `--tenant-id`:
 
 ```json
