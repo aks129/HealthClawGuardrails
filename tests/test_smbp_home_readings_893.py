@@ -170,7 +170,8 @@ def test_the_rendered_report_says_how_many_records_it_left_out(monkeypatch):
     """An empty report from a feed the rule does not fit must not read like a
     patient who took no readings. Counts and our own labels only.
 
-    MUTATION: drop the line from the HTML, or from the PDF -> red."""
+    MUTATION: drop the line from the HTML, or from the PDF, or print the same
+    sentence for an empty feed and a fully counted one -> red."""
     import reportlab.rl_config
     # Uncompressed page streams, so the PDF's text can be searched.
     monkeypatch.setattr(reportlab.rl_config, "pageCompression", 0)
@@ -186,7 +187,11 @@ def test_the_rendered_report_says_how_many_records_it_left_out(monkeypatch):
     assert b"3 other record\\(s\\) not counted: 1 not a blood" in pdf
     none_left = render_html(build_report("Patient/p1", "p1", 14,
                                          [_home(128, 78, 0)]))
-    assert "No other records were left out." in none_left
+    assert "All 1 record(s) checked were counted." in none_left
+    # An empty feed must not read like a full one with nothing left out.
+    nothing = render_html(build_report("Patient/p1", "p1", 14, []))
+    assert "No records were found to check." in nothing
+    assert "were counted" not in nothing
 
 
 # --- Through the route (#893 review item 2) ---------------------------------

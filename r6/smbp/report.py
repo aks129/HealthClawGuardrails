@@ -75,7 +75,12 @@ def excluded_line(report):
     """One plain sentence: how many Observations the report left out, and why."""
     ex = report["excluded"]
     if not ex["total"]:
-        return "No other records were left out."
+        # Say how many were examined, so "nothing left out" of an empty feed
+        # does not read the same as "nothing left out" of a full one.
+        n = len(report["rows"])
+        if not n:
+            return "No records were found to check."
+        return f"All {n} record(s) checked were counted."
     why = "; ".join(f"{ex['by_reason'][k]} {EXCLUSION_LABELS[k]}"
                     for k in EXCLUSION_REASONS if ex["by_reason"].get(k))
     return f"{ex['total']} other record(s) not counted: {why}."
