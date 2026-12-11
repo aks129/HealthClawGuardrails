@@ -48,10 +48,16 @@ def register_quality_routes(blueprint, deps):
             resource_type=resource_type, tenant_id=tenant_id,
             is_deleted=False).all()]
 
-    def _for_subject(resources, subject_ref):
-        # A subject of the wrong shape reads as no subject (#879).
+    def _for_subject(resources, patient_id):
+        # Imported here, as labs and the brief do, not at module scope.
+        from r6.caregaps.routes import referenced_patient_id
+        # Relative, absolute and urn:uuid references all match (#893).
+        # A subject of the wrong shape, or none, matches nobody (#879).
+        # A Patient with no id matches nothing, or None == None would.
+        if patient_id is None:
+            return []
         return [r for r in resources
-                if subject_reference(r) == subject_ref]
+                if referenced_patient_id(subject_reference(r)) == patient_id]
 
     @blueprint.route(f"/Measure/{MEASURE_ID}", methods=["GET"])
     def get_measure():
@@ -60,6 +66,7 @@ def register_quality_routes(blueprint, deps):
     @blueprint.route(f"/Measure/{MEASURE_ID}/$evaluate-measure",
                      methods=["POST", "GET"])
     def evaluate_measure():
+        from r6.caregaps.routes import referenced_patient_id
         # enforce_tenant_id already refused an absent or malformed id.
         tenant_id = tenant_from_request(sources=(TenantSource.HEADER,)).id
         auth_err = authenticate_tenant_read(tenant_id)
@@ -82,24 +89,28 @@ def register_quality_routes(blueprint, deps):
         observations = _load("Observation", tenant_id)
 
         if subject:
-            subj_ref = subject if "/" in subject else f"Patient/{subject}"
+            subj_ref = (subject if "/" in subject or ":" in subject
+                        else f"Patient/{subject}")
+            pid = referenced_patient_id(subj_ref)
             patient = next(
                 (p for p in patients
-                 if f"Patient/{p.get('id')}" == subj_ref), None)
+                 if pid is not None and p.get("id") == pid), None)
             if patient is None:
                 return jsonify(operation_outcome(
                     "error", "not-found", "subject Patient not found")), 404
             result = evaluate_nqf0018(
-                patient, _for_subject(conditions, subj_ref),
-                _for_subject(observations, subj_ref), period_start, period_end)
-            report = build_individual_report(subj_ref, result,
+                patient, _for_subject(conditions, pid),
+                _for_subject(observations, pid), period_start, period_end)
+            # The tenant's own Patient, not the reference as sent: an
+            # absolute or urn:uuid subject names it on another server.
+            report = build_individual_report(f"Patient/{pid}", result,
                                              period_start, period_end)
             detail = f"nqf0018 individual numerator={result['in_numerator']}"
         else:
             cohort = [{
                 "patient": p,
-                "conditions": _for_subject(conditions, f"Patient/{p.get('id')}"),
-                "observations": _for_subject(observations, f"Patient/{p.get('id')}"),
+                "conditions": _for_subject(conditions, p.get("id")),
+                "observations": _for_subject(observations, p.get("id")),
             } for p in patients]
             pop = evaluate_population(cohort, period_start, period_end)
             report = build_summary_report(pop, period_start, period_end)
