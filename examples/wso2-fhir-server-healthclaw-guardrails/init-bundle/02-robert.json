@@ -1,0 +1,589 @@
+{
+  "resourceType": "Bundle",
+  "type": "transaction",
+  "meta": {
+    "tag": [
+      {
+        "system": "http://example.org/fhir/demo-tag",
+        "code": "SYNTHETIC",
+        "display": "Synthetic demo data - not real patient information"
+      }
+    ]
+  },
+  "entry": [
+    {
+      "fullUrl": "urn:uuid:Patient-pat-robert-002",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "pat-robert-002",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "identifier": [
+          {
+            "system": "http://example.org/synthetic-mrn",
+            "value": "SYN-ROBERT-002"
+          },
+          {
+            "system": "http://hl7.org/fhir/sid/us-ssn",
+            "value": "900-02-0000"
+          }
+        ],
+        "active": true,
+        "name": [
+          {
+            "use": "official",
+            "family": "Notreal",
+            "given": [
+              "Robert"
+            ]
+          }
+        ],
+        "telecom": [
+          {
+            "system": "phone",
+            "value": "555-0102",
+            "use": "home"
+          }
+        ],
+        "gender": "male",
+        "birthDate": "1955-09-30",
+        "address": [
+          {
+            "line": [
+              "100 Example Lane"
+            ],
+            "city": "Portland",
+            "state": "OR",
+            "postalCode": "97201",
+            "country": "US"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Patient/pat-robert-002"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Condition-cond-robert-afib",
+      "resource": {
+        "resourceType": "Condition",
+        "id": "cond-robert-afib",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "clinicalStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-ver-status",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/condition-category",
+                "code": "problem-list-item"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "49436004",
+              "display": "Atrial fibrillation"
+            }
+          ],
+          "text": "Atrial fibrillation"
+        },
+        "subject": {
+          "reference": "Patient/pat-robert-002"
+        },
+        "onsetDateTime": "2021-02-10"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Condition/cond-robert-afib"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Condition-cond-robert-copd",
+      "resource": {
+        "resourceType": "Condition",
+        "id": "cond-robert-copd",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "clinicalStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-ver-status",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/condition-category",
+                "code": "problem-list-item"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "13645005",
+              "display": "Chronic obstructive lung disease"
+            }
+          ],
+          "text": "Chronic obstructive lung disease"
+        },
+        "subject": {
+          "reference": "Patient/pat-robert-002"
+        },
+        "onsetDateTime": "2018-11-02"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Condition/cond-robert-copd"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:MedicationRequest-med-robert-apixaban",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-robert-apixaban",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "active",
+        "intent": "order",
+        "medicationCodeableConcept": {
+          "coding": [
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "1364430",
+              "display": "Apixaban 5 MG Oral Tablet"
+            }
+          ],
+          "text": "Apixaban 5 MG Oral Tablet"
+        },
+        "subject": {
+          "reference": "Patient/pat-robert-002"
+        },
+        "authoredOn": "@@D-139@@",
+        "dosageInstruction": [
+          {
+            "text": "5 mg by mouth twice daily",
+            "timing": {
+              "repeat": {
+                "frequency": 2,
+                "period": 1,
+                "periodUnit": "d"
+              }
+            }
+          }
+        ],
+        "dispenseRequest": {
+          "numberOfRepeatsAllowed": 3,
+          "quantity": {
+            "value": 180,
+            "unit": "tablet"
+          },
+          "expectedSupplyDuration": {
+            "value": 90,
+            "unit": "days",
+            "system": "http://unitsofmeasure.org",
+            "code": "d"
+          },
+          "validityPeriod": {
+            "start": "@@D-139@@",
+            "end": "@@D+226@@"
+          }
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "MedicationRequest/med-robert-apixaban"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:MedicationRequest-med-robert-albuterol",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-robert-albuterol",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "active",
+        "intent": "order",
+        "medicationCodeableConcept": {
+          "coding": [
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "745752",
+              "display": "Albuterol 0.09 MG/ACTUAT Metered Dose Inhaler"
+            }
+          ],
+          "text": "Albuterol 0.09 MG/ACTUAT Metered Dose Inhaler"
+        },
+        "subject": {
+          "reference": "Patient/pat-robert-002"
+        },
+        "authoredOn": "@@D-213@@",
+        "dosageInstruction": [
+          {
+            "text": "2 puffs every 4-6 hours as needed",
+            "timing": {
+              "repeat": {
+                "frequency": 1,
+                "period": 1,
+                "periodUnit": "d"
+              }
+            }
+          }
+        ],
+        "dispenseRequest": {
+          "numberOfRepeatsAllowed": 3,
+          "quantity": {
+            "value": 1,
+            "unit": "tablet"
+          },
+          "expectedSupplyDuration": {
+            "value": 90,
+            "unit": "days",
+            "system": "http://unitsofmeasure.org",
+            "code": "d"
+          },
+          "validityPeriod": {
+            "start": "@@D-213@@",
+            "end": "@@D+152@@"
+          }
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "MedicationRequest/med-robert-albuterol"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:MedicationRequest-med-robert-metoprolol",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-robert-metoprolol",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "active",
+        "intent": "order",
+        "medicationCodeableConcept": {
+          "coding": [
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "866924",
+              "display": "Metoprolol Tartrate 50 MG Oral Tablet"
+            }
+          ],
+          "text": "Metoprolol Tartrate 50 MG Oral Tablet"
+        },
+        "subject": {
+          "reference": "Patient/pat-robert-002"
+        },
+        "authoredOn": "@@D-139@@",
+        "dosageInstruction": [
+          {
+            "text": "50 mg by mouth twice daily",
+            "timing": {
+              "repeat": {
+                "frequency": 2,
+                "period": 1,
+                "periodUnit": "d"
+              }
+            }
+          }
+        ],
+        "dispenseRequest": {
+          "numberOfRepeatsAllowed": 3,
+          "quantity": {
+            "value": 90,
+            "unit": "tablet"
+          },
+          "expectedSupplyDuration": {
+            "value": 90,
+            "unit": "days",
+            "system": "http://unitsofmeasure.org",
+            "code": "d"
+          },
+          "validityPeriod": {
+            "start": "@@D-139@@",
+            "end": "@@D+226@@"
+          }
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "MedicationRequest/med-robert-metoprolol"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Observation-obs-robert-bp",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-robert-bp",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "85354-9",
+              "display": "Blood pressure panel"
+            }
+          ],
+          "text": "Blood pressure"
+        },
+        "subject": {
+          "reference": "Patient/pat-robert-002"
+        },
+        "effectiveDateTime": "@@D-34@@",
+        "component": [
+          {
+            "code": {
+              "coding": [
+                {
+                  "system": "http://loinc.org",
+                  "code": "8480-6",
+                  "display": "Systolic blood pressure"
+                }
+              ]
+            },
+            "valueQuantity": {
+              "value": 126,
+              "unit": "mmHg",
+              "system": "http://unitsofmeasure.org",
+              "code": "mm[Hg]"
+            }
+          },
+          {
+            "code": {
+              "coding": [
+                {
+                  "system": "http://loinc.org",
+                  "code": "8462-4",
+                  "display": "Diastolic blood pressure"
+                }
+              ]
+            },
+            "valueQuantity": {
+              "value": 78,
+              "unit": "mmHg",
+              "system": "http://unitsofmeasure.org",
+              "code": "mm[Hg]"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/obs-robert-bp"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:AllergyIntolerance-allergy-robert-sulfa",
+      "resource": {
+        "resourceType": "AllergyIntolerance",
+        "id": "allergy-robert-sulfa",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "clinicalStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "type": "allergy",
+        "category": [
+          "medication"
+        ],
+        "criticality": "high",
+        "code": {
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "91939006",
+              "display": "Allergy to sulfonamide"
+            }
+          ],
+          "text": "Allergy to sulfonamide"
+        },
+        "patient": {
+          "reference": "Patient/pat-robert-002"
+        },
+        "reaction": [
+          {
+            "manifestation": [
+              {
+                "text": "Rash"
+              }
+            ],
+            "severity": "moderate"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "AllergyIntolerance/allergy-robert-sulfa"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Coverage-cov-robert",
+      "resource": {
+        "resourceType": "Coverage",
+        "id": "cov-robert",
+        "meta": {
+          "tag": [
+            {
+              "system": "http://example.org/fhir/demo-tag",
+              "code": "SYNTHETIC",
+              "display": "Synthetic demo data - not real patient information"
+            }
+          ]
+        },
+        "status": "active",
+        "type": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+              "code": "HIP",
+              "display": "health insurance plan policy"
+            }
+          ]
+        },
+        "subscriber": {
+          "reference": "Patient/pat-robert-002"
+        },
+        "beneficiary": {
+          "reference": "Patient/pat-robert-002"
+        },
+        "subscriberId": "SYN-9000002",
+        "relationship": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/subscriber-relationship",
+              "code": "self"
+            }
+          ]
+        },
+        "period": {
+          "start": "@@D-180@@",
+          "end": "@@D+545@@"
+        },
+        "payor": [
+          {
+            "display": "Synthetic Medicare Advantage (FAKE)"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Coverage/cov-robert"
+      }
+    }
+  ]
+}

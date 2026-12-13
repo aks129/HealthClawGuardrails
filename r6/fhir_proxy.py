@@ -523,11 +523,25 @@ class FHIRUpstreamProxy:
         status) on failure — a rejected search must not be reported as an
         empty result set (#74).
         """
-        path = f'/{resource_type}'
+        return self._get_bundle(f'/{resource_type}', params, resource_type)
+
+    def type_operation(self, resource_type: str, operation: str,
+                       params: dict) -> tuple[dict, int]:
+        """Run a type-level FHIR operation that returns a Bundle on the upstream.
+
+        `operation` is the name without the `$` (`lastn`). Same contract as
+        `search`: (Bundle, 200), or (sanitized OperationOutcome, status). An
+        upstream that does not implement the operation answers 404 or 501,
+        and that surfaces as such rather than as an empty Bundle.
+        """
+        return self._get_bundle(f'/{resource_type}/${operation}', params,
+                                f'{resource_type}/${operation}')
+
+    def _get_bundle(self, path: str, params: dict, label: str) -> tuple[dict, int]:
         try:
             resp = self._client.get(path, params=params)
         except Exception as e:  # noqa: BLE001 — network-level failure
-            logger.error(f'Upstream search {resource_type} failed: {type(e).__name__}')
+            logger.error(f'Upstream search {label} failed: {type(e).__name__}')
             return upstream_unreachable_outcome(e)
         if resp.status_code == 200:
             data, malformed = self._success_body(resp)
@@ -535,14 +549,14 @@ class FHIRUpstreamProxy:
                 # A search MUST return a Bundle; a bare resource (or other
                 # shape) would make the route synthesize a misleading empty
                 # searchset. Treat anything else as a malformed response.
-                logger.warning(f'Upstream search {resource_type} returned a non-Bundle 200 body')
+                logger.warning(f'Upstream search {label} returned a non-Bundle 200 body')
                 return malformed if malformed is not None else malformed_upstream_response_outcome()
             # No upstream Bundle.link reaches the client (#954): a link to the
             # upstream server is a link around redaction and audit, and it
             # names the upstream host. The route publishes its own `self`.
             data['link'] = []
             return data, 200
-        logger.warning(f'Upstream search {resource_type} returned {resp.status_code}')
+        logger.warning(f'Upstream search {label} returned {resp.status_code}')
         return sanitize_upstream_error(resp, caller_auth=self.caller_auth)
 
     def create(self, resource_type: str, resource: dict) -> tuple[dict | None, int]:

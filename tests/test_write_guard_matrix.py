@@ -711,6 +711,8 @@ KNOWN_GET_MUTATORS = {
     "shl.fetch_file": "SMART Health Link U flag: a GET by spec; spends one use, drops the ciphertext on the last, audits the read",
     "actions.list_contacts": "audits the read in its own commit; writes nothing else",
     "actions.read_facts": "audits the read in its own commit; writes nothing else",
+    "r6.observation_lastn": "in upstream mode, audits the read in its own commit; writes nothing else",
+    "r6.observation_stats": "in upstream mode, audits the read in its own commit; writes nothing else",
 }
 
 
