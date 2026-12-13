@@ -105,7 +105,8 @@ def register_quality_routes(blueprint, deps):
             # absolute or urn:uuid subject names it on another server.
             report = build_individual_report(f"Patient/{pid}", result,
                                              period_start, period_end)
-            detail = f"nqf0018 individual numerator={result['in_numerator']}"
+            # Not the result: one patient's control status is clinical (#1239).
+            detail = "nqf0018 individual"
         else:
             cohort = [{
                 "patient": p,

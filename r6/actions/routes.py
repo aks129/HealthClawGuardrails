@@ -90,14 +90,15 @@ def _tenant_or_none():
 def _emergency_refusal_or_none(tenant_id, text):
     """Mandatory red-flag screen on free-text at PROPOSE. A hit refuses the
     action with 911/urgent-care escalation, audited like a Schedule-II
-    refusal (matched lexicon phrase only — never the free text itself)."""
+    refusal. The audit detail is fixed: neither the free text nor the
+    matched lexicon phrase, which is a symptom (#1239)."""
     hit = screen_text(text)
     if hit is None:
         return None
     add_audit_event(
         'create', resource_type='ProposedAction',
         agent_id=request.headers.get('X-Agent-Id'), tenant_id=tenant_id,
-        outcome='failure', detail='emergency_indicated: %s' % hit['matched'],
+        outcome='failure', detail='emergency_indicated',
     )
     db.session.commit()
     return jsonify({'error_code': errors.EMERGENCY_INDICATED,

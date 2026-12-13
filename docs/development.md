@@ -87,6 +87,8 @@ Flask/DB), report builders, and a `register_*_routes` function wired in
 - `validate_step_up_token` returns `(bool, str)` — **destructure both**; never
   truthiness-test the tuple.
 - Every FHIR resource access emits an AuditEvent; audit `detail` is PHI-free.
+  What detail may carry is written once, in `docs/agent-task-guide.md` §2
+  ("What audit detail may carry").
 - Writes require a step-up token; **clinical** writes additionally require a
   human. The one mechanism that provides that is the **action rail**
   (`r6/actions/`): `commit` only submits the action, and a separate approval
