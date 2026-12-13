@@ -813,14 +813,18 @@ def test_a_real_hard_failure_is_reported_as_one(monkeypatch, capsys, tmp_path):
     assert status["hard_ok"] is False and status["ok"] is False
 
 
-def test_the_scheduled_run_still_pins_the_build_it_alarms_about():
-    # Drop `--expect-sha` from the workflow and the stale alarm is dead in both
-    # directions, permanently and silently: informational mode never fires it,
-    # `asserted` is false so nothing can close it, and prod_watch never returns
-    # 2 so the independent trigger never fires either. Everything stays green.
-    # The same class of hole as dropping `--json-out`, which is already pinned.
-    assert 'EXPECT="--expect-sha $TIP --expect-flask-sha $TIP"' in WORKFLOW
-    assert 'EXPECT="$EXPECT --expect-sha $sha --expect-flask-sha $sha"' in WORKFLOW
+def test_the_scheduled_run_pins_the_flask_build_and_not_careagents():
+    # The engine is built from this main, so its build stays pinned: drop
+    # `--expect-flask-sha` and a stale engine passes silently.
+    assert 'EXPECT="--expect-flask-sha $TIP"' in WORKFLOW
+    assert 'EXPECT="$EXPECT --expect-flask-sha $sha"' in WORKFLOW
+    # CareAgents is not built from this repository any more (#1111), so no
+    # commit of this main can match its build: pinning it here made the stale
+    # alarm fire on every run, current deploy or not, from 2026-11-05 on. Its
+    # release is tracked where it is built. Re-adding `--expect-sha` here would
+    # bring the permanent false alarm back.
+    assert "--expect-sha" not in WORKFLOW.split("Check production", 1)[1] \
+        .split("Strip ANSI", 1)[0]
 
 
 def test_the_workflow_only_reads_fields_the_script_actually_writes(

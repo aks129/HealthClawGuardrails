@@ -67,11 +67,18 @@ jobs:
             echo "exit=1" >> "$GITHUB_OUTPUT"
             exit 0;;
           esac
-          # Flask auto-deploys main, so the same set pins its build (#745):
-          # the tip, or anything merged in the last 24h still rolling out.
-          EXPECT="--expect-sha $TIP --expect-flask-sha $TIP"
+          # Flask auto-deploys main, so the set pins its build (#745): the tip,
+          # or anything merged in the last 24h still rolling out.
+          #
+          # CareAgents' build is deliberately NOT pinned here (#1111). It is
+          # no longer built from this repository, so no commit of this main
+          # can ever match it, and pinning it fired the stale alarm on every
+          # run from 2026-11-05 on, current deploy or not. Its release is tracked where it is
+          # built. The build marker still prints, informational, and every
+          # CareAgents liveness, readiness and worker check still runs.
+          EXPECT="--expect-flask-sha $TIP"
           for sha in $(git log --since=24.hours --format=%H origin/main); do
-            EXPECT="$EXPECT --expect-sha $sha --expect-flask-sha $sha"
+            EXPECT="$EXPECT --expect-flask-sha $sha"
           done
           uv run --with requests python scripts/prod_watch.py $EXPECT \
             --json-out status.json > result.txt 2>&1
@@ -188,6 +195,9 @@ jobs:
             const alarms = [
               ['prod-watch: production checks failing', hardFailing, allPassed,
                'Scheduled production check failed.', outageFp],
+              // Dormant on the schedule since #1111: the check step pins no
+              // CareAgents build, so this neither fires nor closes. It still
+              // works for a run given the flag by hand.
               ['prod-watch: deployed build is stale', staleFiring, buildResolved,
                'Production is healthy, but it is not running the build we expect.',
                staleFp],
