@@ -72,9 +72,9 @@ class VoiceProvider(Protocol):
         with `name` and `type` (`enum`, `datetime` or `bool`; an enum also
         has `values`, a non-empty list of text), then directly after it
         `{'name': '<name>_quote', 'type': 'string'}` for the callee's exact
-        words. Nothing else is in the list. Send it as given; never add to
-        it. Raises r6.actions.rails._ProviderTransportError on a transport
-        failure."""
+        words. No field has any other key, and nothing else is in the
+        list. Send it as given; never add to it. Raises
+        r6.actions.rails._ProviderTransportError on a transport failure."""
         ...
 
     def verify_webhook(self, headers: Mapping[str, str],

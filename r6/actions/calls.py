@@ -191,7 +191,8 @@ def _plan(playbook, contact, facts, script):
         # Both from the one schema. The rail's validate refuses a plan whose
         # schema is not value field then its string `_quote`, pair after
         # pair, with value names equal to outcome_fields in order, outcome
-        # types only on value fields and text values on every enum.
+        # types only on value fields, text values on every enum and no
+        # other keys.
         'outcome_fields': outcome_field_names(schema),
         'outcome_schema': schema,
         'first_message': script.first_message,

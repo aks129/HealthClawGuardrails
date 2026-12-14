@@ -40,41 +40,51 @@ def _get(field, key):
     return field.get(key) if isinstance(field, dict) else None
 
 
+def _keys(field, allowed):
+    return isinstance(field, dict) and set(field) == allowed
+
+
 def _value_ok(field):
-    """An outcome field: an outcome type, never `string`, and an enum with
-    a non-empty list of text values."""
+    """An outcome field: an outcome type, never `string`; keys `name` and
+    `type`, plus `values` on an enum and only there, a non-empty list of
+    text."""
     kind = _get(field, 'type')
     if kind not in OUTCOME_TYPES:
         return False
-    if kind == 'enum':
-        values = _get(field, 'values')
-        return (isinstance(values, list) and bool(values)
-                and all(_text(v) for v in values))
-    return True
+    if kind != 'enum':
+        return _keys(field, {'name', 'type'})
+    values = _get(field, 'values')
+    return (_keys(field, {'name', 'type', 'values'})
+            and isinstance(values, list) and bool(values)
+            and all(_text(v) for v in values))
 
 
 def _quote_ok(quote, value):
-    """The quote sibling of `value`: named `<name>_quote`, typed string."""
+    """The quote sibling of `value`: named `<name>_quote`, typed string,
+    with no other keys."""
     name = _get(value, 'name')
     return (isinstance(name, str)
             and _get(quote, 'name') == name + QUOTE_SUFFIX
-            and _get(quote, 'type') == 'string')
+            and _get(quote, 'type') == 'string'
+            and _keys(quote, {'name', 'type'}))
 
 
 def _outcome_schema_ok(schema, outcome_fields):
     """The sealed extraction schema: value field, then its `<name>_quote`,
     pair after pair, the value fields naming the plan's outcome_fields in
-    order. No unpaired, extra or misplaced quote. Every clause is total, so
-    their order does not matter. Adapters read it as given; nothing here
-    fills it in."""
+    order. No unpaired, extra or misplaced quote, and no key beyond those
+    named above. Adapters read it as given; nothing here fills it in."""
     fields = _get(schema, 'fields')
     if not (isinstance(fields, list) and bool(fields)
             and len(fields) == 2 * len(outcome_fields)):
         return False
     values, quotes = fields[0::2], fields[1::2]
-    return ([_get(f, 'name') for f in values] == outcome_fields
-            and all(_value_ok(f) for f in values)
-            and all(_quote_ok(q, v) for v, q in zip(values, quotes)))
+    # All three run on every schema that has the right length, so each must
+    # be total: none may lean on another having passed first.
+    names_ok = [_get(f, 'name') for f in values] == outcome_fields
+    values_ok = all(_value_ok(f) for f in values)
+    pairs_ok = all(_quote_ok(q, v) for v, q in zip(values, quotes))
+    return names_ok and values_ok and pairs_ok
 
 
 def _not_configured(action, reason):
