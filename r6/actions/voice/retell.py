@@ -5,8 +5,9 @@ reaches the first message but not the prompt. So each call gets its own
 Retell LLM, created with the sealed prompt and first message verbatim, and
 the call runs the configured agent with that LLM as its response engine.
 The prompt therefore stays inside what the person approved. No dynamic
-variable is sent at all; the opaque action and attempt ids travel as
-metadata, which Retell stores and returns but never puts in a prompt.
+variable is sent at all; the opaque action, attempt and tenant ids travel
+as metadata, which Retell stores and returns in the signed webhook body but
+never puts in a prompt.
 
 The per-call LLM has only end_call and press_digit, no knowledge base and
 no MCP server. The agent it runs under is the operator's, so preflight
@@ -26,6 +27,7 @@ import json
 import os
 import re
 import time
+from dataclasses import fields as dataclass_fields
 from datetime import datetime, timezone
 
 from r6.actions.rails import _ProviderTransportError, _safe_json, _safe_request
@@ -68,6 +70,12 @@ _DISPOSITIONS = {
 }
 
 _ROLES = {'agent': 'agent', 'user': 'callee'}
+
+#: Whether CallEvent carries the tenant the call was placed with. The field
+#: arrives with the signed-webhook change; until then the adapter still reads
+#: the tenant from metadata but has nowhere to put it.
+_EVENT_HAS_TENANT = 'metadata_tenant_id' in {
+    f.name for f in dataclass_fields(CallEvent)}
 
 
 def _now_ms():
@@ -261,8 +269,13 @@ class RetellVoiceProvider:
         return equal(given, expected)
 
     def parse_event(self, raw_body):
+        """The event in a verified body. A body that is not the documented
+        shape raises ValueError; a missing tenant is not an error here."""
         data = json.loads(raw_body)
-        return _event(data.get('call'),
+        if not isinstance(data, dict) or not isinstance(data.get('call'),
+                                                        dict):
+            raise ValueError('not a Retell call event')
+        return _event(data['call'],
                       terminal=data.get('event') == 'call_analyzed')
 
     def fetch_call(self, provider_ref):
@@ -281,22 +294,38 @@ def _when(ms):
         tzinfo=None)
 
 
+def call_metadata(call):
+    """(action_id, tenant_id) from a call's metadata, as place_call sent
+    them and the signed body returns them. Either may be ''."""
+    metadata = call.get('metadata') or {}
+    if not isinstance(metadata, dict):
+        raise ValueError('call metadata is not an object')
+    return (str(metadata.get('action_id') or ''),
+            str(metadata.get('tenant_id') or ''))
+
+
 def _event(call, *, terminal):
     analysis = call.get('call_analysis') or {}
+    if not isinstance(analysis, dict):
+        raise ValueError('call_analysis is not an object')
     reason = call.get('disconnection_reason')
     disposition = _DISPOSITIONS.get(reason, 'unknown') if terminal \
         else 'unknown'
     if terminal and disposition == 'human' and analysis.get('in_voicemail'):
         disposition = 'voicemail'
-    metadata = call.get('metadata') or {}
+    action_id, tenant_id = call_metadata(call)
+    utterances = call.get('transcript_object') or ()
+    if not isinstance(utterances, list) or not all(
+            isinstance(u, dict) for u in utterances):
+        raise ValueError('transcript_object is not a list of utterances')
     turns = tuple((_ROLES[u['role']], str(u.get('content') or ''))
-                  for u in call.get('transcript_object') or ()
-                  if u.get('role') in _ROLES)
+                  for u in utterances if u.get('role') in _ROLES)
     extracted = analysis.get('custom_analysis_data') or {}
+    extra = {'metadata_tenant_id': tenant_id} if _EVENT_HAS_TENANT else {}
     return CallEvent(
         provider_ref=str(call.get('call_id') or ''),
-        metadata_action_id=str(metadata.get('action_id') or ''),
+        metadata_action_id=action_id,
         terminal=terminal, disposition=disposition, turns=turns,
         extracted=dict(extracted) if isinstance(extracted, dict) else {},
         started_at=_when(call.get('start_timestamp')),
-        ended_at=_when(call.get('end_timestamp')))
+        ended_at=_when(call.get('end_timestamp')), **extra)

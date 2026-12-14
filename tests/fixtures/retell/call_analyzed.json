@@ -9,7 +9,7 @@
     "agent_id": "agent_fixture",
     "agent_version": 3,
     "call_status": "ended",
-    "metadata": {"action_id": "act-1", "attempt_id": "attempt-1"},
+    "metadata": {"action_id": "act-1", "attempt_id": "attempt-1", "tenant_id": "tenant-sample-1"},
     "start_timestamp": 1765900800000,
     "end_timestamp": 1765900872000,
     "duration_ms": 72000,

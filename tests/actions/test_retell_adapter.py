@@ -22,6 +22,8 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   map a mid-call error to failed_to_connect   -> ..._disconnection_reasons_map_...
   compare the digest with ==                  -> ..._compares_in_constant_time
   webhook prefix without the trailing slash   -> ..._webhook_off_public_base_url
+  drop the tenant from place_call's metadata  -> ..._sends_the_tenant_as_call_metadata
+  read the tenant from the wrong key          -> ..._tenant_round_trips_...
   an unbounded timestamp in the header        -> ..._refuses_a_malformed_header
 """
 import copy
@@ -40,6 +42,7 @@ from r6.actions.voice import retell
 FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures' / 'retell'
 BASE = 'https://staging.example.test'
 TO = '+14125550177'
+TENANT = 'tenant-sample-1'
 
 # Retell's own SDK test vector (retell-python-sdk, tests/test_webhook_auth.py
 # at bfc5712): the docs page describes the scheme but prints no vector.
@@ -84,7 +87,8 @@ def _sealed():
         voicemail_message='Sorry, wrong number. Goodbye.',
         outcome_schema=copy.deepcopy(OUTCOME_SCHEMA),
         max_duration_s=600,
-        metadata={'action_id': 'act-1', 'attempt_id': 'attempt-1'},
+        metadata={'action_id': 'act-1', 'attempt_id': 'attempt-1',
+                  'tenant_id': TENANT},
         idempotency_key='attempt-1')
 
 
@@ -200,6 +204,15 @@ def test_place_call_uses_a_per_call_llm_not_a_template(http):
     assert 'retell_llm' not in call['json']['agent_override']
 
 
+def test_place_call_sends_the_tenant_as_call_metadata(http):
+    """The tenant goes to Retell as call metadata, which comes back in the
+    signed webhook body. Never as a dynamic variable."""
+    retell.RetellVoiceProvider().place_call(**_sealed())
+    call = http.sent[1]['json']
+    assert call['metadata']['tenant_id'] == TENANT
+    assert 'retell_llm_dynamic_variables' not in call
+
+
 def test_place_call_sends_only_the_sealed_fields(http):
     sealed = _sealed()
     retell.RetellVoiceProvider().place_call(**sealed)
@@ -225,7 +238,8 @@ def test_place_call_sends_only_the_sealed_fields(http):
             'post_call_analysis_data': retell.analysis_fields(
                 OUTCOME_SCHEMA),
         }},
-        'metadata': {'action_id': 'act-1', 'attempt_id': 'attempt-1'},
+        'metadata': {'action_id': 'act-1', 'attempt_id': 'attempt-1',
+                     'tenant_id': TENANT},
         'idempotency_key': 'attempt-1',
     }
 
@@ -375,6 +389,33 @@ def test_call_analyzed_is_the_terminal_event():
     event = retell.RetellVoiceProvider().parse_event(
         json.dumps(ended).encode())
     assert event.terminal is False and event.disposition == 'unknown'
+
+
+def test_the_tenant_round_trips_through_the_signed_body():
+    raw = (FIXTURES / 'call_analyzed.json').read_bytes()
+    body = json.loads(raw)
+    assert body['call']['metadata']['tenant_id'] == TENANT
+    assert retell.call_metadata(body['call']) == ('act-1', TENANT)
+    event = retell.RetellVoiceProvider().parse_event(raw)
+    if hasattr(event, 'metadata_tenant_id'):   # the webhook PR's field
+        assert event.metadata_tenant_id == TENANT
+
+    del body['call']['metadata']['tenant_id']
+    assert retell.call_metadata(body['call']) == ('act-1', '')
+    event = retell.RetellVoiceProvider().parse_event(
+        json.dumps(body).encode())
+    assert event.metadata_action_id == 'act-1'
+    assert getattr(event, 'metadata_tenant_id', '') == ''
+
+
+@pytest.mark.parametrize('raw', [
+    b'not json', b'[]', b'{"event": "call_analyzed", "call": []}',
+    b'{"event": "call_analyzed", "call": {"metadata": "x"}}',
+    b'{"event": "call_analyzed", "call": {"transcript_object": [1]}}',
+    b'{"event": "call_analyzed", "call": {"call_analysis": "x"}}'])
+def test_a_malformed_body_raises_value_error(raw):
+    with pytest.raises(ValueError):
+        retell.RetellVoiceProvider().parse_event(raw)
 
 
 @pytest.mark.parametrize('reason,in_voicemail,disposition', [
