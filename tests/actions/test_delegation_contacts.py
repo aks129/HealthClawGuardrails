@@ -2,8 +2,8 @@
 
 A contact is a destination, so who may write one decides who may choose
 where a call goes. Only the server-to-server secret writes; a tenant write
-token, which an agent holds, is refused before anything is stored or
-audited. The agent's read lists contacts without their numbers. Synthetic
+token, which an agent holds, is refused before anything is stored, and the
+refusal leaves one fixed audit row (#1131). The agent's read lists contacts without their numbers. Synthetic
 data only: 555-01xx numbers and made-up labels.
 
 MUTATIONS, each caught by the test named beside it:
@@ -84,7 +84,7 @@ def test_a_write_token_saves_nothing(client, app, method, path):
     saved = _save(client)
     path = path.replace('c_0000', saved['id'])
     with app.app_context():
-        audited = len(_audit_rows())
+        audited = {a.id for a in _audit_rows()}
     resp = getattr(client, method)(
         path, headers=_agent(),
         json=dict(BODY, label='Agent Chosen', phone_e164='+14125550199'))
@@ -92,11 +92,11 @@ def test_a_write_token_saves_nothing(client, app, method, path):
     with app.app_context():
         row = DelegationContact.query.one()
         assert (row.label, row.phone_e164) == (LABEL, NUMBER)
-        # No audit row for the refusal. This pins a gap, not a property:
-        # a bounded refusal row is #1131, and the change that lands it
-        # replaces this line with one that expects the row. An unbounded
-        # row would let any caller write rows for a tenant id it names.
-        assert len(_audit_rows()) == audited
+        # One row for the refusal, fixed wording, nothing the caller sent.
+        # Bounded per client: tests/actions/
+        # test_internal_secret_refusals_are_audited.py (#1131).
+        details = [a.detail for a in _audit_rows() if a.id not in audited]
+        assert details == ['contact write refused; reason=no-secret']
 
 
 def test_an_unset_secret_refuses_every_write(client, app, monkeypatch):
@@ -106,7 +106,8 @@ def test_an_unset_secret_refuses_every_write(client, app, monkeypatch):
     assert resp.status_code == 403
     with app.app_context():
         assert DelegationContact.query.count() == 0
-        assert _audit_rows() == []
+        assert [a.detail for a in _audit_rows()] == [
+            'contact write refused; reason=no-secret']
 
 
 def test_a_save_stores_the_contact_and_audits_it(client, app):

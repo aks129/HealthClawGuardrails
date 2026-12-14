@@ -20,7 +20,8 @@ script to any number; their rail is gone, so neither kind has an executor
 and a confirmed one fails loud at confirm (provider_not_configured) with no
 provider request. The kinds stay proposable only because the gate's own
 tests use them as fixtures. The plan is for calls to return as a structured
-plan to a saved contact; nothing here enforces that yet.
+plan to a saved contact. 'delegated-call' is that kind; its rail registers
+only when VOICE_PROVIDER names a provider (see delegated_call.py).
 
 Scope note: 'form-fill' (Task 3) is registered, but its execute() is a
 skeleton: it fails loud without PUBLIC_BASE_URL and otherwise returns an
@@ -108,14 +109,14 @@ def reconcile_needs_review():
     return ExecutionResult(status='needs_review', outcome={'reason': 'reconcile_unreachable'})
 
 
-from r6.actions.rails import curatr_fix, form_fill, sms, webhook_poster  # noqa: E402  (registration side effect)
+from r6.actions.rails import curatr_fix, delegated_call, form_fill, sms, webhook_poster  # noqa: E402  (registration side effect)
 
 
 def register_all():
     """(Re-)register every rail executor. Idempotent: safe to call after
     registry._clear(), and safe to call repeatedly — duplicate-kind
     registrations are swallowed."""
-    for module in (sms, form_fill, webhook_poster, curatr_fix):
+    for module in (sms, form_fill, webhook_poster, curatr_fix, delegated_call):
         try:
             module.register()
         except ValueError:

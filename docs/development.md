@@ -180,12 +180,14 @@ Flask/DB), report builders, and a `register_*_routes` function wired in
   `build: unknown` — stage into a plain directory instead.
 
   Verify with `curl -s <deployment>/healthz` — `build` must be the commit you
-  deployed. `scripts/prod_watch.py --expect-sha <sha>` asserts the same thing,
-  and the scheduled prod-watch accepts any commit merged to `main` in the last
-  24h, exiting `2` (a separate, less urgent alarm than `1`) when the deployed
-  build matches none of them. Flask answers the same question at
-  `/r6/fhir/health` (`build`, from Railway's injected commit) and
-  `--expect-flask-sha <sha>` asserts it the same way. The marker is telemetry only — nothing branches
+  deployed. `scripts/prod_watch.py --expect-sha <sha>` asserts the same thing
+  by hand, exiting `2` (a separate, less urgent alarm than `1`) on a mismatch.
+  The scheduled prod-watch prints this marker without asserting it: CareAgents
+  is released on its own schedule, so pinning it to `main`'s last 24h raised a
+  false stale alarm on every run (#1111). Flask answers the same question at `/r6/fhir/health`
+  (`build`, from Railway's injected commit) and `--expect-flask-sha <sha>`
+  asserts it; the scheduled run pins that one to any commit merged to `main`
+  in the last 24h. The marker is telemetry only — nothing branches
   on it, and a missing one reports `unknown` and still serves normally.
 
 - **CareAgents: migrating from SQLite to Postgres.** CareAgents keeps its own
