@@ -7,14 +7,17 @@ approval relay. Confirm re-checks the facts the plan was built on, after
 the claim and before any provider request. Synthetic data only; the
 executor is a stub registered by each test.
 
-MUTATIONS, each caught by the test named beside it:
+MUTATIONS, each caught by the test named beside it. Each was applied in its
+own run against the named test, with PYTHONDONTWRITEBYTECODE=1, __pycache__
+purged, on a committed tree, and the replacement count asserted to be 1; a
+mutation named against several tests was run once per test.
   verdict_state bypassed at the confirm resolver -> ..._completed_at_confirm_...
   verdict_state bypassed at the reaper           -> ..._completed_at_reconcile_...
   the same, with the real rail                   -> ..._whatever_the_rail_says
   the NEVER_COMPLETES guard deleted              -> ..._a_direct_completed_raises
   the review GET accepts a write token           -> ..._review_get_needs_the_relay_secret
   the disclosure loop omitted from the card      -> ..._the_card_shows_every_disclosure_...
-                                                    and ..._the_card_gate_opens_only_...
+                                                    and ..._the_card_gate_is_open_with_...
   a disclosure value reformatted on the card     -> ..._exactly_as_stored
   the opening-line claim not read from the plan  -> ..._the_opening_line_claim_follows_...
   the name match made case-sensitive             -> ..._the_opening_line_claim_follows_...
@@ -33,7 +36,7 @@ MUTATIONS, each caught by the test named beside it:
   refused calls counted in the contact cap       -> ..._do_not_spend_the_contact_cap
   the tenant re-check dropped                    -> ..._a_tenant_turned_off_...
   the confirm re-check call removed              -> ..._an_edited_number_is_stale
-                                                    and ..._the_card_gate_opens_only_...
+                                                    and ..._the_card_gate_is_open_with_...
   the refusal audit row dropped                  -> each re-check refusal's test, run
                                                     separately: ..._an_edited_number_...,
                                                     ..._a_paused_contact_..., ..._zone_is_gone_...,
@@ -41,7 +44,7 @@ MUTATIONS, each caught by the test named beside it:
                                                     ..._a_second_call_in_flight_...,
                                                     ..._a_third_call_to_one_contact_...,
                                                     ..._a_tenant_turned_off_...
-  CARD_READY set back to False                   -> ..._the_card_gate_opens_only_...
+  CARD_READY set back to False                   -> ..._the_card_gate_is_open_with_...
 """
 
 import html
@@ -577,11 +580,13 @@ def test_the_reaper_never_completes_a_call_whatever_the_rail_says(
 
 # -- the card gate ------------------------------------------------------------
 
-def test_the_card_gate_opens_only_with_the_card_and_the_rechecks(
+def test_the_card_gate_is_open_with_the_card_and_the_contact_recheck(
         client, app, tenant_id, auth_headers, stub):
-    """CARD_READY, as shipped, lets the builder stage a call. It may be True
-    only while the card shows the stored values and confirm re-checks the
-    plan: drop either and this test goes red with the flag still set."""
+    """CARD_READY, as shipped, lets the builder stage a call. This test pins
+    the flag to two things: the card shows each stored value, and confirm
+    re-checks the contact (contact_changed). Drop either and it goes red
+    with the flag still set. The hours, cap, in-flight, zone and tenant
+    re-checks are pinned by their own named tests above."""
     assert calls.CARD_READY is True
     contact_id = _seed(app, tenant_id)
     action_id = _staged(client, auth_headers, contact_id)
@@ -607,10 +612,17 @@ def test_the_card_gate_opens_only_with_the_card_and_the_rechecks(
 
 def test_the_generic_callback_cannot_resolve_a_call(client, app, tenant_id,
                                                     monkeypatch):
-    """The query-string-secret callback resolves texts only. A call is
-    resolved by the reaper here (and by the signed voice webhook, which
-    passes verdict_state). A "completed" posted for a call with the right
-    secret changes nothing, so it never reaches the NEVER_COMPLETES raise."""
+    """The query-string-secret callback resolves texts only. On this branch
+    a call is resolved by the confirm resolver and the reaper. The signed
+    voice webhook is in #1249, not yet merged, and its verdict_state wiring
+    lands there (tracked with #1256). A "completed" posted here for a call,
+    with the right secret, is refused 404 and changes nothing.
+
+    What turns it red: remove the kind check and the request itself fails
+    with IllegalTransition from the NEVER_COMPLETES backstop (observed),
+    before either assertion. The row stays executing in both cases, so the
+    status assertion alone could not tell them apart; it pins that nothing
+    was written."""
     monkeypatch.setenv('ACTIONS_WEBHOOK_SECRET', 'hook-secret')
     with app.app_context():
         call = ProposedAction(tenant_id=tenant_id, kind='delegated-call',

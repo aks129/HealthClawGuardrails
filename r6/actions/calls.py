@@ -34,8 +34,10 @@ values, through the approval relay only (r6/actions/review.py).
 The route refuses every proposal (503 calls_not_enabled) while CARD_READY
 is False. A person must see the plan's values on the approval card before
 anything can approve or dial it, and confirm must re-check the plan. Both
-exist now, so it is True; tests/actions/test_delegated_call_gate.py fails
-if it is True without them. It is a constant, not a setting.
+exist now, so it is True. In tests/actions/test_delegated_call_gate.py,
+test_the_card_gate_is_open_with_the_card_and_the_contact_recheck fails if
+it is True without the card or the contact re-check; the other re-checks
+have their own tests there. It is a constant, not a setting.
 
 Nothing here dials. The kind's rail (r6/actions/rails/delegated_call.py)
 registers only when VOICE_PROVIDER is set. Unset, no executor exists and an
@@ -88,9 +90,8 @@ MAX_DURATION_S = 600
 PLAYBOOKS = load_all()
 
 #: True only while the approval card shows this kind's values and confirm
-#: re-checks the contact, the hours and the caps (both pinned together in
-#: tests/actions/test_delegated_call_gate.py). Deliberately not an
-#: environment variable.
+#: re-checks the plan (see the module docstring for the tests that pin
+#: it). Deliberately not an environment variable.
 CARD_READY = True
 
 #: The calling window, in the office's own time zone: Monday to Saturday,

@@ -16,8 +16,9 @@ NEVER_COMPLETES = frozenset({'delegated-call'})
 
 
 def verdict_state(kind, status):
-    """The state a provider's verdict lands as. Every writer that maps a
-    provider "completed" passes it through here first."""
+    """The state a provider's verdict lands as. The confirm resolver and the
+    reaper call this; transition_action raises for any writer that does
+    not."""
     if status == 'completed' and kind in NEVER_COMPLETES:
         return 'needs_review'
     return status

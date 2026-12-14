@@ -69,7 +69,7 @@ TUESDAY = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)
 @pytest.fixture(autouse=True)
 def _enabled(monkeypatch, tenant_id):
     # The card gate is open as shipped; tests/actions/test_delegated_call_
-    # gate.py pins that it is open only with the card and the re-checks.
+    # gate.py pins it to the card and the confirm re-checks.
     monkeypatch.setattr(calls, 'CARD_READY', True)
     monkeypatch.setenv('DELEGATED_CALLS_TENANTS', tenant_id)
     monkeypatch.delenv('DELEGATED_CALLS_NUMBERS', raising=False)
