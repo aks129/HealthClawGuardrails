@@ -1,0 +1,343 @@
+"""The human gate, hardened for delegated calls.
+
+A call that connected to anything said something to someone, so it never
+ends `completed`: a provider's "completed" lands as needs_review, and a
+direct write of `completed` raises. The card is shown only through the
+approval relay. Confirm re-checks the facts the plan was built on, after
+the claim and before any provider request. Synthetic data only; the
+executor is a stub registered by each test.
+
+MUTATIONS, each caught by the test named beside it:
+  verdict_state bypassed at the confirm resolver -> ..._completed_at_confirm_...
+  verdict_state bypassed at the reaper           -> ..._completed_at_reconcile_...
+  the NEVER_COMPLETES guard deleted              -> ..._a_direct_completed_raises
+  the review GET accepts a write token           -> ..._review_get_needs_the_relay_secret
+  contact compared against the payload           -> ..._an_edited_number_is_stale
+  hours read in the server's time zone           -> ..._outside_hours_at_confirm_...
+  the in-flight check dropped                    -> ..._a_second_call_in_flight_...
+  off by one on the daily cap                    -> ..._the_fourth_call_today_...
+  the per-contact cap dropped                    -> ..._a_third_call_to_one_contact_...
+  the tenant re-check dropped                    -> ..._a_tenant_turned_off_...
+  the disclosure loop omitted from the card      -> ..._the_card_shows_every_disclosure_...
+"""
+
+import html
+from datetime import datetime, timezone
+
+import pytest
+
+from models import db
+from r6.actions import calls, errors, registry
+from r6.actions.contacts import DelegationContact
+from r6.actions.facts import DelegationFact
+from r6.actions.models import ProposedAction
+from r6.actions.registry import ExecutionResult
+from r6.actions.state import IllegalTransition, transition_action
+from r6.models import AuditEventRecord
+from tests.approval_helpers import approval_headers
+
+NAME = 'Sentinelle'
+CALLBACK = '+14125550177'
+LABEL = 'Corner Sentinel Pharmacy'
+NUMBER = '+14125550142'
+OTHER_NUMBER = '+14125550143'
+SECRET = 'relay-secret-for-tests'
+# Tuesday 15:00 UTC: 10:00 in New York, inside the window.
+TUESDAY = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)
+
+
+class _StubCalls:
+    """Stands in for the voice rail. Returns `result` and counts calls."""
+    kind = 'delegated-call'
+    required_env = ()
+
+    def __init__(self):
+        self.result = ExecutionResult(status='needs_review',
+                                      outcome={'code': 'answered'})
+        self.reconciled = ExecutionResult(status='completed')
+        self.placed = []
+
+    def validate(self, payload):
+        return []
+
+    def execute(self, action):
+        self.placed.append(action.id)
+        return self.result
+
+    def reconcile(self, action):
+        return self.reconciled
+
+
+@pytest.fixture
+def stub(monkeypatch):
+    ex = _StubCalls()
+    monkeypatch.setitem(registry._REGISTRY, 'delegated-call', ex)
+    return ex
+
+
+@pytest.fixture(autouse=True)
+def _enabled(monkeypatch, tenant_id):
+    monkeypatch.setenv('DELEGATED_CALLS_TENANTS', tenant_id)
+    for name in ('DELEGATED_CALLS_NUMBERS', 'DELEGATED_CALLS_HOURS',
+                 'DELEGATED_CALLS_DAILY_CAP',
+                 'DELEGATED_CALLS_CONTACT_DAILY_CAP'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', SECRET)
+    _clock(monkeypatch, TUESDAY)
+
+
+def _clock(monkeypatch, at):
+    monkeypatch.setattr(calls, '_now', lambda: at)
+
+
+def _seed(app, tenant_id, number=NUMBER, tz='America/New_York'):
+    with app.app_context():
+        contact = DelegationContact(tenant_id=tenant_id, label=LABEL,
+                                    phone_e164=number, callee_kind='pharmacy',
+                                    tz=tz, status='active')
+        db.session.add(contact)
+        for key, value in (('preferred_name', NAME),
+                           ('callback_phone', CALLBACK)):
+            db.session.merge(DelegationFact(tenant_id=tenant_id, key=key,
+                                            value=value))
+        db.session.commit()
+        return contact.id
+
+
+def _staged(client, headers, contact_id):
+    """Propose and commit: the call waits for the person's Approve."""
+    resp = client.post('/r6/actions/calls/propose', headers=headers, json={
+        'playbook_id': 'office-info', 'contact_id': contact_id,
+        'stated': {'topic': 'hours'}})
+    assert resp.status_code == 201, resp.get_data(as_text=True)
+    action_id = resp.get_json()['id']
+    resp = client.post('/r6/actions/%s/commit' % action_id, headers=headers)
+    assert resp.status_code == 202, resp.get_data(as_text=True)
+    return action_id
+
+
+def _confirm(client, headers, action_id):
+    return client.post('/r6/actions/%s/confirm' % action_id, json={},
+                       headers=approval_headers(client.application, headers,
+                                                action_id))
+
+
+def _call(client, headers, contact_id):
+    return _confirm(client, headers, _staged(client, headers, contact_id))
+
+
+def _row(app, action_id):
+    with app.app_context():
+        row = db.session.get(ProposedAction, action_id)
+        db.session.expunge(row)
+        return row
+
+
+def _refused(resp, app, action_id, stub, code):
+    assert resp.get_json()['error_code'] == code, resp.get_data(as_text=True)
+    row = _row(app, action_id)
+    assert row.status == 'failed' and row.outcome_summary == code
+    assert row.provider_request_at is None
+    assert action_id not in stub.placed
+
+
+# -- completed is unreachable -----------------------------------------------
+
+def test_a_provider_completed_at_confirm_lands_as_needs_review(
+        client, app, tenant_id, auth_headers, stub):
+    stub.result = ExecutionResult(status='completed', provider_ref='call-1')
+    action_id = _staged(client, auth_headers, _seed(app, tenant_id))
+    resp = _confirm(client, auth_headers, action_id)
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    row = _row(app, action_id)
+    assert row.status == 'needs_review'
+    assert row.external_ref == 'call-1'
+
+
+def test_a_provider_completed_at_reconcile_lands_as_needs_review(
+        app, tenant_id, stub):
+    from r6.ops.routes import _apply_reconcile
+    with app.app_context():
+        action = ProposedAction(tenant_id=tenant_id, kind='delegated-call',
+                                payload={'plan_version': 1})
+        action.status = 'executing'
+        db.session.add(action)
+        db.session.commit()
+        moved = _apply_reconcile(action, ExecutionResult(status='completed'))
+        assert moved['to'] == 'needs_review'
+        assert db.session.get(ProposedAction, action.id).status == \
+            'needs_review'
+
+
+def test_a_direct_completed_raises(app, tenant_id):
+    with app.app_context():
+        call = ProposedAction(tenant_id=tenant_id, kind='delegated-call',
+                              payload={'plan_version': 1})
+        text = ProposedAction(tenant_id=tenant_id, kind='sms',
+                              payload={'body': 'x'})
+        call.status = text.status = 'executing'
+        db.session.add_all([call, text])
+        db.session.commit()
+        with pytest.raises(IllegalTransition):
+            transition_action(call.id, ('executing',), 'completed', 'test')
+        assert db.session.get(ProposedAction, call.id).status == 'executing'
+        # Every other kind still completes.
+        assert transition_action(text.id, ('executing',), 'completed', 'test')
+
+
+# -- the card and who may see it --------------------------------------------
+
+def test_review_get_needs_the_relay_secret(client, app, tenant_id,
+                                          auth_headers, stub):
+    action_id = _staged(client, auth_headers, _seed(app, tenant_id))
+    url = '/r6/actions/%s/review' % action_id
+    # The agent's write token alone is not enough.
+    resp = client.get(url, headers=auth_headers)
+    assert resp.status_code == 401
+    assert NAME not in resp.get_data(as_text=True)
+    resp = client.get(url, headers=dict(auth_headers,
+                                        **{'X-Internal-Secret': 'wrong'}))
+    assert resp.status_code == 401
+    resp = client.get(url, headers=dict(auth_headers,
+                                        **{'X-Internal-Secret': SECRET}))
+    assert resp.status_code == 200
+
+
+def test_the_card_shows_every_disclosure_and_the_prompt(
+        client, app, tenant_id, auth_headers, stub):
+    action_id = _staged(client, auth_headers, _seed(app, tenant_id))
+    resp = client.get('/r6/actions/%s/review' % action_id,
+                      headers=dict(auth_headers,
+                                   **{'X-Internal-Secret': SECRET}))
+    assert resp.status_code == 200
+    page = html.unescape(resp.get_data(as_text=True))
+    plan = _row(app, action_id).payload
+    assert '+1 412 555 0142' in page and LABEL in page
+    assert len(plan['disclosures']) == 3
+    for d in plan['disclosures']:
+        assert '<td>%s</td>' % d['label'] in page
+        assert '<td>%s</td>' % d['value'] in page
+    assert plan['agent_prompt'] in page
+    assert plan['first_message'] in page
+    assert 'It will only ask and listen.' in page
+    with app.app_context():
+        detail = ' '.join(r.detail or '' for r in AuditEventRecord.query
+                          .filter_by(tenant_id=tenant_id).all())
+    for value in (NAME, LABEL, NUMBER, CALLBACK):
+        assert value not in detail
+
+
+# -- re-checks at confirm ---------------------------------------------------
+
+def test_an_edited_number_is_stale(client, app, tenant_id, auth_headers,
+                                   stub):
+    contact_id = _seed(app, tenant_id)
+    action_id = _staged(client, auth_headers, contact_id)
+    with app.app_context():
+        db.session.get(DelegationContact, contact_id).phone_e164 = \
+            OTHER_NUMBER
+        db.session.commit()
+    resp = _confirm(client, auth_headers, action_id)
+    assert resp.status_code == 409
+    _refused(resp, app, action_id, stub, errors.STALE_SOURCE_DATA)
+
+
+def test_a_paused_contact_is_stale(client, app, tenant_id, auth_headers,
+                                   stub):
+    contact_id = _seed(app, tenant_id)
+    action_id = _staged(client, auth_headers, contact_id)
+    with app.app_context():
+        db.session.get(DelegationContact, contact_id).status = 'suspended'
+        db.session.commit()
+    _refused(_confirm(client, auth_headers, action_id), app, action_id, stub,
+             errors.STALE_SOURCE_DATA)
+
+
+@pytest.mark.parametrize('tz,at', [
+    # 17:01 in New York, the minute the window closes.
+    ('America/New_York', datetime(2026, 12, 15, 22, 1, tzinfo=timezone.utc)),
+    # 08:30 in Los Angeles, which is 16:30 UTC: inside 9-5 on the server's
+    # clock, outside it in the office.
+    ('America/Los_Angeles',
+     datetime(2026, 12, 15, 16, 30, tzinfo=timezone.utc)),
+])
+def test_outside_hours_at_confirm_is_refused(client, app, tenant_id,
+                                             auth_headers, stub, monkeypatch,
+                                             tz, at):
+    _clock(monkeypatch, datetime(2026, 12, 15, 18, 0, tzinfo=timezone.utc))
+    action_id = _staged(client, auth_headers, _seed(app, tenant_id, tz=tz))
+    _clock(monkeypatch, at)
+    resp = _confirm(client, auth_headers, action_id)
+    assert resp.status_code == 422
+    _refused(resp, app, action_id, stub, errors.OUTSIDE_CALLING_HOURS)
+
+
+def test_a_second_call_in_flight_is_refused(client, app, tenant_id,
+                                            auth_headers, stub):
+    stub.result = ExecutionResult(status='executing', provider_ref='call-1')
+    first = _call(client, auth_headers, _seed(app, tenant_id))
+    assert first.status_code == 200, first.get_data(as_text=True)
+    action_id = _staged(client, auth_headers,
+                        _seed(app, tenant_id, number=OTHER_NUMBER))
+    resp = _confirm(client, auth_headers, action_id)
+    assert resp.status_code == 409
+    _refused(resp, app, action_id, stub, errors.CALL_IN_PROGRESS)
+
+
+def test_the_fourth_call_today_is_refused(client, app, tenant_id,
+                                          auth_headers, stub):
+    one, two = _seed(app, tenant_id), _seed(app, tenant_id,
+                                            number=OTHER_NUMBER)
+    for contact_id in (one, one, two):
+        resp = _call(client, auth_headers, contact_id)
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+    action_id = _staged(client, auth_headers, two)
+    resp = _confirm(client, auth_headers, action_id)
+    assert resp.status_code == 429
+    _refused(resp, app, action_id, stub, errors.DAILY_CAP_REACHED)
+    assert len(stub.placed) == 3
+
+
+def test_a_third_call_to_one_contact_is_refused(client, app, tenant_id,
+                                                auth_headers, stub):
+    contact_id = _seed(app, tenant_id)
+    for _ in range(2):
+        assert _call(client, auth_headers, contact_id).status_code == 200
+    action_id = _staged(client, auth_headers, contact_id)
+    resp = _confirm(client, auth_headers, action_id)
+    assert resp.status_code == 429
+    _refused(resp, app, action_id, stub, errors.DAILY_CAP_REACHED)
+
+
+def test_the_caps_are_configuration(client, app, tenant_id, auth_headers,
+                                    stub, monkeypatch):
+    monkeypatch.setenv('DELEGATED_CALLS_DAILY_CAP', '1')
+    assert _call(client, auth_headers,
+                 _seed(app, tenant_id)).status_code == 200
+    action_id = _staged(client, auth_headers,
+                        _seed(app, tenant_id, number=OTHER_NUMBER))
+    _refused(_confirm(client, auth_headers, action_id), app, action_id, stub,
+             errors.DAILY_CAP_REACHED)
+
+
+def test_a_tenant_turned_off_after_the_proposal_is_refused(
+        client, app, tenant_id, auth_headers, stub, monkeypatch):
+    action_id = _staged(client, auth_headers, _seed(app, tenant_id))
+    monkeypatch.setenv('DELEGATED_CALLS_TENANTS', '')
+    resp = _confirm(client, auth_headers, action_id)
+    assert resp.status_code == 503
+    _refused(resp, app, action_id, stub, errors.CALLS_NOT_ENABLED)
+
+
+@pytest.mark.parametrize('raw,window', [
+    ('', ('09:00', '17:00')),
+    ('10:00-16:00', ('10:00', '16:00')),
+    ('17:00-09:00', ('09:00', '17:00')),   # backwards: the default
+    ('9-5', ('09:00', '17:00')),           # unreadable: the default
+    ('07:00-17:00', ('09:00', '17:00')),   # before 08:00: the default
+    ('08:00-21:00', ('08:00', '21:00')),
+])
+def test_calling_hours_are_configuration(monkeypatch, raw, window):
+    monkeypatch.setenv('DELEGATED_CALLS_HOURS', raw)
+    opens, closes = calls.calling_hours()
+    assert (opens.strftime('%H:%M'), closes.strftime('%H:%M')) == window

@@ -1,0 +1,73 @@
+{# A delegated call's plan, from the sealed payload (r6/actions/review.py
+   _call_card). Every word the voice agent is sent is shown verbatim. #}
+<div class="card mb-4">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span>{{ kind_label }}</span>
+    <span class="badge bg-secondary">proposed by an agent · awaiting your answer</span>
+  </div>
+  <div class="card-body">
+    <p class="fw-bold mb-2">Who it calls</p>
+    <dl class="row">
+      <dt class="col-sm-4 text-muted">Contact</dt>
+      <dd class="col-sm-8">{{ call.label }} ({{ call.callee_kind }})</dd>
+      <dt class="col-sm-4 text-muted">Number</dt>
+      <dd class="col-sm-8">{{ call.number }}</dd>
+    </dl>
+
+    <p class="fw-bold mb-2">What will be said about you</p>
+    {% if call.disclosures %}
+    <table class="table">
+      <thead><tr><th>Detail</th><th>Value</th><th>From</th></tr></thead>
+      <tbody>
+        {% for d in call.disclosures %}
+        <tr>
+          <td>{{ d.label }}</td>
+          <td>{{ d.value }}</td>
+          <td>{{ d.source }}{% if d.attested_at %}, saved {{ d.attested_at[:10] }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="text-muted">
+      Your name is said in the first sentence, before the office confirms who
+      they are. Everything else waits until they do.
+    </p>
+    {% else %}
+    <p>Nothing about you is said on this call.</p>
+    {% endif %}
+
+    <p class="fw-bold mb-2">What the assistant may agree to</p>
+    {% if call.commitments %}
+    <ul>{% for c in call.commitments %}<li>{{ c }}</li>{% endfor %}</ul>
+    {% else %}
+    <p>Nothing. It will only ask and listen.</p>
+    {% endif %}
+
+    <p class="fw-bold mb-2">What it will not do</p>
+    <ul>
+      <li>Say anything about you to voicemail, a machine or a phone menu.</li>
+      <li>Share anything not listed above, or agree to anything not listed.</li>
+      <li>Make payments, give card numbers or change accounts.</li>
+      <li>Take, repeat or confirm test results or medical advice.</li>
+      <li>Transfer the call or call another number.</li>
+      <li>Stay on if anyone mentions an emergency.</li>
+    </ul>
+    <p class="text-muted">
+      These are instructions to an AI voice agent, not guarantees. You get
+      the call's outcome to read afterwards.
+    </p>
+
+    <p class="fw-bold mb-2">Exactly what it is sent</p>
+    <dl class="row mb-0">
+      <dt class="col-sm-4 text-muted">First thing it says</dt>
+      <dd class="col-sm-8"><pre class="mb-0">{{ call.first_message }}</pre></dd>
+      <dt class="col-sm-4 text-muted">Its instructions</dt>
+      <dd class="col-sm-8"><pre class="mb-0">{{ call.agent_prompt }}</pre></dd>
+      <dt class="col-sm-4 text-muted">If it reaches voicemail</dt>
+      <dd class="col-sm-8"><pre class="mb-0">{{ call.voicemail_message }}</pre></dd>
+    </dl>
+    {% if call.expires_at %}
+    <p class="text-muted mt-2 mb-0">This request lapses at {{ call.expires_at }}.</p>
+    {% endif %}
+  </div>
+</div>

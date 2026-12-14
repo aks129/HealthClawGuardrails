@@ -187,6 +187,7 @@ _KIND_LABELS = {
     'insurance-call': 'Phone call to your insurer',
     'webhook-poster': 'Message to a connected service',
     'curatr-fix': 'Correction to your health record',
+    'delegated-call': 'Phone call on your behalf',
 }
 _BODY_LABELS = {'phone-call': 'What will be said',
                 'insurance-call': 'What will be said',
@@ -213,6 +214,37 @@ def _approve_context(action):
         'fix_record': '%s/%s' % (spec.get('resource_type'),
                                  spec.get('resource_id')) if spec else None,
         'fix_version': spec.get('record_version'),
+        'call': _call_card(action) if action.kind == 'delegated-call'
+        else None,
+    }
+
+
+def _grouped(number):
+    """+14125550142 as '+1 412 555 0142', so it can be read back."""
+    if isinstance(number, str) and len(number) == 12 and \
+            number.startswith('+1'):
+        return '+1 %s %s %s' % (number[2:5], number[5:8], number[8:])
+    return number
+
+
+def _call_card(action):
+    """The call plan as the person approves it: who is called, what is said
+    about them, what may be agreed, and every word sent to the voice agent."""
+    plan = action.payload
+    contact = plan.get('contact') or {}
+    return {
+        'label': contact.get('label'),
+        'number': _grouped(contact.get('phone_e164')),
+        'callee_kind': contact.get('callee_kind'),
+        'disclosures': [d for d in plan.get('disclosures') or []
+                        if isinstance(d, dict)],
+        'commitments': [c.get('label') for c in plan.get('commitments') or []
+                        if isinstance(c, dict)],
+        'first_message': plan.get('first_message'),
+        'agent_prompt': plan.get('agent_prompt'),
+        'voicemail_message': plan.get('voicemail_message'),
+        'expires_at': action.expires_at.strftime('%Y-%m-%d %H:%M UTC')
+        if action.expires_at else None,
     }
 
 
@@ -476,6 +508,12 @@ def review_form(action_id):
     action = _load_awaiting_action(action_id, tenant_id)
     if action is None:
         return _error(404, 'Unknown action')
+    if action.kind == 'delegated-call' and not internal_secret_presented():
+        # The card shows the person's name, callback number and the number
+        # called. The write token above is the proposing agent's too; only
+        # the login-gated approval relay holds the secret.
+        return _error(401, 'This request can be opened only from the '
+                           'approval page.')
 
     if action.kind == 'form-fill':
         # Wording only (r6/voice.py): CareAgents asks for the sample voice

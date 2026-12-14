@@ -9,6 +9,8 @@ CONTACT_NOT_ALLOWLISTED = 'contact_not_allowlisted'
 OUTSIDE_CALLING_HOURS = 'outside_calling_hours'
 # The tenant is not on DELEGATED_CALLS_TENANTS (unset means none is).
 CALLS_NOT_ENABLED = 'calls_not_enabled'
+# Another delegated call for the tenant is still executing or unknown.
+CALL_IN_PROGRESS = 'call_in_progress'
 # Per-tenant, per-kind, per-UTC-day cap on calls and texts, checked at
 # confirm before any provider request (#216, human-gate spec 6.1).
 DAILY_CAP_REACHED = 'daily_cap_reached'
@@ -27,6 +29,7 @@ ALL = (
     PAYLOAD_INVALID, PROVIDER_ERROR, EXTRACTION_AMBIGUOUS,
     EMERGENCY_INDICATED, STALE_SOURCE_DATA, APPROVED_PAYLOAD_MISMATCH,
     CONTACT_NOT_ALLOWLISTED, OUTSIDE_CALLING_HOURS, CALLS_NOT_ENABLED,
+    CALL_IN_PROGRESS,
 )
 
 
