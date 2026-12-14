@@ -18,6 +18,8 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop the action-id binding in reconcile        -> ..._another_action_is_not_recorded
   report a transport error as never sent         -> ..._is_outcome_unknown
   hmac.compare_digest on the given signature     -> ..._its_own_signature_...
+  drop the fixed code from a failed reconcile    -> ..._no_answer_reconciles_to_failed
+  drop the fake's timestamp tolerance            -> ..._refuses_a_stale_timestamp
 """
 import json
 import time
@@ -63,6 +65,7 @@ def _sealed_payload():
         'outcome_fields': list(script.outcome_fields),
         'first_message': script.first_message,
         'agent_prompt': script.agent_prompt,
+        'voicemail_message': script.voicemail_message,
         'limits': {'max_duration_s': 600},
     }
 
@@ -138,6 +141,7 @@ def test_executor_hands_the_adapter_exactly_the_sealed_fields(rail, fake):
         'to_e164': PHONE,
         'first_message': payload['first_message'],
         'agent_prompt': payload['agent_prompt'],
+        'voicemail_message': payload['voicemail_message'],
         'outcome_schema': {'fields': payload['outcome_fields']},
         'max_duration_s': 600,
         'metadata': {'action_id': 'act-1', 'attempt_id': 'attempt-1'},
@@ -197,7 +201,8 @@ def test_no_answer_reconciles_to_failed(client, rail, fake, monkeypatch):
     action_id = _row(age=timedelta(minutes=30))
     fake.calls['fake_ref_1'] = _ended(action_id, disposition='no_answer')
     _reap(client, monkeypatch)
-    assert db.session.get(ProposedAction, action_id).status == 'failed'
+    row = db.session.get(ProposedAction, action_id)
+    assert (row.status, row.outcome_summary) == ('failed', 'no_answer')
 
 
 def test_silent_call_past_limit_and_grace_needs_review(client, rail, fake,

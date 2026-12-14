@@ -53,14 +53,15 @@ class FakeVoiceProvider:
         return reasons
 
     def place_call(self, *, to_e164, first_message, agent_prompt,
-                   outcome_schema, max_duration_s, metadata, idempotency_key):
+                   voicemail_message, outcome_schema, max_duration_s, metadata, idempotency_key):
         if self.transport_error is not None:
             from r6.actions.rails import _ProviderTransportError
             raise _ProviderTransportError(outcome_unknown=self.transport_error)
         ref = 'fake_' + uuid.uuid4().hex
         self.placed.append(dict(
             to_e164=to_e164, first_message=first_message,
-            agent_prompt=agent_prompt, outcome_schema=outcome_schema,
+            agent_prompt=agent_prompt, voicemail_message=voicemail_message,
+            outcome_schema=outcome_schema,
             max_duration_s=max_duration_s, metadata=metadata,
             idempotency_key=idempotency_key, provider_ref=ref))
         return PlacedCall(provider_ref=ref)

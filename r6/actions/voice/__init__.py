@@ -1,8 +1,8 @@
 """The voice-provider adapter: what the delegated-call rail needs from any
 provider that places a phone call, so the rail itself names none.
 
-An adapter places a call with the sealed first message and prompt and
-nothing else, verifies its provider's webhook over the raw bytes and
+An adapter places a call with the sealed first message, prompt and
+voicemail message and nothing else, verifies its provider's webhook over the raw bytes and
 headers, and reads a call back for reconcile. Which adapter runs is
 VOICE_PROVIDER, looked up in ADAPTERS; a name not in the map is no
 provider, and the rail fails loud.
@@ -63,7 +63,8 @@ class VoiceProvider(Protocol):
     def preflight(self) -> list: ...   # [] ok; else reasons it must not run
 
     def place_call(self, *, to_e164: str, first_message: str,
-                   agent_prompt: str, outcome_schema: dict,
+                   agent_prompt: str, voicemail_message: str,
+                   outcome_schema: dict,
                    max_duration_s: int, metadata: dict,
                    idempotency_key: str) -> PlacedCall: ...
     # raises r6.actions.rails._ProviderTransportError on a transport failure

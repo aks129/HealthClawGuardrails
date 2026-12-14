@@ -2,7 +2,8 @@
 adapter named by VOICE_PROVIDER (r6/actions/voice).
 
 The payload is the sealed call plan the person approved. execute() sends its
-number, first message, prompt, outcome field names and duration limit, plus
+number, first message, prompt, voicemail message, outcome field names and
+duration limit, plus
 the opaque action and attempt ids, and nothing else: no tenant data, no
 re-rendered text. A call never ends completed. One that connected to
 anything ends needs_review; one that never connected ends failed.
@@ -45,6 +46,7 @@ class DelegatedCallExecutor:
                 or not _text(contact.get('phone_e164'))
                 or not _text(payload.get('first_message'))
                 or not _text(payload.get('agent_prompt'))
+                or not _text(payload.get('voicemail_message'))
                 or not isinstance(fields, list)
                 or not all(_text(f) for f in fields)
                 or type(limit) is not int or limit <= 0):
@@ -67,6 +69,7 @@ class DelegatedCallExecutor:
                 to_e164=payload['contact']['phone_e164'],
                 first_message=payload['first_message'],
                 agent_prompt=payload['agent_prompt'],
+                voicemail_message=payload['voicemail_message'],
                 outcome_schema={'fields': list(payload['outcome_fields'])},
                 max_duration_s=payload['limits']['max_duration_s'],
                 metadata={'action_id': action.id,
@@ -105,6 +108,10 @@ class DelegatedCallExecutor:
                 or event.metadata_action_id != action.id):
             return reconcile_needs_review()
         state, code = record_terminal_event(action, event, adapter.name)
+        if state == 'failed':
+            # The reaper stores a failed verdict's error as outcome_summary;
+            # the fixed code (no_answer, busy, ...) is the only text it gets.
+            return ExecutionResult(status=state, error=code)
         return ExecutionResult(status=state, outcome={'code': code})
 
 
