@@ -27,8 +27,9 @@ from flask import Blueprint, jsonify, request
 from models import db
 from r6 import constant_time
 from r6.runtime_config import internal_mint_secret
-from r6.access import (Scope, TenantRejected, TenantSource, has_grant,
-                       require_grant, require_open_tenant, tenant_from_request)
+from r6.access import (Scope, TenantRejected, TenantSource, audit_refusal,
+                       has_grant, require_grant, require_open_tenant,
+                       tenant_from_request)
 from r6.actions import errors
 from r6.actions.confirmations import (ACTION_APPROVAL_AUDIENCE,
                                       APPROVED_VIA_VALUES,
@@ -823,6 +824,10 @@ def issue_action_approval_token(action_id):
     expected = internal_mint_secret()
     provided = request.headers.get('X-Internal-Secret', '')
     if not expected or not constant_time.equal(provided, expected):
+        # An agent trying to mint its own approval credential. Bounded and
+        # fixed, as on the other secret-only routes (#1131); no action id.
+        audit_refusal(tenant=tenant,
+                      detail='approval credential refused; reason=no-secret')
         return _error(403, 'Forbidden')
 
     action = ProposedAction.query.filter_by(
