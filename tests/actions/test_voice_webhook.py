@@ -40,6 +40,11 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   read stored JSON without checking it  -> ..._unreadable_stored_record_fails_closed
   evaluate despite a playbook mismatch  -> ..._outcome_says_which_case_applies
   report no fields as evaluated         -> ..._outcome_says_which_case_applies
+  drop the other-times check            -> ..._datetime_quote_must_carry_the_value
+  skip the callee-zone normalisation    -> ..._aware_value_is_read_in_the_callee_zone
+  drop the signed tenant filter         -> ..._event_naming_another_tenant_changes_nothing
+  drop the tenant filter and its check  -> ..._event_naming_no_tenant_changes_nothing, ...another_tenant...
+  leave the tenant out of place_call    -> test_delegated_call_rail ..._exactly_the_sealed_fields
   drop the refusal audit on /call-record -> ..._refused_call_record_read_...
   put the action id in the refusal detail -> ..._refused_call_record_read_...
 """
@@ -80,11 +85,13 @@ def fake(monkeypatch):
     return _provider(monkeypatch)
 
 
-def _body(action_id, ref='fake_ref_1', terminal=True, disposition='human'):
+def _body(action_id, ref='fake_ref_1', terminal=True, disposition='human',
+          tenant=TENANT):
     """Indented, so its bytes are not what json.dumps of the parsed body
     would give back: verification must run over what was received."""
     return json.dumps({
         'provider_ref': ref, 'action_id': action_id, 'terminal': terminal,
+        'tenant_id': tenant,
         'disposition': disposition,
         'turns': [['agent', 'Hi, this is an AI assistant. Open at 3pm?'],
                   ['callee', 'Yes, we are open today. ' + SENTINEL]],
@@ -309,6 +316,7 @@ def test_duplicate_terminal_webhook_records_and_moves_once(client, fake):
 def _recorded(client, fake, extracted, turns):
     action_id = _row(age=timedelta(minutes=1))
     raw = json.dumps({'provider_ref': 'fake_ref_1', 'action_id': action_id,
+                      'tenant_id': TENANT,
                       'terminal': True, 'disposition': 'human',
                       'turns': turns, 'extracted': extracted}).encode()
     assert _post(client, fake, raw).status_code == 200
@@ -416,6 +424,13 @@ M15 = '2026-12-15T15:15:00'
     (PM, 'Tuesday at 3:00 pm', True),
     (PM, 'Tuesday at 3:30 pm', False),
     (PM, 'Tuesday at 15:30', False),
+    # A quote that names two different times states neither.
+    (PM, 'Tuesday at 3 pm, actually 4 pm', False),
+    (PM, 'Tuesday at 4 pm, no, 3 pm', False),
+    (PM, 'Tuesday at 3:00, sorry, 3:30 pm', False),
+    (AM, 'Tuesday at 3 am, I mean 4 am', False),
+    (PM, 'Tuesday at 3 pm, yes, 3 pm', True),
+    (AM, 'Tuesday at 3:15 am', False),          # 3:15 is not 3:00
 ])
 def test_datetime_quote_must_carry_the_value(client, fake, value, quote,
                                              confirmed):
@@ -577,6 +592,7 @@ def test_outcome_says_which_case_applies(client, fake, change, evaluation):
     from tests.actions.test_delegated_call_rail import _sealed_payload
     action_id = _row_with(dict(_sealed_payload(), **change))
     raw = json.dumps({'provider_ref': 'fake_ref_1', 'action_id': action_id,
+                      'tenant_id': TENANT,
                       'terminal': True, 'disposition': 'human',
                       'turns': [['callee', 'Yes, we are open.']],
                       'extracted': {'answer_given': True,
@@ -586,3 +602,54 @@ def test_outcome_says_which_case_applies(client, fake, change, evaluation):
                       headers=_tenant_token()).get_json()
     assert body['evaluation'] == evaluation
     assert ('answer_given' in body['confirmed']) is (evaluation == 'evaluated')
+
+
+# --- review round 5 ---------------------------------------------------------
+
+def test_event_naming_another_tenant_changes_nothing(client, fake):
+    """The tenant travels in the signed metadata; an event that names
+    another tenant for this action binds to nothing."""
+    action_id = _row(age=timedelta(minutes=1))
+    resp = _post(client, fake, _body(action_id, tenant='voice-tenant-b'))
+    assert resp.status_code == 404
+    _unchanged(action_id)
+    assert any(d == 'voice webhook rejected: unbound' for d in _details())
+
+
+def test_event_naming_no_tenant_changes_nothing(client, fake):
+    action_id = _row(age=timedelta(minutes=1))
+    resp = _post(client, fake, _body(action_id, tenant=''))
+    assert resp.status_code == 404
+    _unchanged(action_id)
+
+
+def test_aware_value_is_read_in_the_callee_zone(client, fake):
+    """20:00 UTC is 15:00 in the contact's zone (America/New_York): the
+    callee's "3 pm" states it, and the value comes back in that zone."""
+    body = _outcome(client, fake, {'answer_time': '2026-12-15T20:00:00+00:00',
+                                   'answer_time_quote': 'Tuesday at 3 pm'},
+                    ['Sure, Tuesday at 3 pm, see you then.'])
+    assert body['confirmed'] == {'answer_time': '2026-12-15T15:00:00-05:00'}
+
+
+def test_copied_common_types_agree_with_their_owner():
+    """#1258: the playbook module will own these types."""
+    from r6.actions import playbooks
+    from r6.actions.call_routes import _COMMON_TYPES
+    owner = getattr(playbooks, 'COMMON_OUTCOME', None)
+    if owner is None:
+        pytest.skip('COMMON_OUTCOME has not landed (#1258)')
+    assert _COMMON_TYPES == {name: kind for name, (kind, _values)
+                             in owner.items()}
+
+
+def test_copied_verdict_state_agrees_with_its_owner():
+    """#1256: the state module will own verdict_state."""
+    from r6.actions import state, verdicts
+    if not hasattr(state, 'verdict_state'):
+        pytest.skip('verdict_state has not landed in r6.actions.state (#1256)')
+    assert state.NEVER_COMPLETES == verdicts.NEVER_COMPLETES
+    for kind in ('delegated-call', 'sms'):
+        for status in ('completed', 'needs_review', 'failed'):
+            assert (state.verdict_state(kind, status)
+                    == verdicts.verdict_state(kind, status))

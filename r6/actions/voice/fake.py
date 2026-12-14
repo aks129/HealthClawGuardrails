@@ -115,6 +115,7 @@ class FakeVoiceProvider:
         return CallEvent(
             provider_ref=str(data.get('provider_ref') or ''),
             metadata_action_id=str(data.get('action_id') or ''),
+            metadata_tenant_id=str(data.get('tenant_id') or ''),
             terminal=data.get('terminal') is True,
             disposition=str(data.get('disposition') or 'unknown'),
             turns=tuple((str(r), str(t)) for r, t in data.get('turns') or ()),

@@ -84,7 +84,8 @@ class DelegatedCallExecutor:
                 outcome_schema={'fields': list(payload['outcome_fields'])},
                 max_duration_s=payload['limits']['max_duration_s'],
                 metadata={'action_id': action.id,
-                          'attempt_id': action.attempt_id},
+                          'attempt_id': action.attempt_id,
+                          'tenant_id': action.tenant_id},
                 idempotency_key=action.attempt_id)
         except _ProviderTransportError as exc:
             return ExecutionResult(status='failed', error=errors.PROVIDER_ERROR,

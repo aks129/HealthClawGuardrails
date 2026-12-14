@@ -52,6 +52,9 @@ class CallEvent:
     extracted: dict = field(default_factory=dict)
     started_at: Optional[datetime] = None   # naive UTC
     ended_at: Optional[datetime] = None
+    #: The tenant_id the call was placed with, as the signed body returns
+    #: it. The webhook binds on it as well as on the action id and the ref.
+    metadata_tenant_id: str = ''
 
 
 @runtime_checkable
@@ -67,7 +70,11 @@ class VoiceProvider(Protocol):
                    outcome_schema: dict,
                    max_duration_s: int, metadata: dict,
                    idempotency_key: str) -> PlacedCall: ...
-    # raises r6.actions.rails._ProviderTransportError on a transport failure
+    # raises r6.actions.rails._ProviderTransportError on a transport failure.
+    # `metadata` is {action_id, attempt_id, tenant_id}, all opaque ids. The
+    # adapter attaches it to the call and the provider must return it,
+    # unchanged, inside the signed webhook body; parse_event reads it back
+    # into metadata_action_id and metadata_tenant_id.
 
     def verify_webhook(self, headers: Mapping[str, str],
                        raw_body: bytes) -> bool: ...

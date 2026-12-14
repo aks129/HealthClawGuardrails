@@ -512,8 +512,9 @@ MATRIX: tuple = (
         note="The secret is the adapter's webhook signature over the raw "
              "body, read before anything parses it; never a query "
              "parameter. Fail-closed when the signing secret is unset. "
-             "The action is bound by the provider's ref and the action id "
-             "together, and its tenant comes from the row.",
+             "The action is bound by the action id and the tenant the "
+             "signed body returns from the call's metadata, cross-checked "
+             "with the provider's ref.",
     ),
     Row(
         id="fasten-webhook",

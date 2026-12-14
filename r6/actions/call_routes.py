@@ -21,17 +21,24 @@ input that may be written to steer a model.
   does. It is not passed through apply_redaction, which redacts FHIR
   resources: a transcript is a call, not a record.
 
-Refusals before the signature is proved go through the kernel's bounded
-refusal audit with no tenant: rows are capped per client. Both reads look
-the action up by id, tenant and kind. The webhook looks it up by the id
-the signed event names and its kind, without a tenant, deliberately: the
-signature and the ref binding are what bind the event to the row, and the
-row's own tenant is the one recorded.
+Refusals go through the kernel's bounded refusal audit with no tenant:
+rows are capped per client. Every lookup filters by tenant. Both reads take
+it from the request. The webhook takes it from the signed body.
+
+The webhook's trust assumption: one signing secret serves every tenant,
+so the signature proves the provider sent the body, not whose call it
+was. The call was placed with {action_id, attempt_id, tenant_id} as
+metadata, and the provider returns that inside the signed body. The
+webhook finds the action by id, kind and that tenant, then cross-checks
+the provider's ref against the ref stored when the call was placed. A
+missing or mismatched tenant, id or ref binds to nothing and is refused
+as unbound.
 """
 import json
 import os
 import re
 from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import jsonify, request
 
@@ -99,8 +106,9 @@ def voice_callback(provider):
         return _refuse(400, adapter.name, 'malformed body')
 
     action = (ProposedAction.query.filter_by(
-        id=event.metadata_action_id, kind=KIND).first()
-        if event.metadata_action_id else None)
+        id=event.metadata_action_id, kind=KIND,
+        tenant_id=event.metadata_tenant_id).first()
+        if event.metadata_action_id and event.metadata_tenant_id else None)
     if action is None or not event.provider_ref:
         return _refuse(404, adapter.name, 'unbound')
     if not action.external_ref:
@@ -149,16 +157,50 @@ def _norm(text):
     return ' %s ' % ' '.join(_tokens(text))
 
 
-def _typed(kind, value):
-    """The value in its declared type, built here, or None."""
+def _typed(kind, value, zone=None):
+    """The value in its declared type, built here, or None. A datetime with
+    an offset is read in `zone`, the contact's own, since that is the clock
+    the callee spoke by; without a zone its own offset is kept. A naive
+    datetime is taken as the callee's local time."""
     if kind == 'bool' and isinstance(value, bool):
         return value
     if kind == 'datetime' and isinstance(value, str):
         try:
-            return datetime.fromisoformat(value)
+            parsed = datetime.fromisoformat(value)
         except ValueError:
             return None
+        if parsed.tzinfo is not None and zone is not None:
+            parsed = parsed.astimezone(zone)
+        return parsed
     return None
+
+
+def _contact_zone(action):
+    contact = action.payload.get('contact')
+    name = contact.get('tz') if isinstance(contact, dict) else None
+    try:
+        return ZoneInfo(name) if isinstance(name, str) and name else None
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
+def _times(words):
+    """(hour, minute or None) for every time a quote states in digits: a
+    number followed by a two-digit minute, or by am or pm."""
+    found, i = [], 0
+    while i < len(words):
+        word = words[i]
+        after = words[i + 1] if i + 1 < len(words) else ''
+        then = words[i + 2] if i + 2 < len(words) else ''
+        if word.isdigit() and int(word) < 24:
+            if len(after) == 2 and after.isdigit() and int(after) < 60:
+                found.append((word, after))
+                i += 2
+                continue
+            if after in ('am', 'pm') or (after in ('a', 'p') and then == 'm'):
+                found.append((word, None))
+        i += 1
+    return found
 
 
 def _bool_carried(value, quote, turn):
@@ -189,7 +231,9 @@ def _datetime_carried(value, quote):
       value's minute, and one is required unless the value is on the hour.
       On the hour, a quote that names another minute (3:30) is refused;
     - the day: the weekday, or the day of the month as a number other than
-      the hour and minute tokens.
+      the hour and minute tokens;
+    - no other time: a quote that states two different times ("3 pm,
+      actually 4 pm") states neither.
     A time said only in words carries nothing checkable. The month and
     year are not checked: a quote of "Tuesday" or "the 15th" confirms the
     value's own day, whatever month the provider put on it."""
@@ -198,6 +242,10 @@ def _datetime_carried(value, quote):
     unambiguous = ({str(hour)} if hour >= 13
                    else {'%02d' % hour} if hour < 10 else set())
     hours = unambiguous | {str(hour % 12 or 12)}
+    for hour_word, minute_word in _times(words):
+        if hour_word not in hours or minute_word not in (
+                None, '%02d' % value.minute):
+            return False
     for i, word in enumerate(words):
         if word not in hours or not (word in unambiguous
                                      or _meridiem_ok(value, words)):
@@ -269,9 +317,10 @@ def typed_outcome(action, extracted, turns):
     types = dict(_COMMON_TYPES)
     types.update(loaded.outcome)
     callee = [_norm(text) for role, text in turns if role == 'callee']
+    zone = _contact_zone(action)
     confirmed, unconfirmed = {}, []
     for name in names:
-        value = _typed(types.get(name), extracted.get(name))
+        value = _typed(types.get(name), extracted.get(name), zone)
         quote = extracted.get(name + '_quote')
         quote = _norm(quote) if isinstance(quote, str) else ''
         if value is not None and quote.strip() and any(
@@ -308,6 +357,8 @@ def call_outcome(action_id):
     require_grant(scope=Scope.TENANT_BOUND, tenant=tenant, also_bearer=True)
     action, record = _record_or_404(tenant, action_id)
     if record is None:
+        # Deliberately unaudited, like the other tenant-token reads here: a
+        # miss returns nothing, carries no PHI, and the id is not stored.
         return _error(404, 'No call record')
     stored = _stored(record)
     if stored is None:
@@ -338,6 +389,8 @@ def call_record(action_id):
         return refusal
     action, record = _record_or_404(tenant, action_id)
     if record is None:
+        # Deliberately unaudited, like the other tenant-token reads here: a
+        # miss returns nothing, carries no PHI, and the id is not stored.
         return _error(404, 'No call record')
     stored = _stored(record)
     if stored is None:

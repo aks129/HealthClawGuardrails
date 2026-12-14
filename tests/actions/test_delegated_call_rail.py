@@ -164,7 +164,8 @@ def test_executor_hands_the_adapter_exactly_the_sealed_fields(rail, fake):
         'voicemail_message': payload['voicemail_message'],
         'outcome_schema': {'fields': payload['outcome_fields']},
         'max_duration_s': 600,
-        'metadata': {'action_id': 'act-1', 'attempt_id': 'attempt-1'},
+        'metadata': {'action_id': 'act-1', 'attempt_id': 'attempt-1',
+                     'tenant_id': TENANT},
         'idempotency_key': 'attempt-1',
     }
 
