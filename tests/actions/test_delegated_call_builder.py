@@ -31,9 +31,13 @@ One mutation maps to two tests: registering an executor for the kind turns
 both ..._no_executor_is_registered_for_the_kind and
 ..._an_approved_plan_fails_at_confirm red.
   let an unknown time zone raise             -> ..._an_unknown_time_zone_is_refused_not_crashed
-  omit the quote fields from the schema      -> ..._seals_a_typed_outcome_schema
+  omit the quote fields from the schema      -> ..._seals_a_typed_outcome_schema,
+                                                ..._enum_outcome_seals_its_values
   drop enum values from the schema           -> ..._seals_a_typed_outcome_schema,
                                                 ..._enum_outcome_seals_its_values
+  put each quote before its field            -> ..._every_playbook_has_one_outcome_list
+  render's own field list, engine fields dropped -> test_call_playbooks
+                                                ..._add_the_engine_owned_ones
 
 The two time-zone mutations above read the window in the server's zone and
 in UTC. On a host whose zone is UTC they are the same mutation.
@@ -56,7 +60,9 @@ from r6.actions.confirmations import issue_confirmation
 from r6.actions.contacts import DelegationContact
 from r6.actions.facts import DelegationFact
 from r6.actions.models import ProposedAction
-from r6.actions.playbooks import PLAYBOOK_DIR, load_all
+from r6.actions.playbooks import (COMMON_OUTCOME_FIELDS, PLAYBOOK_DIR,
+                                  load_all, outcome_field_names,
+                                  outcome_schema)
 from r6.models import AuditEventRecord
 from r6.stepup import generate_step_up_token
 from tests.approval_helpers import approval_headers
@@ -149,9 +155,22 @@ def test_the_plan_seals_a_typed_outcome_schema(client, app, tenant_id,
         + typed('callee_advised_urgent_care', 'bool')
         + typed('follow_up', 'enum',
                 ['none', 'person_to_call', 'office_will_call', 'unknown']))}
-    names = [f['name'] for f in plan['outcome_schema']['fields']]
-    for field in plan['outcome_fields']:
-        assert field + '_quote' in names
+    assert plan['outcome_fields'] == outcome_field_names(
+        plan['outcome_schema'])
+
+
+def test_every_playbook_has_one_outcome_list():
+    """The plan's outcome_fields and its schema come from one function, for
+    every shipped playbook: the names, in order, each followed by its quote
+    sibling, none repeated."""
+    for playbook in load_all().values():
+        fields = outcome_schema(playbook)['fields']
+        names = [f['name'] for f in fields]
+        assert len(names) == len(set(names))
+        expected = list(playbook.outcome) + list(COMMON_OUTCOME_FIELDS)
+        assert outcome_field_names({'fields': fields}) == expected
+        assert names[1::2] == [n + '_quote' for n in expected]
+        assert {f['type'] for f in fields[1::2]} == {'string'}
 
 
 def test_generic_propose_refuses_the_kind(client, app, tenant_id,
@@ -528,7 +547,9 @@ def test_a_playbook_enum_outcome_seals_its_values(tmp_path):
     raw['outcome']['status'] = {'type': 'enum',
                                 'values': ['ready', 'not_ready']}
     (tmp_path / 'office-info.json').write_text(json.dumps(raw))
-    fields = calls._outcome_schema(load_all(tmp_path)['office-info'])['fields']
-    assert fields[4:6] == [
-        {'name': 'status', 'type': 'enum', 'values': ['ready', 'not_ready']},
-        {'name': 'status_quote', 'type': 'string'}]
+    fields = outcome_schema(load_all(tmp_path)['office-info'])['fields']
+    by_name = {f['name']: f for f in fields}
+    assert by_name['status'] == {'name': 'status', 'type': 'enum',
+                                 'values': ['ready', 'not_ready']}
+    assert by_name['status_quote'] == {'name': 'status_quote',
+                                       'type': 'string'}

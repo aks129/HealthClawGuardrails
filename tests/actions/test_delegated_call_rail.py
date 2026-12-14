@@ -38,6 +38,8 @@ PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
   28 skip the adapter check in reconcile           -> ..._reconcile_without_an_adapter_...
   29 keep an aware datetime from parse_event       -> ..._parse_event_stores_naive_utc
   30 auto-name the unique constraint in the model  -> ..._constraint_matches_the_migration
+  31 rebuild the schema from field names           -> ..._exactly_the_sealed_fields
+  32 drop the outcome_schema check from validate    -> ..._validate_rejects[no_schema]
 """
 import json
 import logging
@@ -52,7 +54,7 @@ from models import db
 from r6.actions import errors, models as action_models, voice
 from r6.actions.call_records import CallRecord, record_terminal_event
 from r6.actions.models import ProposedAction, _utcnow
-from r6.actions.playbooks import load_all
+from r6.actions.playbooks import load_all, outcome_schema
 from r6.actions.playbooks.render import render_call_script
 from r6.actions.rails import delegated_call, register_all
 from r6.actions.registry import _REGISTRY, get_executor
@@ -83,6 +85,7 @@ def _sealed_payload():
                          'source': d.source} for d in script.disclosures],
         'commitments': [],
         'outcome_fields': list(script.outcome_fields),
+        'outcome_schema': outcome_schema(load_all()['office-info']),
         'first_message': script.first_message,
         'agent_prompt': script.agent_prompt,
         'voicemail_message': script.voicemail_message,
@@ -162,11 +165,20 @@ def test_executor_hands_the_adapter_exactly_the_sealed_fields(rail, fake):
         'first_message': payload['first_message'],
         'agent_prompt': payload['agent_prompt'],
         'voicemail_message': payload['voicemail_message'],
-        'outcome_schema': {'fields': payload['outcome_fields']},
+        'outcome_schema': payload['outcome_schema'],
         'max_duration_s': 600,
         'metadata': {'action_id': 'act-1', 'attempt_id': 'attempt-1'},
         'idempotency_key': 'attempt-1',
     }
+    # The full sealed schema: types, enum values and quote siblings.
+    by_name = {f['name']: f for f in sent['outcome_schema']['fields']}
+    assert by_name['reached'] == {
+        'name': 'reached', 'type': 'enum',
+        'values': ['human', 'voicemail', 'ivr', 'none']}
+    assert by_name['answer_time'] == {'name': 'answer_time',
+                                      'type': 'datetime'}
+    assert by_name['answer_time_quote'] == {'name': 'answer_time_quote',
+                                            'type': 'string'}
 
 
 def test_without_public_base_url_the_call_is_not_configured(rail, fake,
@@ -342,12 +354,16 @@ def _setting(path, value):
     _setting(('voicemail_message',), ''),
     _setting(('outcome_fields',), 'reached'),
     _setting(('outcome_fields',), ['reached', 3]),
+    _without(('outcome_schema',)),
+    _setting(('outcome_schema', 'fields'), ['reached']),
+    _setting(('outcome_schema', 'fields'), []),
     _setting(('limits', 'max_duration_s'), True),
     _setting(('limits', 'max_duration_s'), 0),
     _setting(('limits', 'max_duration_s'), '600'),
     _without(('limits',)),
 ], ids=['plan_version', 'no_contact', 'no_number', 'no_first_message',
         'no_prompt', 'no_voicemail', 'fields_not_list', 'field_not_text',
+        'no_schema', 'schema_field_untyped', 'schema_empty',
         'limit_bool', 'limit_zero', 'limit_text', 'no_limits'])
 def test_validate_rejects(rail, fake, edit):
     payload = _sealed_payload()
