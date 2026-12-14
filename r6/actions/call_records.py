@@ -1,0 +1,71 @@
+"""The record of one delegated call: what the provider reported when it
+ended. One row per action, tenant-scoped, purged with the tenant.
+
+This is the human-only store. The transcript and the provider's extracted
+fields are callee speech, untrusted input: they live here and never in
+ProposedAction.outcome_summary, which a tenant-bound token can read. That
+column gets only the fixed code from r6.actions.voice.DISPOSITIONS.
+"""
+import json
+import uuid
+
+from sqlalchemy.exc import IntegrityError
+
+from models import db
+from r6.actions.models import _utcnow
+from r6.actions.voice import DISPOSITIONS, verdict
+from r6.audit import add_audit_event
+
+
+class CallRecord(db.Model):
+    __tablename__ = 'call_records'
+
+    id = db.Column(db.String(64), primary_key=True,
+                   default=lambda: str(uuid.uuid4()))
+    # Unique: a provider retries its webhook, and reconcile can race it; the
+    # second terminal event for an action inserts nothing.
+    action_id = db.Column(db.String(64), nullable=False, unique=True)
+    tenant_id = db.Column(db.String(64), nullable=False, index=True)
+    provider = db.Column(db.String(32), nullable=False)
+    provider_ref = db.Column(db.String(128), nullable=True)
+    disposition = db.Column(db.String(32), nullable=False)
+    started_at = db.Column(db.DateTime, nullable=True)
+    ended_at = db.Column(db.DateTime, nullable=True)
+    duration_s = db.Column(db.Integer, nullable=True)
+    transcript_json = db.Column(db.Text, nullable=False, default='[]')
+    outcome_json = db.Column(db.Text, nullable=False, default='{}')
+    flags_json = db.Column(db.Text, nullable=False, default='{}')
+    created_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
+
+
+def record_terminal_event(action, event, provider):
+    """Store a terminal CallEvent for `action` and return (end state, fixed
+    code). Commits. A second event for the same action stores nothing, not
+    even its audit row, and returns the verdict of the first."""
+    state, code = verdict(event.disposition)
+    disposition = (event.disposition if event.disposition in DISPOSITIONS
+                   else 'unknown')
+    duration = None
+    if event.started_at and event.ended_at:
+        duration = max(0, int((event.ended_at - event.started_at)
+                              .total_seconds()))
+    try:
+        # Flushed by the audit write, so a duplicate raises in either call.
+        db.session.add(CallRecord(
+            action_id=action.id, tenant_id=action.tenant_id,
+            provider=provider, provider_ref=event.provider_ref,
+            disposition=disposition, started_at=event.started_at,
+            ended_at=event.ended_at, duration_s=duration,
+            transcript_json=json.dumps([list(t) for t in event.turns]),
+            outcome_json=json.dumps(event.extracted)))
+        add_audit_event(
+            'create', resource_type='ProposedAction', resource_id=action.id,
+            agent_id='voice:%s' % provider, tenant_id=action.tenant_id,
+            detail='call ended; disposition=%s; duration_s=%s'
+            % (disposition, 'unknown' if duration is None else duration))
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()   # the other writer won; its record stands
+        existing = CallRecord.query.filter_by(action_id=action.id).one()
+        return verdict(existing.disposition)
+    return state, code

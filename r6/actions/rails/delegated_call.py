@@ -1,0 +1,116 @@
+"""The delegated-call rail: places one call through the voice-provider
+adapter named by VOICE_PROVIDER (r6/actions/voice).
+
+The payload is the sealed call plan the person approved. execute() sends its
+number, first message, prompt, outcome field names and duration limit, plus
+the opaque action and attempt ids, and nothing else: no tenant data, no
+re-rendered text. A call never ends completed. One that connected to
+anything ends needs_review; one that never connected ends failed.
+
+Registered only when VOICE_PROVIDER is set, which it is not by default, so a
+server that has not chosen a provider has no rail for this kind and a
+confirmed call fails loud with no provider request. PUBLIC_BASE_URL is
+required too: a provider reports to the webhook configured for its
+environment, and a default would point a staging call at production.
+"""
+import os
+from datetime import timedelta
+
+from r6.actions import errors, voice
+from r6.actions.call_records import record_terminal_event
+from r6.actions.models import _utcnow
+from r6.actions.rails import _ProviderTransportError, reconcile_needs_review
+from r6.actions.registry import ExecutionResult, register_executor
+
+#: The webhook gets this long past the call's own limit before reconcile
+#: asks the provider.
+RECONCILE_GRACE = timedelta(minutes=10)
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value)
+
+
+class DelegatedCallExecutor:
+    kind = 'delegated-call'
+    required_env = ('VOICE_PROVIDER', 'PUBLIC_BASE_URL')
+
+    def validate(self, payload):
+        contact = payload.get('contact')
+        limits = payload.get('limits')
+        fields = payload.get('outcome_fields')
+        limit = limits.get('max_duration_s') if isinstance(limits, dict) else None
+        if (payload.get('plan_version') != 1
+                or not isinstance(contact, dict)
+                or not _text(contact.get('phone_e164'))
+                or not _text(payload.get('first_message'))
+                or not _text(payload.get('agent_prompt'))
+                or not isinstance(fields, list)
+                or not all(_text(f) for f in fields)
+                or type(limit) is not int or limit <= 0):
+            return [errors.PAYLOAD_INVALID]
+        return []
+
+    def execute(self, action):
+        payload = action.payload
+        if self.validate(payload):
+            return ExecutionResult(status='failed', error=errors.PAYLOAD_INVALID)
+        if not os.environ.get('PUBLIC_BASE_URL', '').strip():
+            return ExecutionResult(status='failed',
+                                   error=errors.PROVIDER_NOT_CONFIGURED)
+        adapter = voice.get_adapter(os.environ.get('VOICE_PROVIDER'))
+        if adapter is None or adapter.preflight():
+            return ExecutionResult(status='failed',
+                                   error=errors.PROVIDER_NOT_CONFIGURED)
+        try:
+            placed = adapter.place_call(
+                to_e164=payload['contact']['phone_e164'],
+                first_message=payload['first_message'],
+                agent_prompt=payload['agent_prompt'],
+                outcome_schema={'fields': list(payload['outcome_fields'])},
+                max_duration_s=payload['limits']['max_duration_s'],
+                metadata={'action_id': action.id,
+                          'attempt_id': action.attempt_id},
+                idempotency_key=action.attempt_id)
+        except _ProviderTransportError as exc:
+            return ExecutionResult(status='failed', error=errors.PROVIDER_ERROR,
+                                   outcome_unknown=exc.outcome_unknown)
+        if not placed.provider_ref:
+            # It answered, so it may have dialled; with no ref nothing can
+            # ask it what happened.
+            return ExecutionResult(status='failed', error=errors.PROVIDER_ERROR,
+                                   outcome_unknown=True)
+        return ExecutionResult(status='executing',
+                               provider_ref=placed.provider_ref)
+
+    def reconcile(self, action):
+        """Ask the provider about a call whose webhook never came. Before
+        the call's limit plus RECONCILE_GRACE it is still running. After it,
+        a call the provider cannot account for needs review: it may have
+        connected, and it is never redialled."""
+        limit = action.payload.get('limits', {}).get('max_duration_s', 0)
+        sent = action.provider_request_at or action.claimed_at
+        if sent is not None and _utcnow() < (
+                sent + timedelta(seconds=limit) + RECONCILE_GRACE):
+            return ExecutionResult(status='executing')
+        adapter = voice.get_adapter(os.environ.get('VOICE_PROVIDER'))
+        if adapter is None:
+            return reconcile_needs_review()
+        try:
+            event = adapter.fetch_call(action.external_ref)
+        except _ProviderTransportError:
+            return reconcile_needs_review()
+        if (event is None or not event.terminal
+                or event.provider_ref != action.external_ref
+                or event.metadata_action_id != action.id):
+            return reconcile_needs_review()
+        state, code = record_terminal_event(action, event, adapter.name)
+        return ExecutionResult(status=state, outcome={'code': code})
+
+
+def register():
+    if os.environ.get('VOICE_PROVIDER'):
+        register_executor(DelegatedCallExecutor())
+
+
+register()

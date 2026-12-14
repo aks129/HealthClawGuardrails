@@ -1,0 +1,108 @@
+"""The fake voice provider: a scripted callee for tests. It places no call.
+
+It records what it was asked to place, and fetch_call answers from `calls`,
+a provider_ref -> CallEvent map a test fills in. It verifies webhooks in
+either of the two shapes real providers use, so the webhook route can be
+tested against both before one provider is chosen:
+
+- 'timestamped-hmac': HMAC-SHA256 over "<timestamp>.<body>", with the
+  timestamp in its own header and a five-minute tolerance;
+- 'shared-secret': HMAC-SHA256 over the body alone.
+
+Its preflight refuses in production, and without a signing secret.
+"""
+import hashlib
+import hmac
+import json
+import os
+import time
+import uuid
+from datetime import datetime
+
+from r6.actions.voice import CallEvent, PlacedCall
+
+SIGNATURE_HEADER = 'x-fake-signature'
+TIMESTAMP_HEADER = 'x-fake-timestamp'
+TOLERANCE_S = 300
+
+
+class FakeVoiceProvider:
+    name = 'fake'
+    required_env = ()
+    signing_secret_env = 'FAKE_VOICE_SIGNING_SECRET'
+
+    def __init__(self, signature_mode='timestamped-hmac'):
+        if signature_mode not in ('timestamped-hmac', 'shared-secret'):
+            raise ValueError('unknown signature mode: %s' % signature_mode)
+        self.signature_mode = signature_mode
+        self.placed = []      # one dict of place_call kwargs per call
+        self.calls = {}       # provider_ref -> CallEvent, for fetch_call
+        self.fetched = []
+        self.transport_error = None   # set to outcome_unknown to raise
+
+    def _secret(self):
+        return os.environ.get(self.signing_secret_env, '')
+
+    def preflight(self):
+        reasons = []
+        if os.environ.get('FLASK_ENV') == 'production':
+            reasons.append('the fake provider places no call')
+        if not self._secret():
+            reasons.append('%s is not set' % self.signing_secret_env)
+        return reasons
+
+    def place_call(self, *, to_e164, first_message, agent_prompt,
+                   outcome_schema, max_duration_s, metadata, idempotency_key):
+        if self.transport_error is not None:
+            from r6.actions.rails import _ProviderTransportError
+            raise _ProviderTransportError(outcome_unknown=self.transport_error)
+        ref = 'fake_' + uuid.uuid4().hex
+        self.placed.append(dict(
+            to_e164=to_e164, first_message=first_message,
+            agent_prompt=agent_prompt, outcome_schema=outcome_schema,
+            max_duration_s=max_duration_s, metadata=metadata,
+            idempotency_key=idempotency_key, provider_ref=ref))
+        return PlacedCall(provider_ref=ref)
+
+    def sign(self, raw_body, timestamp=None):
+        """The headers a genuine fake webhook would carry."""
+        secret = self._secret().encode()
+        if self.signature_mode == 'shared-secret':
+            return {SIGNATURE_HEADER: hmac.new(
+                secret, raw_body, hashlib.sha256).hexdigest()}
+        ts = str(int(time.time()) if timestamp is None else timestamp)
+        return {TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: hmac.new(
+            secret, ts.encode() + b'.' + raw_body, hashlib.sha256).hexdigest()}
+
+    def verify_webhook(self, headers, raw_body):
+        secret = self._secret()
+        if not secret:
+            return False
+        lowered = {k.lower(): v for k, v in headers.items()}
+        given = lowered.get(SIGNATURE_HEADER, '')
+        if self.signature_mode == 'timestamped-hmac':
+            ts = lowered.get(TIMESTAMP_HEADER, '')
+            if not ts.isdigit() or abs(time.time() - int(ts)) > TOLERANCE_S:
+                return False
+        expected = self.sign(raw_body, timestamp=lowered.get(TIMESTAMP_HEADER))
+        return hmac.compare_digest(given, expected[SIGNATURE_HEADER])
+
+    def parse_event(self, raw_body):
+        data = json.loads(raw_body)
+
+        def when(key):
+            value = data.get(key)
+            return datetime.fromisoformat(value) if value else None
+
+        return CallEvent(
+            provider_ref=str(data.get('provider_ref') or ''),
+            metadata_action_id=str(data.get('action_id') or ''),
+            terminal=data.get('terminal') is True,
+            disposition=str(data.get('disposition') or 'unknown'),
+            turns=tuple((str(r), str(t)) for r, t in data.get('turns') or ()),
+            extracted=dict(data.get('extracted') or {}),
+            started_at=when('started_at'), ended_at=when('ended_at'))
+
+    def fetch_call(self, provider_ref):
+        self.fetched.append(provider_ref)
+        return self.calls.get(provider_ref)

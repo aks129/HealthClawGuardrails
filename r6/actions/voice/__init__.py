@@ -1,0 +1,90 @@
+"""The voice-provider adapter: what the delegated-call rail needs from any
+provider that places a phone call, so the rail itself names none.
+
+An adapter places a call with the sealed first message and prompt and
+nothing else, verifies its provider's webhook over the raw bytes and
+headers, and reads a call back for reconcile. Which adapter runs is
+VOICE_PROVIDER, looked up in ADAPTERS; a name not in the map is no
+provider, and the rail fails loud.
+
+The only adapter here is `fake`, which places no call. Its preflight
+refuses in production, so it can never stand in for a real call there.
+"""
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Mapping, Optional, Protocol, runtime_checkable
+
+#: disposition -> (end state, the fixed code ProposedAction.outcome_summary
+#: may carry). A call that connected to anything (a person, voicemail or a
+#: phone menu) said something to someone, so a person must read what: it
+#: ends needs_review. Only a call that never connected ends failed. No
+#: disposition ends completed.
+DISPOSITIONS = {
+    'no_answer': ('failed', 'no_answer'),
+    'busy': ('failed', 'busy'),
+    'failed_to_connect': ('failed', 'failed_to_connect'),
+    'voicemail': ('needs_review', 'call_ended:voicemail'),
+    'ivr_only': ('needs_review', 'call_ended:ivr_only'),
+    'human': ('needs_review', 'call_ended:human'),
+    'ended_by_limit': ('needs_review', 'call_ended:ended_by_limit'),
+    'unknown': ('needs_review', 'call_ended:unknown'),
+}
+
+
+def verdict(disposition):
+    """(end state, fixed code) for a disposition. Anything a provider sends
+    that is not in the table is 'unknown': its text never becomes a code."""
+    return DISPOSITIONS.get(disposition, DISPOSITIONS['unknown'])
+
+
+@dataclass(frozen=True)
+class PlacedCall:
+    provider_ref: str
+
+
+@dataclass(frozen=True)
+class CallEvent:
+    provider_ref: str
+    metadata_action_id: str
+    terminal: bool
+    disposition: str
+    turns: tuple = ()          # ((role, text), ...); role is agent | callee
+    extracted: dict = field(default_factory=dict)
+    started_at: Optional[datetime] = None   # naive UTC
+    ended_at: Optional[datetime] = None
+
+
+@runtime_checkable
+class VoiceProvider(Protocol):
+    name: str
+    required_env: tuple
+    signing_secret_env: str
+
+    def preflight(self) -> list: ...   # [] ok; else reasons it must not run
+
+    def place_call(self, *, to_e164: str, first_message: str,
+                   agent_prompt: str, outcome_schema: dict,
+                   max_duration_s: int, metadata: dict,
+                   idempotency_key: str) -> PlacedCall: ...
+    # raises r6.actions.rails._ProviderTransportError on a transport failure
+
+    def verify_webhook(self, headers: Mapping[str, str],
+                       raw_body: bytes) -> bool: ...
+
+    def parse_event(self, raw_body: bytes) -> CallEvent: ...
+
+    def fetch_call(self, provider_ref: str) -> Optional[CallEvent]: ...
+
+
+def _fake():
+    from r6.actions.voice.fake import FakeVoiceProvider
+    return FakeVoiceProvider()
+
+
+#: name -> factory. Closed: VOICE_PROVIDER names one of these or nothing.
+ADAPTERS = {'fake': _fake}
+
+
+def get_adapter(name):
+    factory = ADAPTERS.get(name or '')
+    return factory() if factory is not None else None
