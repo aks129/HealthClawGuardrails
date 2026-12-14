@@ -179,26 +179,37 @@ def _meridiem_ok(value, words):
 
 
 def _datetime_carried(value, quote):
-    """The quote names the value's hour (and minute, unless on the hour) in
-    digits, and its day: the weekday, or the day of the month as a second
-    number. An hour on a 12-hour clock also needs am or pm (or morning,
-    afternoon, evening); only a 24-hour form (15, or a zero-padded 03)
-    stands alone. A time said only in words carries nothing checkable. The
-    month and year are not checked: a quote of "Tuesday" or "the 15th"
-    confirms the value's own day, whatever month the provider put on it."""
+    """The quote states the value's time and day, each token used once:
+    - the hour in digits. 13 and up, or a zero-padded hour with a leading
+      0 (03), stands alone as a 24-hour form. 1 to 12 are 12-hour forms
+      and need their half of the day said: am or morning before noon; pm,
+      afternoon, evening or noon from noon on; and not the other half;
+    - the minute: a two-digit number right after the hour must be the
+      value's minute, and one is required unless the value is on the hour.
+      On the hour, a quote that names another minute (3:30) is refused;
+    - the day: the weekday, or the day of the month as a number other than
+      the hour and minute tokens.
+    A time said only in words carries nothing checkable. The month and
+    year are not checked: a quote of "Tuesday" or "the 15th" confirms the
+    value's own day, whatever month the provider put on it."""
     words = _tokens(quote)
-    unambiguous = {'%02d' % value.hour} | (
-        {str(value.hour)} if value.hour >= 13 else set())
-    hours = unambiguous | {str(value.hour % 12 or 12)}
-    if value.minute and '%02d' % value.minute not in words:
-        return False
+    hour = value.hour
+    unambiguous = ({str(hour)} if hour >= 13
+                   else {'%02d' % hour} if hour < 10 else set())
+    hours = unambiguous | {str(hour % 12 or 12)}
     for i, word in enumerate(words):
-        if word in hours and (word in unambiguous
-                              or _meridiem_ok(value, words)):
-            rest = words[:i] + words[i + 1:]
-            if (_WEEKDAYS[value.weekday()] in rest
-                    or str(value.day) in rest):
-                return True
+        if word not in hours or not (word in unambiguous
+                                     or _meridiem_ok(value, words)):
+            continue
+        after = words[i + 1] if i + 1 < len(words) else ''
+        said_minute = len(after) == 2 and after.isdigit() and int(after) < 60
+        if said_minute and after != '%02d' % value.minute:
+            continue
+        if value.minute and not said_minute:
+            continue
+        rest = words[:i] + words[i + (2 if said_minute else 1):]
+        if _WEEKDAYS[value.weekday()] in rest or str(value.day) in rest:
+            return True
     return False
 
 
@@ -231,14 +242,14 @@ def _stored(record):
 
 def typed_outcome(action, extracted, turns):
     """(confirmed, unconfirmed, evaluation). Only the sealed outcome field
-    names are
-    considered. A field is confirmed when all of these hold:
+    names are considered. A field is confirmed when all of these hold:
     - its value has its declared type, and is rebuilt here, never echoed;
     - its quote is the callee's own words: a normalized, whole-word
       substring of a callee turn, so a quote of the agent's turn confirms
       nothing;
     - the quote carries the value: a yes or a no matching a boolean, with
-      no opposite in that turn; a datetime's hour and day in the quote.
+      no opposite in that turn; a datetime's time and day, each token
+      read once (see _datetime_carried, which states what it leaves out).
     Anything else is unconfirmed, which is the honest default. This checks
     that the callee said words that state the value, not that the callee
     was right or that the provider read the whole call correctly.

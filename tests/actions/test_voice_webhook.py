@@ -33,6 +33,9 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   write refusals unbounded              -> ..._audited_under_the_client_budget
   ignore transition_action's result     -> ..._settled_action_is_not_advanced, ..._duplicate_...
   accept a 12-hour hour without am/pm   -> ..._datetime_quote_must_carry_the_value
+  treat 10 to 12 as 24-hour forms       -> ..._datetime_quote_must_carry_the_value
+  drop the minute-token consumption     -> ..._datetime_quote_must_carry_the_value
+  drop the on-the-hour minute check     -> ..._datetime_quote_must_carry_the_value
   drop the tenant filter in the reads   -> ..._both_reads_are_scoped_to_the_tenant
   read stored JSON without checking it  -> ..._unreadable_stored_record_fails_closed
   evaluate despite a playbook mismatch  -> ..._outcome_says_which_case_applies
@@ -370,6 +373,10 @@ def test_bool_quote_must_carry_the_value(client, fake, value, quote, turn,
 
 PM = '2026-12-15T15:00:00'
 AM = '2026-12-15T03:00:00'
+T10 = '2026-12-15T10:00:00'
+T11 = '2026-12-15T11:00:00'
+T12 = '2026-12-15T12:00:00'
+M15 = '2026-12-15T15:15:00'
 
 
 @pytest.mark.parametrize('value,quote,confirmed', [
@@ -389,6 +396,26 @@ AM = '2026-12-15T03:00:00'
     (PM, 'Wednesday at 3pm', False),      # another day
     (PM, 'Tuesday at 4pm', False),        # another hour
     (PM, 'at 3pm', False),                # no day at all
+    # 10, 11 and 12 are 12-hour forms too: they need am or pm.
+    (T10, 'Tuesday at 10 am', True),
+    (T10, 'Tuesday at 10 pm', False),
+    (T10, 'Tuesday at 10', False),
+    (T11, 'Tuesday at 11 am', True),
+    (T11, 'Tuesday at 11 pm', False),
+    (T11, 'Tuesday at 11', False),
+    (T12, 'Tuesday at 12 noon', True),
+    (T12, 'Tuesday at 12 pm', True),
+    (T12, 'Tuesday at 12 am', False),
+    (T12, 'Tuesday at 12', False),
+    # One number is the minute or the day, never both.
+    (M15, 'the 15th at 3:15 pm', True),
+    (M15, 'Tuesday at 15:15', True),
+    (M15, '3:15 pm', False),
+    (M15, 'at 15:15', False),
+    # On the hour, a quote that names another minute does not state it.
+    (PM, 'Tuesday at 3:00 pm', True),
+    (PM, 'Tuesday at 3:30 pm', False),
+    (PM, 'Tuesday at 15:30', False),
 ])
 def test_datetime_quote_must_carry_the_value(client, fake, value, quote,
                                              confirmed):
