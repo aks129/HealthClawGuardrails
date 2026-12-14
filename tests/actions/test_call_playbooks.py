@@ -113,6 +113,8 @@ _DELETE = object()
     (('slots', 'when', 'choices', 'later'), 'later'),     # no card text
     (('slots', 'when', 'choices', 'today', 'note'), 'x'),
     (('outcome', 'reached'), {'type': 'bool'}),           # engine-owned field
+    (('outcome', 'follow_up'), {'type': 'bool'}),         # engine-owned field
+    (('outcome', 'done_quote'), {'type': 'bool'}),        # a quote's name
     (('outcome', 'done', 'type'), 'string'),
     (('callee_kinds',), ['clinic', 'anyone']),
     (('callee_kinds',), []),

@@ -32,7 +32,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Mapping
 
-from r6.actions.playbooks import COMMON_OUTCOME_FIELDS, Playbook
+from r6.actions.playbooks import (Playbook, outcome_field_names,
+                                  outcome_schema)
 
 OPENING = ('Hi, this is an AI assistant, and this call is being transcribed. '
            "I'm calling on behalf of {name}. Am I speaking with {label}?")
@@ -263,4 +264,4 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
     return CallScript(
         playbook.id, playbook.version, first, prompt, VOICEMAIL_MESSAGE,
         tuple(disclosures), tuple(c.id for c in playbook.commitments),
-        tuple(playbook.outcome) + COMMON_OUTCOME_FIELDS)
+        tuple(outcome_field_names(outcome_schema(playbook))))

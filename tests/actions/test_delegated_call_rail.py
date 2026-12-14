@@ -38,6 +38,22 @@ PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
   28 skip the adapter check in reconcile           -> ..._reconcile_without_an_adapter_...
   29 keep an aware datetime from parse_event       -> ..._parse_event_stores_naive_utc
   30 auto-name the unique constraint in the model  -> ..._constraint_matches_the_migration
+  31 rebuild the schema from field names           -> ..._exactly_the_sealed_fields
+  32 drop the outcome_schema check from validate    -> ..._validate_rejects[no_schema]
+  33 drop the value-type clause                    -> ..._validate_rejects[schema_field_unknown_type]
+  34 drop the enum-values clause                   -> ..._validate_rejects[schema_enum_empty_values]
+  35 drop the names-agree check                    -> ..._validate_rejects[schema_pair_renamed]
+  36 drop the str check on the paired name         -> ..._validate_rejects[schema_pair_name_not_text]
+     (red by TypeError: every clause runs, so each must be total)
+  37 accept any text as a value type               -> ..._validate_rejects[schema_field_unknown_type]
+  38 accept non-text enum values                   -> ..._validate_rejects[schema_enum_value_not_text]
+  39 compare value names as sets, not in order     -> ..._validate_rejects[schema_pairs_reordered]
+  40 allow 'string' on a value field               -> ..._validate_rejects[schema_bool_typed_string]
+  41 drop the pairing check                        -> ..._validate_rejects[schema_quote_misplaced]
+  42 drop the quote's string-type clause           -> ..._validate_rejects[schema_quote_not_string]
+  43 drop the length check                         -> ..._validate_rejects[schema_last_quote_missing]
+  44 key-set helper always passes                  -> ..._validate_rejects[schema_values_on_bool]
+  45 drop the quote's key-set check                -> ..._validate_rejects[schema_quote_unknown_key]
 """
 import json
 import logging
@@ -52,7 +68,7 @@ from models import db
 from r6.actions import errors, models as action_models, voice
 from r6.actions.call_records import CallRecord, record_terminal_event
 from r6.actions.models import ProposedAction, _utcnow
-from r6.actions.playbooks import load_all
+from r6.actions.playbooks import load_all, outcome_schema
 from r6.actions.playbooks.render import render_call_script
 from r6.actions.rails import delegated_call, register_all
 from r6.actions.registry import _REGISTRY, get_executor
@@ -83,6 +99,7 @@ def _sealed_payload():
                          'source': d.source} for d in script.disclosures],
         'commitments': [],
         'outcome_fields': list(script.outcome_fields),
+        'outcome_schema': outcome_schema(load_all()['office-info']),
         'first_message': script.first_message,
         'agent_prompt': script.agent_prompt,
         'voicemail_message': script.voicemail_message,
@@ -162,11 +179,20 @@ def test_executor_hands_the_adapter_exactly_the_sealed_fields(rail, fake):
         'first_message': payload['first_message'],
         'agent_prompt': payload['agent_prompt'],
         'voicemail_message': payload['voicemail_message'],
-        'outcome_schema': {'fields': payload['outcome_fields']},
+        'outcome_schema': payload['outcome_schema'],
         'max_duration_s': 600,
         'metadata': {'action_id': 'act-1', 'attempt_id': 'attempt-1'},
         'idempotency_key': 'attempt-1',
     }
+    # The full sealed schema: types, enum values and quote siblings.
+    by_name = {f['name']: f for f in sent['outcome_schema']['fields']}
+    assert by_name['reached'] == {
+        'name': 'reached', 'type': 'enum',
+        'values': ['human', 'voicemail', 'ivr', 'none']}
+    assert by_name['answer_time'] == {'name': 'answer_time',
+                                      'type': 'datetime'}
+    assert by_name['answer_time_quote'] == {'name': 'answer_time_quote',
+                                            'type': 'string'}
 
 
 def test_without_public_base_url_the_call_is_not_configured(rail, fake,
@@ -333,6 +359,60 @@ def _setting(path, value):
     return edit
 
 
+def _schema_field(name, change):
+    """Change one field of the sealed schema, found by name, leaving every
+    other check passing."""
+    def edit(payload):
+        field = next(f for f in payload['outcome_schema']['fields']
+                     if f['name'] == name)
+        change(field)
+    return edit
+
+
+def _drop_schema_pair(name):
+    """Remove a field and its quote from the schema only, so the schema's
+    names disagree with outcome_fields while every field stays well typed."""
+    def edit(payload):
+        schema = payload['outcome_schema']
+        schema['fields'] = [f for f in schema['fields']
+                            if f['name'] not in (name, name + '_quote')]
+    return edit
+
+
+def _schema_fields(change):
+    """Rewrite the sealed schema's field list, leaving every other check
+    passing."""
+    def edit(payload):
+        schema = payload['outcome_schema']
+        schema['fields'] = change(schema['fields'])
+    return edit
+
+
+def _named(fields, name):
+    return next(i for i, f in enumerate(fields) if f['name'] == name)
+
+
+def _swap(fields, a, b):
+    """Swap the fields at two positions."""
+    fields = list(fields)
+    fields[a], fields[b] = fields[b], fields[a]
+    return fields
+
+
+def _set_pair(name, value, quote):
+    """Replace the field `name` and its quote, keeping the length."""
+    def change(fields):
+        i = _named(fields, name)
+        return fields[:i] + [value, quote] + fields[i + 2:]
+    return _schema_fields(change)
+
+
+def _swap_pairs(fields):
+    """The first two value-and-quote pairs in the other order: every quote
+    still follows its own field, but the names are out of plan order."""
+    return fields[2:4] + fields[0:2] + fields[4:]
+
+
 @pytest.mark.parametrize('edit', [
     _setting(('plan_version',), 2),
     _without(('contact',)),
@@ -342,12 +422,58 @@ def _setting(path, value):
     _setting(('voicemail_message',), ''),
     _setting(('outcome_fields',), 'reached'),
     _setting(('outcome_fields',), ['reached', 3]),
+    _without(('outcome_schema',)),
+    _setting(('outcome_schema', 'fields'), ['reached']),
+    _schema_field('answer_given', lambda f: f.pop('type')),
+    _schema_field('answer_given', lambda f: f.update(type='banana')),
+    _schema_field('answer_given', lambda f: f.update(name='')),
+    _schema_field('answer_given_quote', lambda f: f.pop('name')),
+    _schema_field('reached', lambda f: f.pop('values')),
+    _schema_field('reached', lambda f: f.update(values=[])),
+    _schema_field('reached', lambda f: f.update(values=['human', ''])),
+    _schema_field('reached', lambda f: f.update(values=['human', 3])),
+    _drop_schema_pair('answer_time'),
+    _schema_field('reached', lambda f: f.update(type='string')),
+    _schema_field('answer_given', lambda f: f.update(type='string')),
+    _schema_field('answer_given_quote', lambda f: f.update(type='bool')),
+    _schema_fields(lambda fs: [f for f in fs
+                               if not f['name'].endswith('_quote')]),
+    _schema_fields(lambda fs: fs[:-1]),
+    _schema_fields(lambda fs: _swap(fs, _named(fs, 'answer_given_quote'),
+                                    _named(fs, 'answer_time_quote'))),
+    _schema_fields(lambda fs: fs + [{'name': 'follow_up_quote',
+                                     'type': 'string'}]),
+    _schema_fields(_swap_pairs),
+    _schema_field('answer_given', lambda f: f.update(name=3)),
+    _set_pair('answer_given', {'name': 3, 'type': 'bool'},
+              {'name': '3_quote', 'type': 'string'}),
+    _set_pair('answer_given', None, None),
+    _set_pair('answer_given', {'name': 'renamed', 'type': 'bool'},
+              {'name': 'renamed_quote', 'type': 'string'}),
+    _schema_field('business_confirmed', lambda f: f.update(values=['yes'])),
+    _schema_field('answer_given', lambda f: f.update(note='x')),
+    _schema_field('answer_given_quote', lambda f: f.update(note='x')),
+    _setting(('outcome_schema', 'fields'), []),
     _setting(('limits', 'max_duration_s'), True),
     _setting(('limits', 'max_duration_s'), 0),
     _setting(('limits', 'max_duration_s'), '600'),
     _without(('limits',)),
 ], ids=['plan_version', 'no_contact', 'no_number', 'no_first_message',
         'no_prompt', 'no_voicemail', 'fields_not_list', 'field_not_text',
+        'no_schema', 'schema_field_not_object', 'schema_field_untyped',
+        'schema_field_unknown_type', 'schema_field_unnamed',
+        'schema_field_no_name', 'schema_enum_no_values',
+        'schema_enum_empty_values', 'schema_enum_blank_value',
+        'schema_enum_value_not_text',
+        'schema_names_disagree', 'schema_value_typed_string',
+        'schema_bool_typed_string',
+        'schema_quote_not_string', 'schema_quotes_missing',
+        'schema_last_quote_missing', 'schema_quote_misplaced',
+        'schema_extra_quote', 'schema_pairs_reordered',
+        'schema_name_not_text', 'schema_pair_name_not_text',
+        'schema_pair_not_objects', 'schema_pair_renamed',
+        'schema_values_on_bool', 'schema_value_unknown_key',
+        'schema_quote_unknown_key', 'schema_empty',
         'limit_bool', 'limit_zero', 'limit_text', 'no_limits'])
 def test_validate_rejects(rail, fake, edit):
     payload = _sealed_payload()

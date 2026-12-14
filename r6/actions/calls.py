@@ -71,7 +71,8 @@ from r6.actions import errors
 from r6.actions.contacts import DelegationContact
 from r6.actions.facts import FACT_RULES, DelegationFact
 from r6.actions.models import ProposedAction, _utcnow
-from r6.actions.playbooks import IDENTITY_TYPES, PREAMBLE_FACTS, load_all
+from r6.actions.playbooks import (IDENTITY_TYPES, PREAMBLE_FACTS, load_all,
+                                  outcome_field_names, outcome_schema)
 from r6.actions.playbooks.render import RenderError, render_call_script
 from r6.actions.routes import (_emergency_refusal_or_none, _error,
                                _tenant_or_none, actions_blueprint,
@@ -219,6 +220,7 @@ def _is_number(playbook, slot):
 
 
 def _plan(playbook, contact, facts, script):
+    schema = outcome_schema(playbook)
     disclosures = []
     for d in script.disclosures:
         item = {'slot': d.slot, 'label': d.label, 'value': d.value,
@@ -239,7 +241,13 @@ def _plan(playbook, contact, facts, script):
         'disclosures': disclosures,
         'commitments': [{'id': c.id, 'label': c.label}
                         for c in playbook.commitments],
-        'outcome_fields': list(script.outcome_fields),
+        # Both from the one schema. The rail's validate refuses a plan whose
+        # schema is not value field then its string `_quote`, pair after
+        # pair, with value names equal to outcome_fields in order, outcome
+        # types only on value fields, text values on every enum and no
+        # other keys.
+        'outcome_fields': outcome_field_names(schema),
+        'outcome_schema': schema,
         'first_message': script.first_message,
         'agent_prompt': script.agent_prompt,
         'voicemail_message': script.voicemail_message,
