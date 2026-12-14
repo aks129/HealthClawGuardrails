@@ -2,10 +2,9 @@
 adapter named by VOICE_PROVIDER (r6/actions/voice).
 
 The payload is the sealed call plan the person approved. execute() sends its
-number, first message, prompt, voicemail message, outcome field names and
-duration limit, plus
-the opaque action and attempt ids, and nothing else: no tenant data, no
-re-rendered text. A call never ends completed. One that connected to
+number, first message, prompt, voicemail message, sealed outcome_schema (as
+given, never rebuilt) and duration limit, plus the opaque action and attempt
+ids, and nothing else: no tenant data, no re-rendered text. A call never ends completed. One that connected to
 anything ends needs_review; one that never connected ends failed.
 
 Registered only when VOICE_PROVIDER is set, which it is not by default, so a
