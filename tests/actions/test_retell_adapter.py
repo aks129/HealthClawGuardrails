@@ -179,6 +179,25 @@ def test_preflight_refuses_a_webhook_off_public_base_url(http, webhook):
         'the agent webhook is not under PUBLIC_BASE_URL']
 
 
+@pytest.mark.parametrize('events,refused', [
+    ('absent', False), (None, False), ([], True),
+    (['call_started', 'call_ended'], True),
+    (['call_ended', 'call_analyzed'], False)])
+def test_preflight_webhook_events(http, events, refused):
+    """Unset (absent or null) is Retell's default, which includes
+    call_analyzed. A list set without it is refused."""
+    status, body = http.routes[('GET', '/get-agent/agent_fixture')]
+    body = dict(body)
+    if events == 'absent':
+        body.pop('webhook_events', None)
+    else:
+        body['webhook_events'] = events
+    http.routes[('GET', '/get-agent/agent_fixture')] = (status, body)
+    reasons = retell.RetellVoiceProvider().preflight()
+    assert reasons == (['the agent webhook does not receive call_analyzed']
+                       if refused else [])
+
+
 def test_preflight_fails_closed_without_a_key(http, monkeypatch):
     monkeypatch.delenv('RETELL_API_KEY')
     assert retell.RetellVoiceProvider().preflight() == [

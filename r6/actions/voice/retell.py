@@ -7,7 +7,9 @@ the call runs the configured agent with that LLM as its response engine.
 The prompt therefore stays inside what the person approved. No dynamic
 variable is sent at all; the opaque action, attempt and tenant ids travel
 as metadata, which Retell stores and returns in the signed webhook body but
-never puts in a prompt.
+never puts in a prompt. Retell holds each call's prompt, transcript and
+metadata under a signed Business Associate Agreement; the runbook says what
+an environment must check before real details go over the line.
 
 The per-call LLM has only end_call and press_digit, no knowledge base and
 no MCP server. The agent it runs under is the operator's, so preflight
@@ -83,7 +85,10 @@ def _now_ms():
 
 
 def _refuse():
-    """Nothing was sent, so nothing was dialled."""
+    """Nothing was sent, so nothing was dialled. Pinned by
+    test_a_schema_missing_a_quote_is_refused_before_any_request,
+    test_a_variable_in_sealed_text_is_refused_before_any_request and
+    test_a_failed_llm_create_dials_nothing."""
     return _ProviderTransportError(outcome_unknown=False)
 
 
@@ -181,6 +186,9 @@ class RetellVoiceProvider:
         webhook = agent.get('webhook_url') or ''
         if not webhook.startswith(base + '/'):
             reasons.append('the agent webhook is not under PUBLIC_BASE_URL')
+        # Unset (absent or null) defaults to call_started, call_ended and
+        # call_analyzed, per Retell's agent schema; only a list set without
+        # call_analyzed is refused.
         events = agent.get('webhook_events')
         if events is not None and 'call_analyzed' not in events:
             reasons.append('the agent webhook does not receive call_analyzed')
@@ -209,7 +217,9 @@ class RetellVoiceProvider:
         analysis = analysis_fields(outcome_schema)
 
         # The LLM is created before anything dials: any failure here,
-        # including a timeout, leaves nothing dialled.
+        # including a timeout, leaves nothing dialled
+        # (test_a_failed_llm_create_dials_nothing,
+        # test_a_timed_out_llm_create_is_never_sent).
         try:
             resp = _safe_request('POST', API + '/create-retell-llm',
                                  headers=self._headers(), json={
@@ -243,12 +253,14 @@ class RetellVoiceProvider:
             'idempotency_key': idempotency_key,
         })
         if resp.status_code not in (200, 201):
-            # A refusal (4xx) placed nothing. A server error may have.
+            # A refusal (4xx) placed nothing. A server error may have
+        # (test_a_refused_call_is_classified).
             raise _ProviderTransportError(
                 outcome_unknown=resp.status_code >= 500)
         call = _safe_json(resp)
         ref = call.get('call_id') if isinstance(call, dict) else None
-        # An empty ref is the rail's to judge: it may have dialled.
+        # An empty ref is the rail's to judge: it may have dialled
+        # (test_empty_provider_ref_is_failed_and_outcome_unknown).
         return PlacedCall(provider_ref=ref if isinstance(ref, str) else '')
 
     # --- webhooks and reconcile -----------------------------------------

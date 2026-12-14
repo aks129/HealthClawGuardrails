@@ -7,9 +7,12 @@ adapter's preflight checks the result before every call.
 
 ## Before a real person's details go over this line
 
-No Business Associate Agreement with Retell is in place. Until one is, call
-only numbers you control, with synthetic details. Retell stores each call's
-transcript, and each call's prompt in the per-call LLM described below.
+A Business Associate Agreement with Retell is signed. Retell stores each
+call's transcript, its metadata, and its prompt in the per-call LLM described
+below, all under that agreement. Before an environment places a call with a
+real person's details, confirm that its `RETELL_API_KEY` belongs to the
+account the agreement covers. Until that is confirmed, call only numbers you
+control, with synthetic details.
 
 ## How a call is placed
 
