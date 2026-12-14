@@ -9,6 +9,7 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop the fake's timestamp tolerance         -> ..._stale_timestamp_is_refused
   parse the body before verifying it          -> ..._bad_signature_..., ..._consumes_the_stream_...
   restore the legacy skip-when-empty ref check -> ..._empty_external_ref_..., ..._empty_provider_ref_...
+  drop the ref comparison                     -> ..._mismatched_action_id_...
   map voicemail to failed                     -> ..._disposition_sets_the_end_state
   bypass verdict_state                        -> ..._provider_completed_needs_review
   drop the unique constraint on action_id     -> ..._duplicate_terminal_webhook_...
@@ -114,9 +115,12 @@ def test_stale_timestamp_is_refused(client, fake):
     _unchanged(action_id)
 
 
-def test_signature_is_checked_over_the_bytes_received(client, fake):
+@pytest.mark.parametrize('mode', MODES)
+def test_signature_is_checked_over_the_bytes_received(client, monkeypatch,
+                                                      mode):
+    provider = _provider(monkeypatch, mode)
     action_id = _row(age=timedelta(minutes=1))
-    resp = _post(client, fake, _body(action_id))
+    resp = _post(client, provider, _body(action_id))
     assert resp.status_code == 200
     row = db.session.get(ProposedAction, action_id)
     assert row.status == 'needs_review'
@@ -163,6 +167,7 @@ def test_mismatched_action_id_changes_nothing(client, fake):
     resp = _post(client, fake, _body(other_id, ref='fake_ref_1'))
     assert resp.status_code == 404
     _unchanged(action_id)
+    _unchanged(other_id)
 
 
 def test_empty_external_ref_changes_nothing(client, fake):
