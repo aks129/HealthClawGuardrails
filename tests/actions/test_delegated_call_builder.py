@@ -32,7 +32,8 @@ both ..._no_executor_is_registered_for_the_kind and
 ..._an_approved_plan_fails_at_confirm red.
   let an unknown time zone raise             -> ..._an_unknown_time_zone_is_refused_not_crashed
   omit the quote fields from the schema      -> ..._seals_a_typed_outcome_schema,
-                                                ..._enum_outcome_seals_its_values
+                                                ..._enum_outcome_seals_its_values,
+                                                ..._every_playbook_has_one_outcome_list
   drop enum values from the schema           -> ..._seals_a_typed_outcome_schema,
                                                 ..._enum_outcome_seals_its_values
   put each quote before its field            -> ..._every_playbook_has_one_outcome_list
