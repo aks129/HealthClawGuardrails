@@ -268,6 +268,33 @@ def test_an_unattributed_refusal_has_no_tenant_and_shares_the_budget(
         + [access._BUDGET_DETAIL]
 
 
+def test_an_unattributed_row_is_returned_to_no_tenant(
+        app, client, tenant_id, tenant_headers, other_tenant_headers):
+    """A refusal row with no tenant is in neither tenant's audit search nor
+    export. A row of the tenant's own, written beside it, is, so the ids
+    are in the bodies and their absence means something.
+
+    MUTATION: let the search, or the export, also return rows with no
+    tenant -> red.
+    """
+    with app.test_request_context('/hook', method='POST'):
+        access.audit_unattributed_refusal(detail='hook refused: fixed')
+        audit(tenant=tenant_id, event_type='read', detail='tenant row')
+        db.session.commit()
+    stray = AuditEventRecord.query.filter_by(tenant_id=None).one().id
+    own = AuditEventRecord.query.filter_by(detail='tenant row').one().id
+
+    for headers in (tenant_headers, other_tenant_headers):
+        for path in ('/r6/fhir/AuditEvent?_count=200',
+                     '/r6/fhir/AuditEvent/$export'):
+            resp = client.get(path, headers=headers)
+            assert resp.status_code == 200, (path, resp.status_code)
+            body = resp.get_data(as_text=True)
+            assert stray not in body, path
+            if headers is tenant_headers:
+                assert own in body, path
+
+
 # ---------------------------------------------------------------------------
 # A limiter outage is not an exhausted budget: the refusal is still audited
 # ---------------------------------------------------------------------------

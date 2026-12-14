@@ -16,7 +16,7 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   catch AttributeError as malformed    -> ..._adapter_bug_is_not_a_client_error
   drop the audit row on a 409          -> ..._empty_external_ref_changes_nothing
   legacy skip-when-empty ref check     -> ..._empty_external_ref_..., ..._empty_provider_ref_...
-  drop the ref comparison              -> ..._mismatched_action_id_...
+  drop the ref comparison              -> ..._ref_that_is_not_the_stored_one_...
   map voicemail to failed              -> ..._disposition_sets_the_end_state
   bypass verdict_state                 -> ..._provider_completed_needs_review
   drop the unique constraint           -> ..._duplicate_terminal_webhook_...
@@ -237,7 +237,9 @@ def test_provider_other_than_the_configured_one_is_unknown(client, fake,
 
 # --- binding ---------------------------------------------------------------
 
-def test_mismatched_action_id_changes_nothing(client, fake):
+def test_a_ref_that_is_not_the_stored_one_changes_nothing(client, fake):
+    """The signed action id names a real action, but the provider's ref is
+    another call's. Nothing changes on either action."""
     action_id = _row(age=timedelta(minutes=1))
     other_id = _row(age=timedelta(minutes=1), ref='fake_ref_2')
     resp = _post(client, fake, _body(other_id, ref='fake_ref_1'))

@@ -116,7 +116,11 @@ review bot reads THIS file, so keep it current.)
    2. **Bound by the signed action id, kind and ref.** The action is looked
       up by the action id inside the signed body together with its kind,
       and the provider's ref in the event must be non-empty and equal to
-      the `external_ref` stored when the action was executed.
+      the `external_ref` stored when the action was executed. The PR names
+      the test that fails when that comparison is removed, and reports its
+      mutation. For the voice webhook that test is
+      `test_a_ref_that_is_not_the_stored_one_changes_nothing` in
+      `tests/actions/test_voice_webhook.py`.
    3. **The tenant comes from the stored action.** Every later read and
       write uses the stored row's `tenant_id`. A tenant in the body is only
       a cross-check: if it is empty or different, the event is refused
