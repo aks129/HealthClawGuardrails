@@ -30,6 +30,8 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop the audit on /outcome           -> ..._outcome_carries_no_callee_string
   drop the audit on /call-record       -> ..._call_record_needs_the_internal_secret
   accept a tenant token on /call-record -> ..._call_record_needs_the_internal_secret
+  drop the refusal audit on /call-record -> ..._refused_call_record_read_...
+  put the action id in the refusal detail -> ..._refused_call_record_read_...
 """
 import json
 import time
@@ -402,3 +404,27 @@ def test_call_record_needs_the_internal_secret(client, fake, monkeypatch):
     assert body['transcript'] == [{'role': 'callee', 'text': SENTINEL}]
     assert any(d == 'call record read' for d in _details())
     assert not any(SENTINEL in d for d in _details())
+
+
+def test_a_refused_call_record_read_leaves_one_audit_event(client, fake,
+                                                           monkeypatch):
+    """A tenant token sent to the secret-only read is refused and leaves
+    one row: outcome failure, a fixed detail, nothing from the request."""
+    monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', INTERNAL)
+    action_id = _recorded(client, fake, extracted={}, turns=[])
+    token = generate_step_up_token(TENANT)
+    agent = 'agent-sentinel-5150'
+    before = {r.id for r in AuditEventRecord.query.all()}
+    resp = client.get('/r6/actions/%s/call-record' % action_id, headers={
+        'X-Tenant-Id': TENANT, 'X-Step-Up-Token': token,
+        'Authorization': 'Bearer ' + token, 'X-Agent-Id': agent})
+    assert resp.status_code == 403
+    db.session.expire_all()
+    new = [r for r in AuditEventRecord.query.all() if r.id not in before]
+    assert len(new) == 1, [r.detail for r in new]
+    row = new[0]
+    assert (row.tenant_id, row.event_type, row.outcome, row.detail) == (
+        TENANT, 'read', 'failure', 'call record read refused; reason=no-secret')
+    assert row.resource_id is None
+    stored = ' '.join(str(value) for value in vars(row).values())
+    assert not [s for s in (action_id, token, agent) if s in stored]

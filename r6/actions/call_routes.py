@@ -31,13 +31,13 @@ from models import db
 from r6.access import Scope, audit, require_grant
 from r6.actions import voice
 from r6.actions.call_records import CallRecord, record_terminal_event
+from r6.actions.contacts import internal_only_preamble
 from r6.actions.models import ProposedAction
 from r6.actions.playbooks import load_all
 from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 from r6.actions.state import transition_action
 from r6.actions.verdicts import verdict_state
 from r6.audit import add_audit_event
-from r6.internal_auth import internal_secret_presented
 
 KIND = 'delegated-call'
 
@@ -241,11 +241,11 @@ def call_outcome(action_id):
 
 @actions_blueprint.route('/<action_id>/call-record', methods=['GET'])
 def call_record(action_id):
-    tenant = _tenant_or_none()
-    if tenant is None:
-        return _error(400, 'X-Tenant-Id header is required')
-    if not internal_secret_presented():
-        return _error(403, 'Forbidden')
+    # A refusal writes one bounded row with a fixed detail (#1131).
+    tenant, refusal = internal_only_preamble(
+        'call record read refused; reason=no-secret')
+    if refusal is not None:
+        return refusal
     action, record = _record_or_404(tenant, action_id)
     if record is None:
         return _error(404, 'No call record')
