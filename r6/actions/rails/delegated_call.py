@@ -21,7 +21,7 @@ from datetime import timedelta
 from r6.actions import errors, voice
 from r6.actions.call_records import record_terminal_event
 from r6.actions.models import _utcnow
-from r6.actions.playbooks import outcome_field_names
+from r6.actions.playbooks import OUTCOME_TYPES, outcome_field_names
 from r6.actions.rails import _ProviderTransportError, reconcile_needs_review
 from r6.actions.registry import ExecutionResult, register_executor
 
@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 #: asks the provider.
 RECONCILE_GRACE = timedelta(minutes=10)
 
+#: Types a sealed schema field may carry: an outcome type, or the string of
+#: a `<field>_quote` sibling.
+_FIELD_TYPES = OUTCOME_TYPES + ('string',)
+
 
 def _text(value):
     return isinstance(value, str) and bool(value)
@@ -38,7 +42,7 @@ def _text(value):
 
 def _field_ok(field):
     if not (isinstance(field, dict) and _text(field.get('name'))
-            and _text(field.get('type'))):
+            and field.get('type') in _FIELD_TYPES):
         return False
     if field['type'] == 'enum':
         values = field.get('values')
@@ -48,11 +52,13 @@ def _field_ok(field):
 
 
 def _outcome_schema_ok(schema, outcome_fields):
-    """The sealed extraction schema: a non-empty list of named, typed
-    fields, every enum with its values, naming the same outcome fields as
-    the plan, in order. Adapters read it as given; nothing here fills it
-    in."""
+    """The sealed extraction schema: a non-empty list of fields, each with a
+    text name and a known type, every enum with a non-empty list of text
+    values, naming the same outcome fields as the plan, in order. Adapters
+    read it as given; nothing here fills it in."""
     fields = schema.get('fields') if isinstance(schema, dict) else None
+    # Order matters: outcome_field_names reads f['name'] unguarded, so the
+    # field checks must pass before it runs.
     return (isinstance(fields, list) and bool(fields)
             and all(_field_ok(f) for f in fields)
             and outcome_field_names(schema) == outcome_fields)

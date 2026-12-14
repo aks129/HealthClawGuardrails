@@ -44,6 +44,9 @@ PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
   34 drop the enum-values clause                   -> ..._validate_rejects[schema_enum_no_values]
   35 drop the names-agree check                    -> ..._validate_rejects[schema_names_disagree]
   36 drop the name clause                          -> ..._validate_rejects[schema_field_no_name]
+     (red by KeyError: outcome_field_names reads f['name'] unguarded)
+  37 accept any text as a field type               -> ..._validate_rejects[schema_field_unknown_type]
+  38 accept non-text enum values                   -> ..._validate_rejects[schema_enum_value_not_text]
 """
 import json
 import logging
@@ -381,11 +384,13 @@ def _drop_schema_pair(name):
     _without(('outcome_schema',)),
     _setting(('outcome_schema', 'fields'), ['reached']),
     _schema_field('answer_given', lambda f: f.pop('type')),
+    _schema_field('answer_given', lambda f: f.update(type='banana')),
     _schema_field('answer_given', lambda f: f.update(name='')),
     _schema_field('answer_given_quote', lambda f: f.pop('name')),
     _schema_field('reached', lambda f: f.pop('values')),
     _schema_field('reached', lambda f: f.update(values=[])),
     _schema_field('reached', lambda f: f.update(values=['human', ''])),
+    _schema_field('reached', lambda f: f.update(values=['human', 3])),
     _drop_schema_pair('answer_time'),
     _setting(('outcome_schema', 'fields'), []),
     _setting(('limits', 'max_duration_s'), True),
@@ -395,8 +400,10 @@ def _drop_schema_pair(name):
 ], ids=['plan_version', 'no_contact', 'no_number', 'no_first_message',
         'no_prompt', 'no_voicemail', 'fields_not_list', 'field_not_text',
         'no_schema', 'schema_field_not_object', 'schema_field_untyped',
-        'schema_field_unnamed', 'schema_field_no_name', 'schema_enum_no_values',
+        'schema_field_unknown_type', 'schema_field_unnamed',
+        'schema_field_no_name', 'schema_enum_no_values',
         'schema_enum_empty_values', 'schema_enum_blank_value',
+        'schema_enum_value_not_text',
         'schema_names_disagree', 'schema_empty',
         'limit_bool', 'limit_zero', 'limit_text', 'no_limits'])
 def test_validate_rejects(rail, fake, edit):

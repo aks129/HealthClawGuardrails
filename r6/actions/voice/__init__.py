@@ -66,8 +66,15 @@ class VoiceProvider(Protocol):
                    agent_prompt: str, voicemail_message: str,
                    outcome_schema: dict,
                    max_duration_s: int, metadata: dict,
-                   idempotency_key: str) -> PlacedCall: ...
-    # raises r6.actions.rails._ProviderTransportError on a transport failure
+                   idempotency_key: str) -> PlacedCall:
+        """Place one call. `outcome_schema` is the sealed plan's
+        `{'fields': [...]}`: each field a dict with `name` and `type` (one
+        of `enum`, `datetime`, `bool`, `string`), an enum also with
+        `values`, a list of text. Every outcome field is followed by its
+        `<field>_quote` string sibling. Send it as given; never add to it.
+        Raises r6.actions.rails._ProviderTransportError on a transport
+        failure."""
+        ...
 
     def verify_webhook(self, headers: Mapping[str, str],
                        raw_body: bytes) -> bool: ...

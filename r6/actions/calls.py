@@ -188,8 +188,10 @@ def _plan(playbook, contact, facts, script):
         'disclosures': disclosures,
         'commitments': [{'id': c.id, 'label': c.label}
                         for c in playbook.commitments],
-        # Both from the one schema. The rail's validate refuses a plan
-        # whose two lists disagree, so a hand-edited payload cannot dial.
+        # Both from the one schema. The rail's validate refuses a plan whose
+        # schema is malformed (a field without a text name, an unknown type,
+        # an enum without text values) or whose names differ from
+        # outcome_fields.
         'outcome_fields': outcome_field_names(schema),
         'outcome_schema': schema,
         'first_message': script.first_message,
