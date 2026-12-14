@@ -232,6 +232,42 @@ def test_refusal_audits_are_bounded_per_client(app, client, tenant_id,
     assert len(_new_rows(before)) == 5, 'one client spent another\'s budget'
 
 
+def test_an_unattributed_refusal_has_no_tenant_and_shares_the_budget(
+        app, tenant_id, monkeypatch):
+    """audit_unattributed_refusal writes a failure row with no tenant and
+    the caller's fixed detail, under the same per-client budget as every
+    other refusal: a step-up refusal and an unattributed one spend it
+    together.
+
+    MUTATION: give it a budget key of its own -> 4 refusal rows, no budget
+    row.
+    """
+    monkeypatch.setattr(access, '_REFUSAL_AUDIT_BUDGET', 3)
+    before = {r.id for r in _rows()}
+    ip = {'REMOTE_ADDR': '198.51.100.23'}
+    with app.test_request_context('/hook', method='POST', environ_base=ip):
+        access.audit_unattributed_refusal(detail='hook refused: fixed')
+        access.audit_unattributed_refusal(detail='hook refused: fixed')
+    with app.test_client() as client:
+        client.post('/r6/fhir/$share-bundle', json={},
+                    headers={'X-Tenant-Id': tenant_id}, environ_base=ip)
+    with app.test_request_context('/hook', method='POST', environ_base=ip):
+        access.audit_unattributed_refusal(detail='hook refused: fixed')
+        access.audit_unattributed_refusal(detail='hook refused: fixed')
+
+    new = _new_rows(before)
+    unattributed = [r for r in new if r.tenant_id is None]
+    assert sorted(r.detail for r in new) == sorted(
+        ['hook refused: fixed'] * 2
+        + ['step-up refused (absent) at r6.share_bundle: '
+           'Step-up token required', access._BUDGET_DETAIL]), [
+        r.detail for r in new]
+    assert all(r.outcome == 'failure' and r.event_type == 'create'
+               for r in new)
+    assert [r.detail for r in unattributed] == ['hook refused: fixed'] * 2 \
+        + [access._BUDGET_DETAIL]
+
+
 # ---------------------------------------------------------------------------
 # A limiter outage is not an exhausted budget: the refusal is still audited
 # ---------------------------------------------------------------------------

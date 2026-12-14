@@ -46,11 +46,20 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop the tenant filter and its check  -> ..._event_naming_no_tenant_changes_nothing, ...another_tenant...
   leave the tenant out of place_call    -> test_delegated_call_rail ..._exactly_the_sealed_fields
   drop the refusal audit on /call-record -> ..._refused_call_record_read_...
+  accept a negation as a no             -> ..._bool_quote_must_carry_the_value
+  drop negations from the turn check    -> ..._bool_quote_must_carry_the_value
+  drop the success-path audit row       -> ..._terminal_event_leaves_a_phi_free_audit_event
+  stub COMMON_OUTCOME, change a copied type -> ..._common_types_agree_with_their_owner
+  stub verdict_state, change NEVER_COMPLETES -> ..._verdict_state_agrees_with_its_owner
+  define verdict_state in another module -> ..._verdict_state_agrees_with_its_owner
+  move OWNERS_DUE into the past         -> both ..._agree_with_their_owner / its_owner
+  drop a field from the copied types    -> ..._common_types_name_the_playbook_fields
   put the action id in the refusal detail -> ..._refused_call_record_read_...
 """
 import json
 import time
-from datetime import timedelta
+from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 from flask import request as flask_request
@@ -311,6 +320,20 @@ def test_duplicate_terminal_webhook_records_and_moves_once(client, fake):
         action_id=action_id, to_status='needs_review').count() == 1
 
 
+def test_terminal_event_leaves_a_phi_free_audit_event(client, fake):
+    """The success path is audited: one AuditEvent on the action, in its
+    tenant, whose detail names the disposition and nothing the call said."""
+    action_id = _row(age=timedelta(minutes=1))
+    assert _post(client, fake, _body(action_id)).get_json() == {
+        'ok': True, 'advanced': True}
+    rows = AuditEventRecord.query.filter_by(resource_id=action_id,
+                                            outcome='success').all()
+    assert [(r.tenant_id, r.event_type, r.detail) for r in rows] == [
+        (TENANT, 'create', 'call ended; disposition=human; '
+                           'duration_s=unknown')]
+    assert not any(SENTINEL in d for d in _details())
+
+
 # --- the two reads ---------------------------------------------------------
 
 def _recorded(client, fake, extracted, turns):
@@ -369,6 +392,13 @@ def _outcome(client, fake, extracted, callee):
     (True, 'we', 'We are open today.', False),             # no polarity
     (True, 'no', 'No, we are closed today.', False),       # contradicts
     (True, 'yes', 'Yes. Actually no, we are closed.', False),  # both said
+    (False, 'nope', 'Nope, we are closed today.', True),
+    (False, 'nah', 'Nah, not today.', True),
+    # A negation is not an answer: "don't know" and "can't say" say neither.
+    (False, "don't know", "I don't know if we can advise that.", False),
+    (False, "can't say", "I can't say, you would need to ask.", False),
+    (False, 'not', 'We are not sure.', False),
+    (True, 'yes', "Yes, but we can't today.", False),  # negation in the turn
 ])
 def test_bool_quote_must_carry_the_value(client, fake, value, quote, turn,
                                          confirmed):
@@ -433,6 +463,9 @@ M15 = '2026-12-15T15:15:00'
     (AM, 'Tuesday at 3:15 am', False),          # 3:15 is not 3:00
     (M15, 'Tuesday at 3:20 pm', False),         # 3:20 is not 3:15
     (PM, 'Tuesday at 4 in the afternoon', False),
+    # Known limit, pinned so it stays visible: any number that equals the
+    # day of the month reads as the day, whatever it counts.
+    (PM, '3 pm, we have 15 people', True),
 ])
 def test_datetime_quote_must_carry_the_value(client, fake, value, quote,
                                              confirmed):
@@ -501,7 +534,7 @@ def test_a_refused_call_record_read_leaves_one_audit_event(client, fake,
     assert not [s for s in (action_id, token, agent) if s in stored]
 
 
-# --- review round 3 ---------------------------------------------------------
+# --- refusals are bounded; a settled action is not moved -------------------
 
 def test_refused_webhooks_are_audited_under_the_client_budget(client, fake,
                                                               monkeypatch):
@@ -606,7 +639,7 @@ def test_outcome_says_which_case_applies(client, fake, change, evaluation):
     assert ('answer_given' in body['confirmed']) is (evaluation == 'evaluated')
 
 
-# --- review round 5 ---------------------------------------------------------
+# --- the signed tenant binds; the callee's zone; copies agree with owners --
 
 def test_event_naming_another_tenant_changes_nothing(client, fake):
     """The tenant travels in the signed metadata; an event that names
@@ -634,22 +667,49 @@ def test_aware_value_is_read_in_the_callee_zone(client, fake):
     assert body['confirmed'] == {'answer_time': '2026-12-15T15:00:00-05:00'}
 
 
+#: The owners of the two copies below are due by this day. Past it, a guard
+#: whose owner is still missing fails rather than skips, so a copy cannot
+#: outlive its owner landing under another name.
+OWNERS_DUE = date(2027, 2, 15)
+
+
+def _owner_missing(issue):
+    if date.today() > OWNERS_DUE:
+        pytest.fail('%s: the owner has not landed by %s. Point this guard at '
+                    'it, or move OWNERS_DUE with a reason.' % (issue, OWNERS_DUE))
+    pytest.skip('owner has not landed (%s)' % issue)
+
+
+def test_copied_common_types_name_the_playbook_fields():
+    """Live today: the copy's field names are the playbook module's."""
+    from r6.actions import playbooks
+    from r6.actions.call_routes import _COMMON_TYPES
+    assert tuple(_COMMON_TYPES) == playbooks.COMMON_OUTCOME_FIELDS
+
+
 def test_copied_common_types_agree_with_their_owner():
     """#1258: the playbook module will own these types."""
     from r6.actions import playbooks
     from r6.actions.call_routes import _COMMON_TYPES
     owner = getattr(playbooks, 'COMMON_OUTCOME', None)
     if owner is None:
-        pytest.skip('COMMON_OUTCOME has not landed (#1258)')
+        _owner_missing('#1258')
     assert _COMMON_TYPES == {name: kind for name, (kind, _values)
                              in owner.items()}
 
 
 def test_copied_verdict_state_agrees_with_its_owner():
-    """#1256: the state module will own verdict_state."""
+    """#1256: the state module will own verdict_state. A definition anywhere
+    else in r6/ means it landed under another name, which fails at once."""
     from r6.actions import state, verdicts
     if not hasattr(state, 'verdict_state'):
-        pytest.skip('verdict_state has not landed in r6.actions.state (#1256)')
+        root = Path(verdicts.__file__).resolve().parents[1]
+        elsewhere = [str(p) for p in root.rglob('*.py')
+                     if p.name != 'verdicts.py'
+                     and 'def verdict_state' in p.read_text()]
+        assert not elsewhere, ('verdict_state landed outside r6.actions.state;'
+                               ' point this guard at it: %s' % elsewhere)
+        _owner_missing('#1256')
     assert state.NEVER_COMPLETES == verdicts.NEVER_COMPLETES
     for kind in ('delegated-call', 'sms'):
         for status in ('completed', 'needs_review', 'failed'):

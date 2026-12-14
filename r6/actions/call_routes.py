@@ -68,11 +68,14 @@ _COMMON_TYPES = {'reached': 'enum', 'business_confirmed': 'bool',
 FLAGS = ('disclosed_before_business_confirmed', 'disclosed_on_voicemail',
          'keypad_matches_disclosure')
 
-#: Words that say yes or no. "t" is what a contraction such as "can't"
-#: leaves after normalizing.
+#: Answer words: a quote states a boolean only with one of these.
 _YES = frozenset({'yes', 'yeah', 'yep', 'yup', 'correct', 'absolutely',
                   'definitely'})
-_NO = frozenset({'no', 'nope', 'not', 'never', 'cannot', 't'})
+_NO = frozenset({'no', 'nope', 'nah'})
+#: Negations. Never an answer ("don't know" says neither), but a turn that
+#: has one cannot confirm a yes. "t" is what a contraction such as "can't"
+#: leaves after normalizing.
+_NEGATIONS = frozenset({'not', 'never', 'cannot', 't'})
 #: Words that put an hour said on a 12-hour clock in its half of the day.
 _AM = frozenset({'am', 'morning'})
 _PM = frozenset({'pm', 'afternoon', 'evening', 'noon', 'tonight'})
@@ -80,7 +83,7 @@ _WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
              'saturday', 'sunday')
 
 
-def _refuse(status, provider, reason):
+def _refuse(status, reason):
     """Audit a refused webhook with a fixed reason: no body, no ids from
     it, no tenant, since nothing in it has been trusted. Bounded per
     client, so a loop of forged posts cannot grow the audit table."""
@@ -99,18 +102,23 @@ def voice_callback(provider):
     # verification fails here rather than passing over what is left.
     raw = request.get_data(cache=True)
     if not adapter.verify_webhook(dict(request.headers), raw):
-        return _refuse(401, adapter.name, 'bad signature')
+        return _refuse(401, 'bad signature')
     try:
         event = adapter.parse_event(raw)
     except ValueError:   # the protocol's malformed body; anything else is a bug
-        return _refuse(400, adapter.name, 'malformed body')
+        return _refuse(400, 'malformed body')
 
+    # One signing secret serves every tenant, so the signature says the
+    # provider sent this, not for whom. A leaked secret therefore lets
+    # anyone forge an event for any tenant whose action id and provider ref
+    # they know; the tenant, id and ref checks below bind an honest event,
+    # they do not stop a holder of the secret. Rotate it on any suspicion.
     action = (ProposedAction.query.filter_by(
         id=event.metadata_action_id, kind=KIND,
         tenant_id=event.metadata_tenant_id).first()
         if event.metadata_action_id and event.metadata_tenant_id else None)
     if action is None or not event.provider_ref:
-        return _refuse(404, adapter.name, 'unbound')
+        return _refuse(404, 'unbound')
     if not action.external_ref:
         # The provider called back before the ref was stored. It retries;
         # each try leaves a row, so a retry that never lands is visible.
@@ -121,7 +129,7 @@ def voice_callback(provider):
         db.session.commit()
         return _error(409, 'Not ready')
     if action.external_ref != event.provider_ref:
-        return _refuse(404, adapter.name, 'unbound')
+        return _refuse(404, 'unbound')
     if not event.terminal:
         return jsonify({'ok': True, 'note': 'non-terminal event ignored'}), 200
 
@@ -140,7 +148,8 @@ def voice_callback(provider):
     # there first. The record is kept; the state is not moved, and the
     # answer and the trail say so. A retry could not change that, so this
     # is not a 409.
-    status = ProposedAction.query.filter_by(id=action.id).one().status
+    status = ProposedAction.query.filter_by(
+        id=action.id, tenant_id=action.tenant_id).one().status
     add_audit_event('update', resource_type='ProposedAction',
                     resource_id=action.id, tenant_id=action.tenant_id,
                     agent_id='voice:%s' % adapter.name, outcome='failure',
@@ -204,9 +213,10 @@ def _times(words):
 
 
 def _bool_carried(value, quote, turn):
-    """The quote says the value (a yes for true, a no for false), and the
-    turn it came from never says the other."""
-    want, other = (_YES, _NO) if value else (_NO, _YES)
+    """The quote says the value with an answer word (a yes for true, a no
+    for false), and the turn it came from never says the other: no "no"
+    and no negation beside a yes, no yes beside a no."""
+    want, other = (_YES, _NO | _NEGATIONS) if value else (_NO, _YES)
     return bool(want & set(_tokens(quote))) and not other & set(_tokens(turn))
 
 

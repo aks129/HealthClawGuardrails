@@ -999,7 +999,7 @@ class AuditAssertionError(AssertionError):
 
 def audit(
     *,
-    tenant: Tenant | str,
+    tenant: Tenant | str | None,
     event_type: str,
     resource_type: str | None = None,
     resource_id: str | None = None,

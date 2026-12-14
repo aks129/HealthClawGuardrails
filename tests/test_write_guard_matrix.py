@@ -514,7 +514,11 @@ MATRIX: tuple = (
              "parameter. Fail-closed when the signing secret is unset. "
              "The action is bound by the action id and the tenant the "
              "signed body returns from the call's metadata, cross-checked "
-             "with the provider's ref.",
+             "with the provider's ref. No step-up: the caller is the "
+             "provider, not a person or an agent, and holds no tenant "
+             "token; the signature is its credential. One signing secret "
+             "serves every tenant, so a leaked secret forges events for "
+             "any tenant whose action id and ref are known.",
     ),
     Row(
         id="fasten-webhook",
