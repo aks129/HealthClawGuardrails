@@ -24,6 +24,8 @@ mutation named against several tests was run once per test.
   every will-not line shown whatever the prompt  -> ..._a_will_not_line_whose_rule_is_gone_...
   the card's will-not loop omitted               -> ..._every_will_not_line_is_a_rule_...
   the no-limits line dropped                     -> ..._a_prompt_with_none_of_the_limits_...
+  "only ask and listen" shown whatever the prompt -> ..._without_the_agree_rule_...
+  the in-flight check narrowed to 'executing'    -> ..._a_second_call_in_flight_...[unknown]
   the number shown only grouped                  -> ..._the_card_shows_every_disclosure_...
   the dialled claim kept after a lost race       -> ..._loses_the_race_claims_only_...
   the generic callback resolves any kind         -> ..._the_generic_callback_cannot_resolve_...
@@ -259,6 +261,7 @@ def test_the_card_shows_every_disclosure_and_the_prompt(
     assert plan['agent_prompt'] in page
     assert plan['first_message'] in page
     assert 'It will only ask and listen.' in page
+    assert 'it ends waiting for your review; it is never marked done' in page
     with app.app_context():
         detail = ' '.join(r.detail or '' for r in AuditEventRecord.query
                           .filter_by(tenant_id=tenant_id).all())
@@ -348,6 +351,30 @@ def test_a_prompt_with_none_of_the_limits_says_so(app, prompt):
     assert '<ul></ul>' not in page
 
 
+def test_without_the_agree_rule_the_card_does_not_say_listen_only(app):
+    import types
+    from flask import render_template
+    from r6.actions.review import AGREE_ONLY_TO_LISTED, _call_card
+    from r6.actions.playbooks.render import CALL_RULES
+    assert AGREE_ONLY_TO_LISTED in CALL_RULES
+
+    def card(prompt):
+        action = types.SimpleNamespace(expires_at=None, payload={
+            'contact': {}, 'disclosures': [], 'commitments': [],
+            'agent_prompt': prompt})
+        with app.test_request_context():
+            return html.unescape(render_template(
+                '_call_plan_card.html', kind_label='Call',
+                call=_call_card(action)))
+
+    assert 'Nothing. It will only ask and listen.' in card(CALL_RULES)
+    for prompt in (CALL_RULES.replace(AGREE_ONLY_TO_LISTED, ''), None):
+        page = card(prompt)
+        assert 'It will only ask and listen' not in page
+        assert ("This plan's instructions do not limit what it may\n"
+                "      agree to.") in page
+
+
 def test_a_will_not_line_whose_rule_is_gone_is_not_shown():
     from r6.actions.review import WILL_NOT, _will_not
     prompt = '\n'.join(r for _, rules in WILL_NOT for r in rules)
@@ -416,11 +443,18 @@ def test_outside_hours_at_confirm_is_refused(client, app, tenant_id,
              'outside_calling_hours')
 
 
+@pytest.mark.parametrize('first_ends', ['executing', 'unknown'])
 def test_a_second_call_in_flight_is_refused(client, app, tenant_id,
-                                            auth_headers, stub):
-    stub.result = ExecutionResult(status='executing', provider_ref='call-1')
-    first = _call(client, auth_headers, _seed(app, tenant_id))
-    assert first.status_code == 200, first.get_data(as_text=True)
+                                            auth_headers, stub, first_ends):
+    # 'unknown': the provider may have dialled and nobody knows the outcome.
+    stub.result = (
+        ExecutionResult(status='executing', provider_ref='call-1')
+        if first_ends == 'executing' else
+        ExecutionResult(status='failed', error=errors.PROVIDER_ERROR,
+                        outcome_unknown=True))
+    first_id = _staged(client, auth_headers, _seed(app, tenant_id))
+    _confirm(client, auth_headers, first_id)
+    assert _row(app, first_id).status == first_ends
     action_id = _staged(client, auth_headers,
                         _seed(app, tenant_id, number=OTHER_NUMBER))
     resp = _confirm(client, auth_headers, action_id)

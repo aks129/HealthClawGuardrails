@@ -42,8 +42,12 @@
     <p class="fw-bold mb-2">What the assistant may agree to</p>
     {% if call.commitments %}
     <ul>{% for c in call.commitments %}<li>{{ c }}</li>{% endfor %}</ul>
-    {% else %}
+    {% elif call.agrees_only_to_listed %}
+    {# Only when the prompt carries review.AGREE_ONLY_TO_LISTED. #}
     <p>Nothing. It will only ask and listen.</p>
+    {% else %}
+    <p id="no-agree-limit">This plan's instructions do not limit what it may
+      agree to. Read the instructions below before approving.</p>
     {% endif %}
 
     <p class="fw-bold mb-2">What it will not do</p>
@@ -55,9 +59,13 @@
     <p id="no-usual-limits">This plan's instructions carry none of the usual
       limits. Read the instructions below before approving.</p>
     {% endif %}
+    {# The second sentence is the NEVER_COMPLETES rule (r6/actions/state.py),
+       pinned by test_a_direct_completed_raises and the needs_review tests in
+       tests/actions/test_delegated_call_gate.py. #}
     <p class="text-muted">
-      These are instructions to an AI voice agent, not guarantees. You get
-      the call's outcome to read afterwards.
+      These are instructions to an AI voice agent, not guarantees. However
+      the call goes, it ends waiting for your review; it is never marked done
+      on its own.
     </p>
 
     <p class="fw-bold mb-2">Exactly what it is sent</p>

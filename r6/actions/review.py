@@ -267,6 +267,12 @@ WILL_NOT = (
 )
 
 
+#: The prompt rule behind "It will only ask and listen" when a plan lists
+#: nothing it may agree to.
+AGREE_ONLY_TO_LISTED = (
+    'Never agree to anything not listed under "You may agree to".')
+
+
 def _will_not(agent_prompt):
     prompt = agent_prompt if isinstance(agent_prompt, str) else ''
     return [line for line, rules in WILL_NOT
@@ -289,6 +295,8 @@ def _call_card(action):
         'name_in_opening': _name_in_opening(disclosures,
                                             plan.get('first_message')),
         'will_not': _will_not(plan.get('agent_prompt')),
+        'agrees_only_to_listed': isinstance(plan.get('agent_prompt'), str)
+        and AGREE_ONLY_TO_LISTED in plan['agent_prompt'],
         'commitments': [c.get('label') for c in plan.get('commitments') or []
                         if isinstance(c, dict)],
         'first_message': plan.get('first_message'),
@@ -562,7 +570,10 @@ def review_form(action_id):
     if action.kind == 'delegated-call' and not internal_secret_presented():
         # The card shows the person's name, callback number and the number
         # called. The write token above is the proposing agent's too; only
-        # the login-gated approval relay holds the secret.
+        # the login-gated approval relay holds the secret. That relay is the
+        # out-of-repo approval surface, which must send X-Internal-Secret
+        # on this GET for this kind. Without it this fails closed (401): an
+        # approval page for a call breaks rather than leaks.
         return _error(401, 'This request can be opened only from the '
                            'approval page.')
 
