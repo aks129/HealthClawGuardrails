@@ -25,10 +25,17 @@ most one row per request, and its requests are bounded only by the
 blueprint's request rate limit (rate_limit_middleware). A refusal of the
 grant itself is audited by the kernel, under the kernel's budget.
 
-The payload holds the person's details and the number, so no
-agent-facing read returns it: ProposedAction.to_dict() gives a tenant
-token the summary, the slot names and their sources, nothing more. This
-route answers with that same shape.
+The payload holds the person's details and the number.
+ProposedAction.to_dict() gives a tenant token the summary, the slot names
+and their sources, nothing more. Pinned for this route's answer, the
+status GET, and the commit and confirm answers. The review page is not
+covered here; it gets its section for this kind with the approval card.
+
+The route refuses every proposal (503 calls_not_enabled) while CARD_READY
+is False. A person must see the plan's values on the approval card before
+anything can approve or dial it, and that card ships separately, with the
+confirm re-checks. CARD_READY is a constant, not a setting, so no
+deployment can open the route before that change lands.
 
 Nothing here dials. The kind's rail (r6/actions/rails/delegated_call.py)
 registers only when VOICE_PROVIDER is set. Unset, no executor exists and an
@@ -67,6 +74,11 @@ MAX_DURATION_S = 600
 #: Loaded once, at import. A file that fails the schema fails boot.
 PLAYBOOKS = load_all()
 
+#: False until the approval card shows this kind's values and confirm
+#: re-checks the contact, the hours and the caps. The change that adds
+#: those sets it True. Deliberately not an environment variable.
+CARD_READY = False
+
 #: The calling window, in the office's own time zone: Monday to Saturday,
 #: from 09:00 up to 17:00.
 CALLING_DAYS = frozenset(range(6))
@@ -85,10 +97,18 @@ def _env_set(name):
     return frozenset(v.strip() for v in raw.split(',') if v.strip())
 
 
-def next_window_opens(now_utc, tz):
-    """None if `now_utc` is inside the calling window in `tz`, else the
+def _zone_or_none(name):
+    """The ZoneInfo for `name`, or None if it is not a known zone."""
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return None
+
+
+def next_window_opens(now_utc, zone):
+    """None if `now_utc` is inside the calling window in `zone`, else the
     local moment the next window opens."""
-    local = now_utc.astimezone(ZoneInfo(tz))
+    local = now_utc.astimezone(zone)
     day = local.date()
     if local.weekday() in CALLING_DAYS:
         if WINDOW_OPENS <= local.time() < WINDOW_CLOSES:
@@ -182,6 +202,10 @@ def propose_call():
     require_grant(scope=Scope.WRITE, tenant=tenant, absent_status=401,
                   rejected_status=401)
     require_open_tenant(tenant)
+    if not CARD_READY:
+        return _refused(tenant, 'card_not_ready', 503,
+                        'Calls are not available yet: the approval page '
+                        'for them is not built.', errors.CALLS_NOT_ENABLED)
     # Fails closed: unset means no tenant may stage a call.
     if tenant.id not in _env_set('DELEGATED_CALLS_TENANTS'):
         return _refused(tenant, 'calls_not_enabled', 503,
@@ -216,13 +240,13 @@ def propose_call():
         return _refused(tenant, 'contact_not_allowlisted', 422,
                         'This number is not one this server may call.',
                         errors.CONTACT_NOT_ALLOWLISTED)
-    try:
-        opens = next_window_opens(_now(), contact.tz)
-    except (ZoneInfoNotFoundError, ValueError, OSError):
+    zone = _zone_or_none(contact.tz)
+    if zone is None:
         # The store checks the zone on save; this row outlived its zone.
         return _refused(tenant, 'contact_time_zone_unknown', 422,
                         "This contact's time zone is not recognized. The "
                         'person must save it again.', errors.PAYLOAD_INVALID)
+    opens = next_window_opens(_now(), zone)
     if opens is not None:
         return _refused(tenant, 'outside_calling_hours', 422,
                         'Calls go out Monday to Saturday, 9 to 5 in the '
