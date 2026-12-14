@@ -1,0 +1,14 @@
+{
+  "llm_id": "llm_stored",
+  "version": 2,
+  "is_published": false,
+  "model_config": {"model": "gpt-4.1"},
+  "general_prompt": "Placeholder. Each call runs its own LLM.",
+  "begin_message": "",
+  "start_speaker": "user",
+  "general_tools": [{"type": "end_call", "name": "end_call", "description": "End the call."}],
+  "states": null,
+  "mcps": null,
+  "knowledge_base_ids": [],
+  "last_modification_timestamp": 1765650000000
+}

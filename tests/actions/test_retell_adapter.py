@@ -1,0 +1,374 @@
+"""The Retell voice adapter, against HTTP fixtures. No test reaches the
+network: every request goes to a router that answers from
+tests/fixtures/retell/ and fails on anything it does not know.
+
+The fixtures follow Retell's published API schema. The account they were
+checked against holds no agent, LLM or call yet, so these bodies are shaped
+from the schema, not recorded from it.
+
+Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
+  skip the tool / knowledge-base / memory checks -> ..._refuses_an_agent_with_...
+  skip the webhook URL check                  -> ..._refuses_a_webhook_off_public_base_url
+  send the prompt as a dynamic variable       -> ..._uses_a_per_call_llm_not_a_template
+  omit the quote fields                       -> ..._carries_a_quote_for_every_field
+  read the wrong header                       -> ..._the_sdk_test_vector
+  add a field from the tenant                 -> ..._sends_only_the_sealed_fields
+"""
+import copy
+import hashlib
+import hmac
+import json
+from pathlib import Path
+
+import pytest
+
+from r6.actions import voice
+from r6.actions.rails import _ProviderTransportError
+from r6.actions.voice import retell
+
+FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures' / 'retell'
+BASE = 'https://staging.example.test'
+TO = '+14125550177'
+
+# Retell's own SDK test vector (retell-python-sdk, tests/test_webhook_auth.py
+# at bfc5712): the docs page describes the scheme but prints no vector.
+SDK_BODY = b'{"event":"call_ended"}'
+SDK_KEY = 'test-api-key'
+SDK_TIMESTAMP = 1_700_000_000_000
+SDK_DIGEST = '07024cabe7dd8f6d1c6e4a8324ca92c812e6ad4a7ee506c04f7e462e3321823e'
+
+#: What the builder seals for office-info: each field typed, each with its
+#: quote sibling.
+OUTCOME_SCHEMA = {'fields': [
+    {'name': 'answer_given', 'type': 'bool'},
+    {'name': 'answer_given_quote', 'type': 'string'},
+    {'name': 'answer_time', 'type': 'datetime'},
+    {'name': 'answer_time_quote', 'type': 'string'},
+    {'name': 'reached', 'type': 'enum',
+     'values': ['human', 'voicemail', 'ivr', 'none']},
+    {'name': 'reached_quote', 'type': 'string'},
+    {'name': 'business_confirmed', 'type': 'bool'},
+    {'name': 'business_confirmed_quote', 'type': 'string'},
+    {'name': 'callee_advised_urgent_care', 'type': 'bool'},
+    {'name': 'callee_advised_urgent_care_quote', 'type': 'string'},
+    {'name': 'follow_up', 'type': 'enum',
+     'values': ['none', 'person_to_call', 'office_will_call', 'unknown']},
+    {'name': 'follow_up_quote', 'type': 'string'},
+]}
+
+
+def _fixture(name):
+    return json.loads((FIXTURES / name).read_text())
+
+
+def _sealed():
+    """The fields of a sealed office-info plan the adapter is handed."""
+    return dict(
+        to_e164=TO,
+        first_message='Hi, this is an AI assistant calling on behalf of '
+                      'Sunny. This call is transcribed. Am I speaking with '
+                      'Northside Family Practice?',
+        agent_prompt='CALL RULES ... Step 2, only after step 1. Ask: Could '
+                     'you tell me your opening hours?',
+        voicemail_message='Sorry, wrong number. Goodbye.',
+        outcome_schema=copy.deepcopy(OUTCOME_SCHEMA),
+        max_duration_s=600,
+        metadata={'action_id': 'act-1', 'attempt_id': 'attempt-1'},
+        idempotency_key='attempt-1')
+
+
+class _Resp:
+    def __init__(self, status, body):
+        self.status_code = status
+        self._body = body
+
+    def json(self):
+        return copy.deepcopy(self._body)
+
+
+@pytest.fixture
+def http(monkeypatch):
+    """Route provider HTTP to fixtures. `http.routes` maps (method, path)
+    to (status, body); `http.sent` records every request."""
+    class Router:
+        sent = []
+        routes = {
+            ('GET', '/get-agent/agent_fixture'):
+                (200, _fixture('get_agent.json')),
+            ('GET', '/get-retell-llm/llm_stored'):
+                (200, _fixture('get_retell_llm.json')),
+            ('POST', '/create-retell-llm'):
+                (201, _fixture('create_retell_llm.json')),
+            ('POST', '/v2/create-phone-call'):
+                (201, _fixture('create_phone_call.json')),
+            ('GET', '/v2/get-call/call_fixture'):
+                (200, _fixture('call_analyzed.json')['call']),
+        }
+
+    def request(method, url, **kw):
+        assert url.startswith(retell.API), url
+        Router.sent.append(dict(kw, method=method,
+                                path=url[len(retell.API):]))
+        status, body = Router.routes[(method, url[len(retell.API):])]
+        return _Resp(status, body)
+
+    monkeypatch.setattr('requests.request', request)
+    monkeypatch.setenv('RETELL_API_KEY', SDK_KEY)
+    monkeypatch.setenv('RETELL_AGENT_ID', 'agent_fixture')
+    monkeypatch.setenv('RETELL_FROM_NUMBER', '+14125550100')
+    monkeypatch.setenv('PUBLIC_BASE_URL', BASE)
+    return Router
+
+
+def test_retell_is_in_the_closed_adapter_map():
+    assert isinstance(voice.get_adapter('retell'), retell.RetellVoiceProvider)
+    assert isinstance(voice.get_adapter('retell'), voice.VoiceProvider)
+
+
+# --- preflight -----------------------------------------------------------
+
+def test_preflight_passes_a_clean_agent(http):
+    assert retell.RetellVoiceProvider().preflight() == []
+    assert [s['path'] for s in http.sent] == [
+        '/get-agent/agent_fixture', '/get-retell-llm/llm_stored']
+    assert http.sent[0]['params'] == {'version': 'latest'}
+
+
+@pytest.mark.parametrize('where,key,value', [
+    ('get_retell_llm.json', 'general_tools', [
+        {'type': 'transfer_call', 'name': 'to_front_desk',
+         'description': 'Transfer.'}]),
+    ('get_retell_llm.json', 'knowledge_base_ids', ['knowledge_base_1']),
+    ('get_retell_llm.json', 'mcps', [{'name': 'mcp', 'url': BASE}]),
+    ('get_agent.json', 'contact_memory_config',
+     {'enable_read': True, 'enable_update': False}),
+    ('get_agent.json', 'post_session_tools', [{'type': 'app'}]),
+])
+def test_preflight_refuses_an_agent_with_a_tool_kb_or_memory(
+        http, where, key, value):
+    path = {'get_agent.json': '/get-agent/agent_fixture',
+            'get_retell_llm.json': '/get-retell-llm/llm_stored'}[where]
+    status, body = http.routes[('GET', path)]
+    http.routes[('GET', path)] = (status, dict(body, **{key: value}))
+    assert retell.RetellVoiceProvider().preflight() != []
+
+
+@pytest.mark.parametrize('webhook', [
+    None, 'https://app.example.test/r6/actions/voice-callback/retell',
+    BASE + '.evil.test/r6/actions/voice-callback/retell'])
+def test_preflight_refuses_a_webhook_off_public_base_url(http, webhook):
+    status, body = http.routes[('GET', '/get-agent/agent_fixture')]
+    http.routes[('GET', '/get-agent/agent_fixture')] = (
+        status, dict(body, webhook_url=webhook))
+    assert retell.RetellVoiceProvider().preflight() == [
+        'the agent webhook is not under PUBLIC_BASE_URL']
+
+
+def test_preflight_fails_closed_without_a_key(http, monkeypatch):
+    monkeypatch.delenv('RETELL_API_KEY')
+    assert retell.RetellVoiceProvider().preflight() == [
+        'RETELL_API_KEY is not set']
+    assert http.sent == []
+
+
+# --- placing a call ------------------------------------------------------
+
+def test_place_call_uses_a_per_call_llm_not_a_template(http):
+    sealed = _sealed()
+    placed = retell.RetellVoiceProvider().place_call(**sealed)
+    assert placed.provider_ref == 'call_fixture'
+    llm, call = http.sent
+    assert llm['path'] == '/create-retell-llm'
+    assert llm['json']['general_prompt'] == sealed['agent_prompt']
+    assert llm['json']['begin_message'] == sealed['first_message']
+    assert llm['json']['start_speaker'] == 'user'
+    assert call['json']['agent_override']['agent']['response_engine'] == {
+        'type': 'retell-llm', 'llm_id': 'llm_percall'}
+    # No variable reaches a prompt: the ids ride as metadata only.
+    assert 'retell_llm_dynamic_variables' not in call['json']
+    assert 'retell_llm' not in call['json']['agent_override']
+
+
+def test_place_call_sends_only_the_sealed_fields(http):
+    sealed = _sealed()
+    retell.RetellVoiceProvider().place_call(**sealed)
+    llm, call = http.sent
+    assert llm['json'] == {
+        'general_prompt': sealed['agent_prompt'],
+        'begin_message': sealed['first_message'],
+        'start_speaker': 'user',
+        'general_tools': list(retell.CALL_TOOLS),
+        'knowledge_base_ids': [],
+    }
+    assert call['json'] == {
+        'from_number': '+14125550100',
+        'to_number': TO,
+        'override_agent_id': 'agent_fixture',
+        'override_agent_version': 'latest',
+        'agent_override': {'agent': {
+            'response_engine': {'type': 'retell-llm',
+                                'llm_id': 'llm_percall'},
+            'max_call_duration_ms': 600_000,
+            'voicemail_option': {'action': {
+                'type': 'static_text', 'text': sealed['voicemail_message']}},
+            'post_call_analysis_data': retell.analysis_fields(
+                OUTCOME_SCHEMA),
+        }},
+        'metadata': {'action_id': 'act-1', 'attempt_id': 'attempt-1'},
+        'idempotency_key': 'attempt-1',
+    }
+
+
+def test_the_analysis_schema_carries_a_quote_for_every_field(http):
+    retell.RetellVoiceProvider().place_call(**_sealed())
+    sent = http.sent[1]['json']['agent_override']['agent'][
+        'post_call_analysis_data']
+    by_name = {f['name']: f for f in sent}
+    assert [f['name'] for f in sent] == [
+        f['name'] for f in OUTCOME_SCHEMA['fields']]
+    for field in OUTCOME_SCHEMA['fields']:
+        if not field['name'].endswith('_quote'):
+            assert by_name[field['name'] + '_quote']['type'] == 'string'
+    assert by_name['reached']['choices'] == [
+        'human', 'voicemail', 'ivr', 'none']
+    assert by_name['answer_given']['type'] == 'boolean'
+    assert by_name['answer_time']['type'] == 'string'
+
+
+def test_a_schema_missing_a_quote_is_refused_before_any_request(http):
+    sealed = _sealed()
+    sealed['outcome_schema']['fields'] = [
+        f for f in sealed['outcome_schema']['fields']
+        if f['name'] != 'answer_time_quote']
+    with pytest.raises(_ProviderTransportError) as exc:
+        retell.RetellVoiceProvider().place_call(**sealed)
+    assert exc.value.outcome_unknown is False
+    assert http.sent == []
+
+
+def test_a_variable_in_sealed_text_is_refused_before_any_request(http):
+    sealed = _sealed()
+    sealed['first_message'] += ' {{contact_memory}}'
+    with pytest.raises(_ProviderTransportError):
+        retell.RetellVoiceProvider().place_call(**sealed)
+    assert http.sent == []
+
+
+def test_a_failed_llm_create_dials_nothing(http):
+    http.routes[('POST', '/create-retell-llm')] = (500, {})
+    with pytest.raises(_ProviderTransportError) as exc:
+        retell.RetellVoiceProvider().place_call(**_sealed())
+    assert exc.value.outcome_unknown is False
+    assert [s['path'] for s in http.sent] == ['/create-retell-llm']
+
+
+@pytest.mark.parametrize('status,unknown', [(400, False), (502, True)])
+def test_a_refused_call_is_classified(http, status, unknown):
+    http.routes[('POST', '/v2/create-phone-call')] = (status, {})
+    with pytest.raises(_ProviderTransportError) as exc:
+        retell.RetellVoiceProvider().place_call(**_sealed())
+    assert exc.value.outcome_unknown is unknown
+
+
+# --- webhook signature ---------------------------------------------------
+
+def test_verify_webhook_accepts_the_sdk_test_vector(monkeypatch):
+    monkeypatch.setenv('RETELL_API_KEY', SDK_KEY)
+    monkeypatch.setattr(retell, '_now_ms', lambda: SDK_TIMESTAMP + 1000)
+    header = 'v=%d,d=%s' % (SDK_TIMESTAMP, SDK_DIGEST)
+    provider = retell.RetellVoiceProvider()
+    assert provider.verify_webhook({'X-Retell-Signature': header}, SDK_BODY)
+    assert not provider.verify_webhook({'X-Retell-Signature': header},
+                                       SDK_BODY + b' ')
+    assert not provider.verify_webhook({'X-Signature': header}, SDK_BODY)
+
+
+@pytest.mark.parametrize('header', [
+    '', 'v=%d' % SDK_TIMESTAMP, 'd=%s,v=%d' % (SDK_DIGEST, SDK_TIMESTAMP),
+    'v=%d,d=%s,x=1' % (SDK_TIMESTAMP, SDK_DIGEST),
+    'v=%d,d=%s' % (SDK_TIMESTAMP, SDK_DIGEST.upper())])
+def test_verify_webhook_refuses_a_malformed_header(monkeypatch, header):
+    monkeypatch.setenv('RETELL_API_KEY', SDK_KEY)
+    monkeypatch.setattr(retell, '_now_ms', lambda: SDK_TIMESTAMP)
+    assert not retell.RetellVoiceProvider().verify_webhook(
+        {'X-Retell-Signature': header}, SDK_BODY)
+
+
+def test_verify_webhook_refuses_a_stale_timestamp_and_no_key(monkeypatch):
+    monkeypatch.setenv('RETELL_API_KEY', SDK_KEY)
+    header = {'X-Retell-Signature': 'v=%d,d=%s' % (SDK_TIMESTAMP,
+                                                   SDK_DIGEST)}
+    monkeypatch.setattr(retell, '_now_ms',
+                        lambda: SDK_TIMESTAMP + retell.TOLERANCE_MS + 1)
+    assert not retell.RetellVoiceProvider().verify_webhook(header, SDK_BODY)
+    monkeypatch.setattr(retell, '_now_ms', lambda: SDK_TIMESTAMP)
+    monkeypatch.setenv('RETELL_API_KEY', '')
+    assert not retell.RetellVoiceProvider().verify_webhook(header, SDK_BODY)
+
+
+def test_a_signed_fixture_body_verifies(monkeypatch):
+    raw = (FIXTURES / 'call_analyzed.json').read_bytes()
+    stamp = '1765900900000'
+    digest = hmac.new(b'k', raw + stamp.encode(), hashlib.sha256).hexdigest()
+    monkeypatch.setenv('RETELL_API_KEY', 'k')
+    monkeypatch.setattr(retell, '_now_ms', lambda: int(stamp))
+    assert retell.RetellVoiceProvider().verify_webhook(
+        {'x-retell-signature': 'v=%s,d=%s' % (stamp, digest)}, raw)
+
+
+# --- events and reconcile ------------------------------------------------
+
+def test_call_analyzed_is_the_terminal_event():
+    raw = (FIXTURES / 'call_analyzed.json').read_bytes()
+    event = retell.RetellVoiceProvider().parse_event(raw)
+    assert event.terminal is True
+    assert event.provider_ref == 'call_fixture'
+    assert event.metadata_action_id == 'act-1'
+    assert event.disposition == 'human'
+    assert event.turns[0] == ('callee',
+                              'Northside Family Practice, how can I help?')
+    assert event.turns[1][0] == 'agent'
+    assert event.extracted == {'answer_given': True,
+                               'answer_given_quote': 'We open at nine.'}
+    assert event.started_at.isoformat() == '2025-12-16T16:00:00'
+
+    ended = json.loads(raw)
+    ended['event'] = 'call_ended'
+    event = retell.RetellVoiceProvider().parse_event(
+        json.dumps(ended).encode())
+    assert event.terminal is False and event.disposition == 'unknown'
+
+
+@pytest.mark.parametrize('reason,in_voicemail,disposition', [
+    ('dial_no_answer', False, 'no_answer'),
+    ('dial_busy', False, 'busy'),
+    ('dial_failed', False, 'failed_to_connect'),
+    ('voicemail_reached', True, 'voicemail'),
+    ('user_hangup', True, 'voicemail'),
+    ('ivr_reached', False, 'ivr_only'),
+    ('max_duration_reached', False, 'ended_by_limit'),
+    ('error_llm_websocket_lost_connection', False, 'unknown'),
+    ('something_new', False, 'unknown'),
+])
+def test_disconnection_reasons_map_to_dispositions(reason, in_voicemail,
+                                                   disposition):
+    body = _fixture('call_analyzed.json')
+    body['call']['disconnection_reason'] = reason
+    body['call']['call_analysis']['in_voicemail'] = in_voicemail
+    event = retell.RetellVoiceProvider().parse_event(
+        json.dumps(body).encode())
+    assert event.disposition == disposition
+
+
+def test_fetch_call_reads_get_call_for_reconcile(http):
+    event = retell.RetellVoiceProvider().fetch_call('call_fixture')
+    assert event.terminal is True and event.provider_ref == 'call_fixture'
+    assert http.sent[0]['path'] == '/v2/get-call/call_fixture'
+    status, call = http.routes[('GET', '/v2/get-call/call_fixture')]
+    http.routes[('GET', '/v2/get-call/call_fixture')] = (status, dict(
+        {k: v for k, v in call.items() if k != 'call_analysis'},
+        call_status='ended'))
+    assert retell.RetellVoiceProvider().fetch_call(
+        'call_fixture').terminal is False
+    http.routes[('GET', '/v2/get-call/call_fixture')] = (404, {})
+    assert retell.RetellVoiceProvider().fetch_call('call_fixture') is None

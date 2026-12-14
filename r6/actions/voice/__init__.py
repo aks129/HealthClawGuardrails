@@ -7,8 +7,9 @@ headers, and reads a call back for reconcile. Which adapter runs is
 VOICE_PROVIDER, looked up in ADAPTERS; a name not in the map is no
 provider, and the rail fails loud.
 
-The only adapter here is `fake`, which places no call. Its preflight
-refuses in production, so it can never stand in for a real call there.
+Two adapters: `retell` (voice/retell.py), the one real provider, and
+`fake`, which places no call. The fake's preflight refuses in production,
+so it can never stand in for a real call there.
 """
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -82,8 +83,13 @@ def _fake():
     return FakeVoiceProvider()
 
 
+def _retell():
+    from r6.actions.voice.retell import RetellVoiceProvider
+    return RetellVoiceProvider()
+
+
 #: name -> factory. Closed: VOICE_PROVIDER names one of these or nothing.
-ADAPTERS = {'fake': _fake}
+ADAPTERS = {'fake': _fake, 'retell': _retell}
 
 
 def get_adapter(name):

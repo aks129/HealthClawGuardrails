@@ -35,6 +35,15 @@ def _text(value):
     return isinstance(value, str) and bool(value)
 
 
+def _outcome_schema_ok(schema):
+    """The sealed extraction schema: a non-empty list of named, typed
+    fields. Adapters read it as given; nothing here fills it in."""
+    fields = schema.get('fields') if isinstance(schema, dict) else None
+    return (isinstance(fields, list) and bool(fields)
+            and all(isinstance(f, dict) and _text(f.get('name'))
+                    and _text(f.get('type')) for f in fields))
+
+
 def _not_configured(action, reason):
     # One fixed reason code per cause, so an operator can tell them apart.
     # Never the preflight's own text, never anything from the payload.
@@ -60,6 +69,7 @@ class DelegatedCallExecutor:
                 or not _text(payload.get('voicemail_message'))
                 or not isinstance(fields, list)
                 or not all(_text(f) for f in fields)
+                or not _outcome_schema_ok(payload.get('outcome_schema'))
                 or type(limit) is not int or limit <= 0):
             return [errors.PAYLOAD_INVALID]
         return []
@@ -81,7 +91,7 @@ class DelegatedCallExecutor:
                 first_message=payload['first_message'],
                 agent_prompt=payload['agent_prompt'],
                 voicemail_message=payload['voicemail_message'],
-                outcome_schema={'fields': list(payload['outcome_fields'])},
+                outcome_schema=payload['outcome_schema'],
                 max_duration_s=payload['limits']['max_duration_s'],
                 metadata={'action_id': action.id,
                           'attempt_id': action.attempt_id},

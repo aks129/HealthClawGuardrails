@@ -1,0 +1,19 @@
+{
+  "agent_id": "agent_fixture",
+  "version": 3,
+  "is_published": false,
+  "agent_name": "Delegated calls (staging)",
+  "response_engine": {"type": "retell-llm", "llm_id": "llm_stored", "version": 2},
+  "voice_id": "11labs-Adrian",
+  "language": "en-US",
+  "webhook_url": "https://staging.example.test/r6/actions/voice-callback/retell",
+  "webhook_events": ["call_started", "call_ended", "call_analyzed"],
+  "max_call_duration_ms": 600000,
+  "voicemail_option": {"action": {"type": "hangup"}},
+  "post_call_analysis_data": [],
+  "pre_session_tools": null,
+  "post_session_tools": null,
+  "contact_memory_config": {"enable_read": false, "enable_update": false},
+  "data_storage_setting": "everything",
+  "last_modification_timestamp": 1765650000000
+}
