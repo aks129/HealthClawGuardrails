@@ -1,0 +1,84 @@
+{# A delegated call's plan, from the sealed payload (r6/actions/review.py
+   _call_card). Every word the voice agent is sent is shown verbatim. #}
+<div class="card mb-4">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span>{{ kind_label }}</span>
+    <span class="badge bg-secondary">proposed by an agent · awaiting your answer</span>
+  </div>
+  <div class="card-body">
+    <p class="fw-bold mb-2">Who it calls</p>
+    <dl class="row">
+      <dt class="col-sm-4 text-muted">Contact</dt>
+      <dd class="col-sm-8">{{ call.label }} ({{ call.callee_kind }})</dd>
+      <dt class="col-sm-4 text-muted">Number</dt>
+      <dd class="col-sm-8">{{ call.phone_e164 }}
+        <span class="text-muted small">(read as {{ call.number }})</span></dd>
+    </dl>
+
+    <p class="fw-bold mb-2">What will be said about you</p>
+    {% if call.disclosures %}
+    <table class="table">
+      <thead><tr><th>Detail</th><th>Value</th><th>From</th></tr></thead>
+      <tbody>
+        {% for d in call.disclosures %}
+        <tr>
+          <td>{{ d.label }}</td>
+          <td>{{ d.value }}</td>
+          <td>{{ d.source }}{% if d.attested_at %}, saved {{ d.attested_at }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if call.name_in_opening %}
+    <p class="text-muted" id="opening-disclosure">
+      Your name is said in the opening line, before the office confirms who
+      they are.
+    </p>
+    {% endif %}
+    {% else %}
+    <p>Nothing about you is said on this call.</p>
+    {% endif %}
+
+    <p class="fw-bold mb-2">What the assistant may agree to</p>
+    {% if call.commitments %}
+    <ul>{% for c in call.commitments %}<li>{{ c }}</li>{% endfor %}</ul>
+    {% elif call.agrees_only_to_listed %}
+    {# Only when the prompt carries review.AGREE_ONLY_TO_LISTED. #}
+    <p>Nothing. It will only ask and listen.</p>
+    {% else %}
+    <p id="no-agree-limit">This plan's instructions do not limit what it may
+      agree to. Read the instructions below before approving.</p>
+    {% endif %}
+
+    <p class="fw-bold mb-2">What it will not do</p>
+    {# Only the lines whose rules this plan's prompt carries (review.py
+       WILL_NOT); the prompt itself is shown verbatim below. #}
+    {% if call.will_not %}
+    <ul>{% for line in call.will_not %}<li>{{ line }}</li>{% endfor %}</ul>
+    {% else %}
+    <p id="no-usual-limits">This plan's instructions carry none of the usual
+      limits. Read the instructions below before approving.</p>
+    {% endif %}
+    {# The second sentence is the NEVER_COMPLETES rule (r6/actions/state.py),
+       pinned by test_a_direct_completed_raises and the needs_review tests in
+       tests/actions/test_delegated_call_gate.py. #}
+    <p class="text-muted">
+      These are instructions to an AI voice agent, not guarantees. However
+      the call goes, it ends waiting for your review; it is never marked done
+      on its own.
+    </p>
+
+    <p class="fw-bold mb-2">Exactly what it is sent</p>
+    <dl class="row mb-0">
+      <dt class="col-sm-4 text-muted">First thing it says</dt>
+      <dd class="col-sm-8"><pre class="mb-0">{{ call.first_message }}</pre></dd>
+      <dt class="col-sm-4 text-muted">Its instructions</dt>
+      <dd class="col-sm-8"><pre class="mb-0">{{ call.agent_prompt }}</pre></dd>
+      <dt class="col-sm-4 text-muted">If it reaches voicemail</dt>
+      <dd class="col-sm-8"><pre class="mb-0">{{ call.voicemail_message }}</pre></dd>
+    </dl>
+    {% if call.expires_at %}
+    <p class="text-muted mt-2 mb-0">This request lapses at {{ call.expires_at }}.</p>
+    {% endif %}
+  </div>
+</div>
