@@ -24,9 +24,11 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   let an agent-turn quote confirm      -> ..._outcome_carries_no_callee_string
   drop the bool polarity check         -> ..._bool_quote_must_carry_the_value
   ignore the other polarity in the turn -> ..._bool_quote_must_carry_the_value
-  drop the datetime day/time check     -> ..._datetime_quote_must_carry_the_value
+  drop the datetime day check          -> ..._datetime_quote_must_carry_the_value
+  drop the datetime hour check         -> ..._datetime_quote_must_carry_the_value
   pass flags_json keys through         -> ..._flags_are_a_fixed_set
-  drop the audit on either read        -> ..._outcome_carries_..., ..._call_record_needs_...
+  drop the audit on /outcome           -> ..._outcome_carries_no_callee_string
+  drop the audit on /call-record       -> ..._call_record_needs_the_internal_secret
   accept a tenant token on /call-record -> ..._call_record_needs_the_internal_secret
 """
 import json
