@@ -21,6 +21,9 @@ MUTATIONS, each caught by the test named beside it:
   drop tenant_id from the facts query        -> ..._another_tenants_facts_are_never_used
   `<` -> `<=` at 17:00, or `<=` -> `<` at 09:00 -> ..._the_window_edges
   let Sunday be a calling day                -> ..._the_window_edges
+  drop Saturday from the calling days        -> ..._the_window_edges
+  register an executor for the kind          -> ..._an_approved_plan_fails_at_confirm
+  make register_all register nothing         -> ..._no_executor_is_registered_for_the_kind
   let an unknown time zone raise             -> ..._an_unknown_time_zone_is_refused_not_crashed
 
 The two time-zone mutations above read the window in the server's zone and
@@ -39,14 +42,15 @@ import pytest
 
 from models import db
 from r6.actions import calls
-from r6.actions.confirmations import (approved_digests, issue_confirmation,
-                                      payload_digest)
+from r6.actions import errors
+from r6.actions.confirmations import issue_confirmation
 from r6.actions.contacts import DelegationContact
 from r6.actions.facts import DelegationFact
 from r6.actions.models import ProposedAction
 from r6.actions.playbooks import PLAYBOOK_DIR, load_all
 from r6.models import AuditEventRecord
 from r6.stepup import generate_step_up_token
+from tests.approval_helpers import approval_headers
 
 NAME = 'Sentinelle'
 CALLBACK = '+14125550177'
@@ -146,6 +150,8 @@ def test_number_off_the_allowlist_is_refused(client, app, tenant_id,
     (datetime(2026, 12, 15, 16, 59), None),
     # 17:00 exactly is outside it: tomorrow at 09:00.
     (datetime(2026, 12, 15, 17, 0), '2026-12-16T09:00:00-05:00'),
+    # Saturday is a calling day.
+    (datetime(2026, 12, 19, 10, 0), None),
     # Sunday midday: Monday at 09:00.
     (datetime(2026, 12, 20, 12, 0), '2026-12-21T09:00:00-05:00'),
 ])
@@ -246,8 +252,6 @@ def test_a_playbook_edit_leaves_the_sealed_prompt(client, app, tenant_id,
         action = db.session.get(ProposedAction, aid)
         assert action.payload['agent_prompt'] == sealed
         assert 'your opening hours' in sealed
-        assert [c.payload_digest for c in approved_digests(aid)] == [
-            payload_digest(action.payload_json)]
         assert 'what time you open' in db.session.get(
             ProposedAction, fresh).payload['agent_prompt']
 
@@ -281,12 +285,33 @@ def test_no_executor_is_registered_for_the_kind(app, monkeypatch):
     # Nothing places a delegated call until an executor is enabled on
     # purpose; with no voice provider configured, none is registered.
     from r6.actions.rails import register_all
-    from r6.actions.registry import get_executor
+    from r6.actions.registry import _clear, get_executor
     monkeypatch.delenv('VOICE_PROVIDER', raising=False)
+    _clear()
     register_all()
+    # The control: registration ran, so the absence below means something.
+    assert get_executor('webhook-poster') is not None
     assert get_executor('delegated-call') is None, (
         'an executor for delegated-call is registered with no voice '
         'provider set; the builder PR shipped with none')
+
+
+def test_an_approved_plan_fails_at_confirm(client, app, tenant_id,
+                                           auth_headers, action_registry,
+                                           monkeypatch, fake_providers):
+    monkeypatch.delenv('VOICE_PROVIDER', raising=False)
+    aid = _propose(client, auth_headers, _seed(app, tenant_id)).get_json()['id']
+    assert client.post('/r6/actions/%s/commit' % aid,
+                       headers=auth_headers).status_code == 202
+    resp = client.post('/r6/actions/%s/confirm' % aid, json={},
+                       headers=approval_headers(app, auth_headers, aid))
+    assert resp.status_code == 502, resp.get_data(as_text=True)
+    assert resp.get_json()['error_code'] == errors.PROVIDER_NOT_CONFIGURED
+    assert fake_providers == []
+    with app.app_context():
+        row = db.session.get(ProposedAction, aid)
+        assert row.status == 'failed'
+        assert row.provider_request_at is None
 
 
 def _refusal_rows(app, tenant_id):

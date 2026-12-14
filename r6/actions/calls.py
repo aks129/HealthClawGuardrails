@@ -19,9 +19,11 @@ Checked here, before anything is staged:
 - the red-flag screen passes over every value the agent would speak.
 
 Every refusal after the write grant leaves one AuditEvent with outcome
-'failure' and a fixed reason. The caller has proved a tenant token by then,
-so these rows need no budget. A refusal of the grant itself is audited by
-the kernel.
+'failure' and a fixed reason. These rows have no refusal budget of their
+own: the caller has proved a tenant write token by then, so it adds at
+most one row per request, and its requests are bounded only by the
+blueprint's request rate limit (rate_limit_middleware). A refusal of the
+grant itself is audited by the kernel, under the kernel's budget.
 
 The payload holds the person's details and the number, so no
 agent-facing read returns it: ProposedAction.to_dict() gives a tenant
@@ -29,7 +31,12 @@ token the summary, the slot names and their sources, nothing more. This
 route answers with that same shape.
 
 Nothing here dials. No executor is registered for the kind, so an approved
-plan fails loud at confirm until one is.
+plan ends `failed` with provider_not_configured at confirm until one is
+(tests/actions/test_delegated_call_builder.py pins both).
+
+Deployment settings, both listed in README.md and .env.example:
+DELEGATED_CALLS_TENANTS fails closed when unset; DELEGATED_CALLS_NUMBERS,
+when unset, adds no number check beyond the saved-contact rules.
 """
 
 import json
@@ -177,7 +184,7 @@ def propose_call():
     # Fails closed: unset means no tenant may stage a call.
     if tenant.id not in _env_set('DELEGATED_CALLS_TENANTS'):
         return _refused(tenant, 'calls_not_enabled', 503,
-                        'Calls are not turned on for this account.',
+                        'Calls are not turned on for this tenant.',
                         errors.CALLS_NOT_ENABLED)
 
     body, problem = _parsed_body()

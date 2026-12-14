@@ -91,7 +91,10 @@ def _emergency_refusal_or_none(tenant_id, text):
     """Mandatory red-flag screen on free-text at PROPOSE. A hit refuses the
     action with 911/urgent-care escalation, audited like a Schedule-II
     refusal. The audit detail is fixed: neither the free text nor the
-    matched lexicon phrase, which is a symptom (#1239)."""
+    matched lexicon phrase, which is a symptom (#1239).
+
+    Imported by r6/actions/calls.py (the delegated-call builder); a change
+    here changes that route's refusal too."""
     hit = screen_text(text)
     if hit is None:
         return None
