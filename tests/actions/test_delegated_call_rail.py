@@ -43,6 +43,7 @@ PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
   33 drop the type clause                          -> ..._validate_rejects[schema_field_untyped]
   34 drop the enum-values clause                   -> ..._validate_rejects[schema_enum_no_values]
   35 drop the names-agree check                    -> ..._validate_rejects[schema_names_disagree]
+  36 drop the name clause                          -> ..._validate_rejects[schema_field_no_name]
 """
 import json
 import logging
@@ -381,6 +382,7 @@ def _drop_schema_pair(name):
     _setting(('outcome_schema', 'fields'), ['reached']),
     _schema_field('answer_given', lambda f: f.pop('type')),
     _schema_field('answer_given', lambda f: f.update(name='')),
+    _schema_field('answer_given_quote', lambda f: f.pop('name')),
     _schema_field('reached', lambda f: f.pop('values')),
     _schema_field('reached', lambda f: f.update(values=[])),
     _schema_field('reached', lambda f: f.update(values=['human', ''])),
@@ -393,7 +395,7 @@ def _drop_schema_pair(name):
 ], ids=['plan_version', 'no_contact', 'no_number', 'no_first_message',
         'no_prompt', 'no_voicemail', 'fields_not_list', 'field_not_text',
         'no_schema', 'schema_field_not_object', 'schema_field_untyped',
-        'schema_field_unnamed', 'schema_enum_no_values',
+        'schema_field_unnamed', 'schema_field_no_name', 'schema_enum_no_values',
         'schema_enum_empty_values', 'schema_enum_blank_value',
         'schema_names_disagree', 'schema_empty',
         'limit_bool', 'limit_zero', 'limit_text', 'no_limits'])
