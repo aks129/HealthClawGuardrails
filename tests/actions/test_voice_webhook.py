@@ -35,7 +35,7 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   accept a 12-hour hour without am/pm   -> ..._datetime_quote_must_carry_the_value
   treat 10 to 12 as 24-hour forms       -> ..._datetime_quote_must_carry_the_value
   drop the minute-token consumption     -> ..._datetime_quote_must_carry_the_value
-  drop the on-the-hour minute check     -> ..._datetime_quote_must_carry_the_value
+  drop the minute comparison (on the hour and off it) -> ..._datetime_quote_must_carry_the_value
   drop the tenant filter in the reads   -> ..._both_reads_are_scoped_to_the_tenant
   read stored JSON without checking it  -> ..._unreadable_stored_record_fails_closed
   evaluate despite a playbook mismatch  -> ..._outcome_says_which_case_applies
@@ -431,6 +431,8 @@ M15 = '2026-12-15T15:15:00'
     (AM, 'Tuesday at 3 am, I mean 4 am', False),
     (PM, 'Tuesday at 3 pm, yes, 3 pm', True),
     (AM, 'Tuesday at 3:15 am', False),          # 3:15 is not 3:00
+    (M15, 'Tuesday at 3:20 pm', False),         # 3:20 is not 3:15
+    (PM, 'Tuesday at 4 in the afternoon', False),
 ])
 def test_datetime_quote_must_carry_the_value(client, fake, value, quote,
                                              confirmed):

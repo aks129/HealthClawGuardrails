@@ -243,17 +243,18 @@ def _datetime_carried(value, quote):
                    else {'%02d' % hour} if hour < 10 else set())
     hours = unambiguous | {str(hour % 12 or 12)}
     for hour_word, minute_word in _times(words):
-        if hour_word not in hours or minute_word not in (
-                None, '%02d' % value.minute):
-            return False
+        if hour_word not in hours:
+            return False   # another hour named, as in "3 pm, actually 4"
+        if minute_word not in (None, '%02d' % value.minute):
+            return False   # another minute, including 3:30 for 3:00
     for i, word in enumerate(words):
         if word not in hours or not (word in unambiguous
                                      or _meridiem_ok(value, words)):
             continue
         after = words[i + 1] if i + 1 < len(words) else ''
         said_minute = len(after) == 2 and after.isdigit() and int(after) < 60
-        if said_minute and after != '%02d' % value.minute:
-            continue
+        # Which minute was said is checked once, above, for every time in
+        # the quote; here a minute is only required when the value has one.
         if value.minute and not said_minute:
             continue
         rest = words[:i] + words[i + (2 if said_minute else 1):]
