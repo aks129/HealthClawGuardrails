@@ -316,6 +316,10 @@ def propose_action():
     kind = body.get('kind')
     if kind not in VALID_KINDS:
         return _error(400, 'kind must be one of: %s' % ', '.join(VALID_KINDS))
+    if kind == 'delegated-call':
+        # Staged only from references, so the script is the engine's own.
+        return _error(400, 'delegated-call is built only by '
+                           'POST /r6/actions/calls/propose')
     payload = body.get('payload')
     if not isinstance(payload, dict) or not payload.get('body'):
         return _error(400, 'payload.body is required')
