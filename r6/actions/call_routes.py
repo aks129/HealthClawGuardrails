@@ -130,6 +130,9 @@ def voice_callback(provider):
     if action.external_ref != event.provider_ref:
         return _refuse(404, 'unbound')
     if not event.terminal:
+        # Deliberately unaudited: a verified, bound, non-terminal event
+        # (ringing, in progress) changes nothing, so it writes no row. The
+        # terminal event that follows is the one audited.
         return jsonify({'ok': True, 'note': 'non-terminal event ignored'}), 200
 
     # The record first: its unique action_id makes a repeat a no-op, and
