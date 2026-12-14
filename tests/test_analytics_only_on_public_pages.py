@@ -181,7 +181,17 @@ def test_an_allowlisted_page_loads_analytics(client, path):
     assert SCRIPT in body
 
 
-@pytest.mark.parametrize("template", sorted(APP_PAGES))
+# The command center is an optional module (r6/command_center, loaded by
+# bundled_extensions.py), so its two pages carry the `extension` mark and the
+# core-only CI job deselects them instead of reading its 404 as a failure.
+EXTENSION_PAGES = {"command_center.html", "command_center_login.html"}
+
+
+@pytest.mark.parametrize("template", [
+    pytest.param(name, marks=pytest.mark.extension)
+    if name in EXTENSION_PAGES else name
+    for name in sorted(APP_PAGES)
+])
 def test_an_app_page_never_loads_analytics(client, template):
     url, words = APP_PAGES[template]
     if template == "command_center.html":
