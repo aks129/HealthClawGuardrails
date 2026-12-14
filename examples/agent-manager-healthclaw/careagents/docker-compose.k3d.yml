@@ -1,0 +1,14 @@
+# Only for the Agent Manager local dev stack (AMP_LOCAL_K3D=true): its gateway is served on a *.gateway.localhost
+# name inside the k3d network. The container joins that network and resolves the name to the k3d load balancer.
+services:
+  careagents:
+    networks: [default, k3d]
+    extra_hosts:
+      - "${GATEWAY_HOST:?}:${K3D_LB_IP:?}"
+  mock-llm:
+    ports:
+      - "${K3D_GATEWAY_IP:?}:${MOCK_PORT:-18098}:8000"     # reachable from the gateway pod as host.k3d.internal
+networks:
+  k3d:
+    external: true
+    name: ${K3D_NETWORK:-k3d-openchoreo-local-setup}

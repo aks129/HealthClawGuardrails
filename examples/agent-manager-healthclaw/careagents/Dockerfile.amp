@@ -1,0 +1,16 @@
+# Overlay on the CareAgents image built from deploy/careagents/Dockerfile (unchanged). It adds the
+# amp-instrumentation package and a bootstrap directory on PYTHONPATH. That is what `amp-instrument <command>` does
+# (it sets PYTHONPATH, then runs the command as a child process); doing it here keeps CareAgents' own start command
+# as PID 1. The wrapper, as PID 1, did not forward SIGTERM: `docker stop` waited out its timeout and killed the
+# container (measured, evidence in the PR), so a worker never drained.
+ARG UPSTREAM
+FROM ${UPSTREAM}
+# Pinned together: amp-instrumentation 0.5.1 requires traceloop-sdk 0.63.1, which imports LogExporter from
+# opentelemetry.sdk._logs.export; opentelemetry-sdk 1.46 no longer has it there.
+RUN uv pip install --python /app/.venv/bin/python --no-cache amp-instrumentation==0.5.1 \
+      "opentelemetry-sdk<1.46" "opentelemetry-exporter-otlp-proto-http<1.46"
+# amp_bootstrap/sitecustomize.py sets the agent-run sampler (one trace per agent run; the worker's queue poll would
+# otherwise start a trace every few seconds), then runs amp-instrumentation's own bootstrap.
+COPY amp_bootstrap/ /app/amp_bootstrap/
+ENV PYTHONPATH=/app/amp_bootstrap
+RUN test -f /app/.venv/lib/python3.11/site-packages/amp_instrumentation/_bootstrap/sitecustomize.py

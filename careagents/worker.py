@@ -19,7 +19,7 @@ import uuid
 from datetime import datetime, timezone
 
 from careagents import beta, causes, checkins, funnel, llm, routing
-from careagents import tester_terms, text_self
+from careagents import tester_terms, text_self, tracing
 from careagents.accounts import AccountService
 from careagents.agent import (GENERIC_FAILURE_TEXT, MAX_TOOL_ROUNDS,
                               SAMPLE_TOOL_LABELS, SAMPLE_TOOL_LABELS_ES,
@@ -258,6 +258,13 @@ class RunWorker:
         return True
 
     def process(self, run: dict) -> None:
+        """Work one claimed run, inside the trace the web queued it under
+        (careagents/tracing.py). A run without a traceparent, or a process
+        without OpenTelemetry, is worked exactly as before."""
+        with tracing.continue_trace(run.get("traceparent")):
+            self._process(run)
+
+    def _process(self, run: dict) -> None:
         run_id = str(run["id"])
         heartbeat = LeaseHeartbeat(
             self.hc, run_id, self.worker_id, self.cfg.run_lease_seconds)

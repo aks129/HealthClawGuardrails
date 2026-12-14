@@ -1,0 +1,39 @@
+{
+  "id": "${PROXY_ID}",
+  "name": "${PROXY_NAME}",
+  "description": "${PROXY_DESCRIPTION}",
+  "version": "v1.0",
+  "context": "${PROXY_CONTEXT}",
+  "mcpSpecVersion": "${SPEC_VERSION}",
+  "inCatalog": true,
+  "endpoints": [
+    {
+      "id": "primary",
+      "name": "primary",
+      "upstream": {
+        "main": {
+          "url": "${UPSTREAM_URL}",
+          "auth": ${UPSTREAM_AUTH_JSON}
+        }
+      },
+      "mcpSpecVersions": ${SPEC_VERSIONS_JSON},
+      "capabilities": { "tools": ${TOOLS_JSON} },
+      "policies": [
+        {
+          "name": "mcp-acl-list",
+          "version": "${ACL_VER}",
+          "params": { "tools": { "mode": "deny", "exceptions": ${ACL_ALLOW_JSON} } }
+        },
+        {
+          "name": "mcp-ratelimit",
+          "version": "${RL_VER}",
+          "params": { "tools": [ { "name": "*", "limits": [ { "limit": ${RATE_LIMIT_PER_MIN}, "duration": "1m" } ], "keyExtraction": [ { "type": "header", "key": "Authorization" } ] } ] }
+        }
+      ],
+      "security": ${SECURITY_JSON},
+      "environments": [
+        { "environmentUuid": "${ENV_UUID}", "gatewayId": "${GATEWAY_ID}" }
+      ]
+    }
+  ]
+}

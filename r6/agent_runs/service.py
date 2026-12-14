@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from models import db
 from r6.access import audit
+from r6.trace_context import valid_traceparent
 from r6.agent_runs.models import (
     AgentRun,
     AgentRunEvent,
@@ -112,8 +113,14 @@ def create_run(
     message_id: str,
     *,
     deadline_seconds: int = 120,
+    traceparent: str | None = None,
 ) -> tuple[AgentRun, bool]:
-    """Create one queued run for an inbound message, idempotently."""
+    """Create one queued run for an inbound message, idempotently.
+
+    `traceparent` is the W3C trace context of the request that queued it. It
+    is kept on the `run.queued` event, and the claim hands it to the worker so
+    the worker's spans join the same trace. A malformed value is dropped.
+    """
     existing = AgentRun.query.filter_by(
         tenant_id=tenant_id, message_id=message_id).first()
     if existing is not None:
@@ -138,7 +145,11 @@ def create_run(
     db.session.add(run)
     try:
         db.session.flush()
-        append_event(run, "run.queued", {"status": "queued"})
+        queued = {"status": "queued"}
+        trace = valid_traceparent(traceparent)
+        if trace:
+            queued["traceparent"] = trace
+        append_event(run, "run.queued", queued)
         # Inside the try: a concurrent creation rolls this transaction back,
         # and the audit row goes with it. The replay above returns before
         # here, so a run that already existed is never recorded as created.
@@ -162,6 +173,24 @@ def create_run(
             return winner, False
         raise
     return run, True
+
+
+def queued_traceparent(run: AgentRun) -> str | None:
+    """The traceparent the run was queued with, None when it had none."""
+    event = (
+        AgentRunEvent.query
+        .filter_by(tenant_id=run.tenant_id, run_id=run.id,
+                   event_type="run.queued")
+        .order_by(AgentRunEvent.id.asc()).first()
+    )
+    if event is None or not event.payload_json:
+        return None
+    try:
+        payload = json.loads(event.payload_json)
+    except ValueError:
+        return None
+    return valid_traceparent(
+        payload.get("traceparent") if isinstance(payload, dict) else None)
 
 
 def append_event(

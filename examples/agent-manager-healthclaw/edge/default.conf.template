@@ -1,0 +1,42 @@
+# A key-gated edge in front of HealthClaw's MCP server, so a local tunnel exposes exactly one path. Anything else answers 404. The key (header X-Edge-Key) is held by Agent Manager's gateway
+# as the upstream credential; the edge replaces it with the MCP server's own bearer before forwarding.
+# Secrets come from the container environment (rendered by the nginx image's envsubst) and are never logged.
+map_hash_bucket_size 128;   # room for the 48-character key in both maps
+map $http_x_edge_key $key_ok { default 0; "${EDGE_KEY}" 1; }
+# The canned model's path: the LLM provider sends its API key, which is the edge key, as x-api-key.
+map $http_x_api_key $model_key_ok { default 0; "${EDGE_KEY}" 1; }
+
+log_format edge '$remote_addr "$request_method $uri" $status $request_time rid=$request_id';
+access_log /dev/stdout edge;
+
+server {
+  listen 8080;
+  server_tokens off;
+  default_type application/json;
+  client_max_body_size 2m;
+
+  # local liveness only: anything that came through the Cloudflare tunnel gets 404
+  location = /healthz {
+    access_log off; default_type text/plain;
+    if ($http_cf_ray != "") { return 404 '{"error":"not found"}\n'; }
+    if ($http_cf_connecting_ip != "") { return 404 '{"error":"not found"}\n'; }
+    return 200 "ok\n";
+  }
+
+  location = /healthclaw-mcp/mcp {
+    if ($key_ok = 0) { return 401 '{"error":"edge key required"}\n'; }
+    proxy_pass ${MCP_UPSTREAM}/mcp;
+    include /etc/nginx/edge-proxy.inc;
+    proxy_set_header X-Edge-Key "";
+    proxy_set_header Authorization "Bearer ${MCP_AUTH_TOKEN}";
+  }
+
+  location /mock-llm/ {
+    if ($model_key_ok = 0) { return 401 '{"error":"edge key required"}\n'; }
+    proxy_pass ${MOCK_UPSTREAM}/;
+    include /etc/nginx/edge-proxy.inc;
+    proxy_set_header x-api-key "";
+  }
+
+  location / { return 404 '{"error":"not found"}\n'; }
+}

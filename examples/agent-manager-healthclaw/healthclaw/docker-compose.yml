@@ -1,0 +1,104 @@
+# HealthClaw and its MCP server, built from this checkout, for the Agent Manager example. Started by
+# ../00-healthclaw.sh, which generates the secrets into ../.state/healthclaw.env (0600; this file holds none).
+#
+# Local mode with the demo tenant seeded (synthetic data), and the canned model. Every port is on 127.0.0.1 only. CareAgents and
+# the MCP edge join the `healthclaw-amp` network and reach them by service name.
+name: healthclaw-amp
+
+x-healthclaw-env: &healthclaw-env
+  FLASK_ENV: development
+  SQLALCHEMY_DATABASE_URI: sqlite:///mcp_server.db
+  REDIS_URL: redis://redis:6379/0
+
+services:
+  healthclaw:
+    build:
+      context: ../../..
+      dockerfile: Dockerfile
+    image: healthclaw-amp/healthclaw:local
+    env_file: [../.state/healthclaw.env]
+    environment:
+      <<: *healthclaw-env
+      PUBLIC_TENANTS: desktop-demo
+      FHIR_LOCAL_BASE_URL: http://localhost:${HEALTHCLAW_PORT:-5050}/r6/fhir
+      PUBLIC_BASE_URL: http://127.0.0.1:${HEALTHCLAW_PORT:-5050}
+    ports: ["127.0.0.1:${HEALTHCLAW_PORT:-5050}:5000"]
+    depends_on:
+      redis: {condition: service_started}
+      migrate: {condition: service_completed_successfully}
+      seed-demo: {condition: service_completed_successfully}
+    volumes: [hc-instance:/app/instance]
+    healthcheck:
+      # python, not curl: the image does not ship curl.
+      test: ["CMD-SHELL",
+             "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/r6/fhir/health', timeout=4)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 15s
+    networks:
+      default:
+        aliases: [healthclaw]
+
+  migrate:
+    image: healthclaw-amp/healthclaw:local
+    build:
+      context: ../../..
+      dockerfile: Dockerfile
+    command: ["flask", "--app", "main", "init-db"]
+    env_file: [../.state/healthclaw.env]
+    environment: *healthclaw-env
+    volumes: [hc-instance:/app/instance]
+    depends_on:
+      redis: {condition: service_started}
+
+  seed-demo:
+    image: healthclaw-amp/healthclaw:local
+    command: ["flask", "--app", "main", "seed-demo", "--tenant-id", "desktop-demo"]
+    env_file: [../.state/healthclaw.env]
+    environment: *healthclaw-env
+    volumes: [hc-instance:/app/instance]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+
+  # HealthClaw's MCP server: the upstream of the Agent Manager MCP proxy (04).
+  mcp:
+    build:
+      context: ../../../services/agent-orchestrator
+      dockerfile: Dockerfile
+    image: healthclaw-amp/mcp:local
+    env_file: [../.state/healthclaw.env]
+    environment:
+      NODE_ENV: production
+      MCP_PORT: "3001"
+      FHIR_BASE_URL: http://healthclaw:5000/r6/fhir
+      TENANT_ID: desktop-demo
+      READ_TOKEN_AUTOMINT: "true"
+      ALLOWED_ORIGINS: ""
+      RATE_LIMIT_MAX: "120"
+    ports: ["127.0.0.1:${MCP_PORT:-3001}:3001"]
+    depends_on:
+      healthclaw: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 6
+
+  # The canned model, for runs without an Anthropic key. The gateway reaches it through edge/ (path /mock-llm/).
+  mock-llm:
+    build: ../mock-llm
+    image: careagents/mock-llm:0.1
+    ports: ["127.0.0.1:${MOCK_PORT:-18098}:8000"]
+
+networks:
+  default:
+    name: healthclaw-amp
+
+volumes:
+  hc-instance:

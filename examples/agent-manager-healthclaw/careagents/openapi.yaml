@@ -1,0 +1,29 @@
+# The two routes the platform needs to know about for a custom-api agent: CareAgents' health probe and its chat
+# entry. CareAgents is a browser application with session cookies; its other routes are served the same way.
+openapi: 3.0.3
+info:
+  title: CareAgents
+  version: "1"
+paths:
+  /healthz:
+    get:
+      summary: Readiness. 503 when the account store or the run worker is unavailable.
+      responses:
+        "200": { description: ready }
+        "503": { description: not ready }
+  /api/chat:
+    post:
+      summary: Queue one chat turn and stream its events (server-sent events). Needs a signed-in session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent_id, message]
+              properties:
+                agent_id: { type: string }
+                message: { type: string }
+                request_id: { type: string }
+      responses:
+        "200": { description: event stream }

@@ -12,6 +12,7 @@ from models import db
 from r6.models import AuditEventRecord
 from r6.extensions import get_registry as _get_extensions
 from r6.log_safety import id_hash, loggable_id, scrub as scrub_credentials
+from r6.trace_context import current_trace_id
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,9 @@ def _new_audit_event(event_type, resource_type=None, resource_id=None,
         outcome=outcome,
         outcome_detail_code=outcome_detail_code,
         detail=detail,
+        # From the request's `traceparent` header, validated; None when
+        # absent or malformed. Never from the body or from `detail`.
+        trace_id=current_trace_id(),
     )
 
 

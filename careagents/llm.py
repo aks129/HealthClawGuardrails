@@ -100,6 +100,56 @@ class LLMOutOfCredit(LLMError):
     """
 
 
+class LLMPolicyBlocked(LLMError):
+    """A gateway in front of the model refused the call on policy.
+
+    Not the provider's refusal (that is a 200 with `stop_reason: refusal`,
+    handled below) and not an outage: a guardrail on a gateway such as WSO2
+    Agent Manager's AI gateway matched the request or the reply. Retrying the
+    same call blocks again, so it is not transient, and no operator action
+    clears it, so it does not alert the owner. `direction` is "REQUEST",
+    "RESPONSE" or "" when the gateway did not say. The gateway's reason text
+    is never kept: it can quote what the person typed or what the model said.
+    """
+
+    def __init__(self, message: str = "", status: int | None = 0,
+                 direction: str = ""):
+        super().__init__(message, status)
+        self.direction = direction
+
+
+#: What a gateway guardrail returns, captured from Agent Manager's gateway
+#: (tests/test_careagents_gateway_block.py). On a block the HTTP status is 422
+#: for a request-side block and, for a response-side block in front of
+#: Anthropic's API, 200 with this body in place of a message.
+_GUARDRAIL_ACTION = "GUARDRAIL_INTERVENED"
+_DIRECTIONS = ("REQUEST", "RESPONSE")
+
+
+def gateway_block(body) -> str | None:
+    """The block direction ("REQUEST", "RESPONSE" or "") when `body` is a
+    gateway guardrail refusal, else None.
+
+    Decided by the `action` field only, never by wording. A model reply
+    cannot forge it: it would have to be the whole response body, which for
+    a model reply is a message object.
+    """
+    if not isinstance(body, dict):
+        return None
+    inner = body.get("message")
+    if not isinstance(inner, dict) or inner.get("action") != _GUARDRAIL_ACTION:
+        return None
+    direction = inner.get("direction")
+    return direction if direction in _DIRECTIONS else ""
+
+
+def _policy_blocked(direction: str, status) -> LLMPolicyBlocked:
+    logger.warning("model gateway blocked the call on policy "
+                   "(HTTP %s, direction=%s)", status or "-", direction or "-")
+    return LLMPolicyBlocked("model call blocked by gateway policy", status,
+                            direction)
+
+
 class ModelHostNotApproved(LLMError):
     """A real-record turn was refused before any model call: the configured
     model host is not one approved for real records. Raised by the worker,
@@ -396,6 +446,10 @@ def _anthropic_call(anthropic, endpoint, **kw) -> LLMTurn:
         # would multiply the delay while the run holds its lease. What was
         # missing is the CLASSIFICATION — a rate limit reaching here has
         # already been retried and deserves its own honest message.
+        status = getattr(exc, "status_code", None) or 0
+        blocked = gateway_block(getattr(exc, "body", None))
+        if blocked is not None and 400 <= status < 500:
+            raise _policy_blocked(blocked, status) from exc
         if _anthropic_out_of_credit(exc):
             raise LLMOutOfCredit("model call refused on billing") from exc
         if getattr(exc, "status_code", None) == 429:
@@ -407,6 +461,15 @@ def _anthropic_call(anthropic, endpoint, **kw) -> LLMTurn:
                 f"model call failed ({type(exc).__name__})") from exc
         raise LLMError(f"model call failed ({type(exc).__name__})",
                        getattr(exc, "status_code", 0)) from exc
+
+    if getattr(resp, "content", None) is None:
+        # A gateway answered 200 with a guardrail body instead of a message
+        # (Agent Manager does this for a response-side block in front of
+        # Anthropic's API); the SDK returns it as a Message with no content.
+        blocked = gateway_block(getattr(resp, "model_extra", None))
+        if blocked is not None:
+            raise _policy_blocked(blocked, 200)
+        raise LLMError("model call returned no content", 200)
 
     turn = LLMTurn(model=kw["model"])
     for block in resp.content:
@@ -557,7 +620,21 @@ def _openai_complete(cfg, system, messages, tools) -> LLMTurn:
             continue
 
         if r.status_code == 200:
+            try:
+                body = r.json()
+            except ValueError:
+                body = None
+            blocked = gateway_block(body)
+            if blocked is not None:
+                raise _policy_blocked(blocked, 200)
             break
+        if 400 <= r.status_code < 500:
+            try:
+                blocked = gateway_block(r.json())
+            except ValueError:
+                blocked = None
+            if blocked is not None:
+                raise _policy_blocked(blocked, r.status_code)
         # Before the retry decision: an exhausted quota arrives as a 429,
         # and backing off from it only burns the run's deadline.
         if _openai_out_of_credit(r):

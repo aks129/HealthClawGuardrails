@@ -57,6 +57,13 @@ RATE_LIMITED_TEXT = (
 # emails the owner (careagents/worker.py). "We've been told" is that email,
 # so it is said only where an owner address is configured to receive it.
 UNAVAILABLE_TEXT = "The assistant is unavailable right now; we've been told."
+# A gateway in front of the model refused the call on policy (a guardrail on
+# the request or on the reply). Not an outage and not our defect, so it does
+# not say "went wrong on our side"; it names no rule, because the rule text
+# can quote what was typed.
+POLICY_BLOCKED_TEXT = (
+    "A safety rule stopped this answer. Try asking in different words. "
+    "Nothing is wrong with your records.")
 UNAVAILABLE_UNTOLD_TEXT = (
     "The assistant is unavailable right now. Please try again later.")
 
@@ -75,6 +82,8 @@ def failure_text(exc: Exception, *, owner_told: bool = False) -> str:
         return UNAVAILABLE_TEXT if owner_told else UNAVAILABLE_UNTOLD_TEXT
     if isinstance(exc, llm.LLMRateLimited):
         return RATE_LIMITED_TEXT
+    if isinstance(exc, llm.LLMPolicyBlocked):
+        return POLICY_BLOCKED_TEXT
     return GENERIC_FAILURE_TEXT
 
 

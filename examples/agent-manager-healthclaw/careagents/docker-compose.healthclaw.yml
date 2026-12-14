@@ -1,0 +1,11 @@
+# Added by ../05-careagents-external.sh when HealthClaw runs from ../00-healthclaw.sh: CareAgents joins that stack's
+# network and reaches HealthClaw by service name.
+services:
+  careagents:
+    networks: [default, healthclaw]
+    environment:
+      HEALTHCLAW_BASE: http://healthclaw:5000
+networks:
+  healthclaw:
+    external: true
+    name: healthclaw-amp
