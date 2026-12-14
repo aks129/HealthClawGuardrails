@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -761,7 +763,9 @@ def test_a_stale_build_still_alarms_when_the_verdict_file_is_unusable():
     # `exit === '2' && status === null` does not help: a drifted file parses
     # fine, so the null guard never fires.
     assert "const staleFiring = exit === '2'" in WORKFLOW
-    assert "|| (status?.build?.asserted === true" in WORKFLOW
+    # The JSON leg reads every asserted build check, not only CareAgents'
+    # (#1111): the engine and MCP checks exit 2 too.
+    assert "|| (status?.builds?.failing?.length ?? 0) > 0" in WORKFLOW
 
 
 @pytest.mark.parametrize("ts", [0, -1, -1754056800, "-1", "", None, "abc",
@@ -838,13 +842,140 @@ def test_the_workflow_only_reads_fields_the_script_actually_writes(
     status = json.loads(out.read_text())
     top = set(re.findall(r"status\?\.([a-z_]+)", WORKFLOW))
     build = set(re.findall(r"status\?\.build\?\.([a-z_]+)", WORKFLOW))
+    builds = set(re.findall(r"status\??\.builds\??\.([a-z_]+)", WORKFLOW))
     assert top - {"build"} <= set(status), (
         f"workflow reads {sorted(top - {'build'} - set(status))} which the "
         "payload does not contain")
     assert build <= set(status["build"]), (
         f"workflow reads build.{sorted(build - set(status['build']))} which "
         "the payload does not contain")
-    assert top and build, "the regexes must actually be matching something"
+    assert builds <= set(status["builds"]), (
+        f"workflow reads builds.{sorted(builds - set(status['builds']))} "
+        "which the payload does not contain")
+    # `build` may be empty: since #1111 the alarms read `builds`, and the
+    # `build` block is provenance for whoever reads the JSON.
+    assert top and builds, "the regexes must actually be matching something"
+
+
+# --- the stale alarm closes on the check that opened it (#1111) ------------
+#
+# Every build check exits 2: the engine, CareAgents and both MCP versions. The
+# alarm used to close only on CareAgents' verdict, so once the schedule stopped
+# pinning CareAgents a stale engine opened it and nothing could close it.
+
+FLASK_TIP = "c937c180319c" + "0" * 28   # matches _fake_get's flask_build
+
+
+def _status(argv, monkeypatch, capsys, tmp_path, **fake):
+    monkeypatch.setattr(prod_watch, "get", _fake_get(**fake))
+    out = tmp_path / "status.json"
+    code = _payload([*argv, "--json-out", str(out)], monkeypatch, capsys)
+    return code, json.loads(out.read_text())
+
+
+def test_a_stale_engine_with_careagents_unpinned_is_named_in_builds(
+        monkeypatch, capsys, tmp_path):
+    """MUTATION: drop the _build_verdict wrapper from the Flask check -> red."""
+    code, status = _status(["--expect-flask-sha", "0" * 40],
+                           monkeypatch, capsys, tmp_path)
+    assert code == 2
+    assert status["build"]["asserted"] is False, "CareAgents was not pinned"
+    assert prod_watch.FLASK_BUILD_CHECK in status["builds"]["asserted"]
+    assert status["builds"]["failing"] == [
+        f"{prod_watch.FLASK_BUILD_CHECK}=c937c180319c"]
+
+
+def test_a_recovered_engine_with_careagents_unpinned_resolves_builds(
+        monkeypatch, capsys, tmp_path):
+    code, status = _status(["--expect-flask-sha", FLASK_TIP],
+                           monkeypatch, capsys, tmp_path)
+    assert code == 0
+    assert status["build"]["asserted"] is False
+    assert prod_watch.FLASK_BUILD_CHECK in status["builds"]["asserted"]
+    assert status["builds"]["failing"] == []
+
+
+def test_builds_does_not_carry_an_earlier_runs_verdict(
+        monkeypatch, capsys, tmp_path):
+    """A module register, like build_info: a stale verdict left from an
+    earlier run would keep the alarm open after production recovered.
+
+    MUTATION: drop the build_checks reset in _run_checks -> red."""
+    _status(["--expect-flask-sha", "0" * 40], monkeypatch, capsys, tmp_path)
+    _, status = _status(["--expect-flask-sha", FLASK_TIP],
+                        monkeypatch, capsys, tmp_path)
+    assert status["builds"]["failing"] == []
+
+
+_ALARM_HARNESS = r"""
+const fs = require('fs');
+const yml = fs.readFileSync(process.argv[1], 'utf8').split('\n');
+const start = yml.findIndex(l => l.trim() === 'script: |');
+const body = [];
+for (let i = start + 1; i < yml.length; i++) {
+  if (yml[i].trim() === '') { body.push(''); continue; }
+  const m = yml[i].match(/^ {12}(.*)$/);
+  if (!m) break;
+  body.push(m[1]);
+}
+const run = async (exit, status, open) => {
+  const log = [];
+  const files = { 'result.txt': 'R', 'status.json': JSON.stringify(status) };
+  const fakeFs = { readFileSync: (p) => files[p.split('/').pop()] };
+  const issues = open.map((t, i) => ({ number: 100 + i, title: t, body: '' }));
+  const github = { rest: {
+    search: { issuesAndPullRequests: async () => ({ data: { items: issues } }) },
+    issues: {
+      create: async ({ title }) => log.push(['create', title]),
+      createComment: async () => {},
+      update: async ({ issue_number, state }) =>
+        state && log.push([state, issue_number]),
+    } } };
+  process.env.EXIT = exit;
+  const fn = new Function('require', 'github', 'context', 'process',
+    `return (async () => { ${body.join('\n')} })();`);
+  await fn((m) => (m === 'fs' ? fakeFs : require(m)), github,
+    { serverUrl: 's', repo: { owner: 'o', repo: 'r' }, runId: 1 }, process);
+  return log;
+};
+const STALE = 'prod-watch: deployed build is stale';
+const base = { ok: true, hard_ok: true, complete: true, checks: [],
+               missing: [], unreadable: [], reported: [],
+               build: { deployed: 'x', asserted: false, ok: null } };
+(async () => {
+  const out = {
+    fires: await run('2', { ...base, ok: false,
+      builds: { asserted: ['flask'], failing: ['flask=abc'] } }, []),
+    closes: await run('0', { ...base,
+      builds: { asserted: ['flask'], failing: [] } }, [STALE]),
+    unasserted: await run('0', { ...base,
+      builds: { asserted: [], failing: [] } }, [STALE]),
+  };
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def test_the_stale_alarm_closes_when_the_engine_recovers():
+    """Runs the workflow's real github-script body against a fake octokit.
+
+    Stale engine, CareAgents unpinned -> the stale issue opens. Engine
+    recovers, CareAgents still unpinned -> it closes. Nothing asserted -> it
+    stays open and silent. MUTATION: put buildResolved back on
+    status.build.asserted -> `closes` goes empty -> red.
+    """
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    wf = Path(__file__).parent.parent / ".github" / "workflows" / "prod-watch.yml"
+    res = subprocess.run([node, "-e", _ALARM_HARNESS, str(wf)],
+                         capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    out = json.loads(res.stdout.strip().splitlines()[-1])
+    stale = "prod-watch: deployed build is stale"
+    assert ["create", stale] in out["fires"], out
+    assert ["closed", 100] in out["closes"], out
+    assert not any(e[0] == "closed" for e in out["unasserted"]), out
 
 
 def test_an_unreachable_endpoint_is_not_reported_as_a_stale_build(monkeypatch,

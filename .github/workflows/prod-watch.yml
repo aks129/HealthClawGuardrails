@@ -132,15 +132,19 @@ jobs:
             // and the JSON-only predicate silently never fires again). A stray
             // 2 from some other tool raises a false alarm, which is loud and
             // recoverable; the failure this exists to catch is neither.
+            //
+            // Every build check feeds it, not only CareAgents': the engine
+            // and both MCP versions also exit 2. `builds` lists each one this
+            // run asserted and the failing ones (#1111).
             const staleFiring = exit === '2'
-                                || (status?.build?.asserted === true
-                                    && status?.build?.ok !== true);
-            // Three states, not two: failing, passing, and not-asserted.
-            // Informational mode (no --expect-sha) proves nothing about the
-            // build, so it must neither raise the alarm nor close it — only an
-            // observed pass may close one.
-            const buildResolved = status?.build?.asserted === true
-                                  && status?.build?.ok === true;
+                                || (status?.builds?.failing?.length ?? 0) > 0;
+            // Three states, not two: failing, passing, and not-asserted. A
+            // run that asserted no build check proves nothing, so it must
+            // neither raise the alarm nor close it — only an observed pass may
+            // close one, and it must be a pass of every build check the run
+            // asserted, so the close path follows whichever check opened it.
+            const buildResolved = (status?.builds?.asserted?.length ?? 0) > 0
+                                  && status?.builds?.failing?.length === 0;
             // The third condition, and not a variant of the first: "the watch
             // did not run every check it declares" is a defect in
             // scripts/prod_watch.py, and its remedy is a code change, not a
@@ -181,8 +185,11 @@ jobs:
             // never match, so it always speaks.
             const unknown = `unverified-run-${context.runId}`;
             const outageFp = status ? `checks:${failingNames}` : unknown;
-            const staleFp = status?.build?.deployed
-              ? `build:${status.build.deployed}` : unknown;
+            // Which build checks fail and on what deployed build, so a NEW
+            // stale build comments and the same one every run does not.
+            const staleFp = status?.builds
+              ? `builds:${[...(status.builds.failing ?? [])].sort().join('|')}`
+              : unknown;
             // WHICH checks vanished, so a second one going missing comments
             // and the same one every six hours does not.
             const gone = [...(status?.missing ?? []),
@@ -195,9 +202,6 @@ jobs:
             const alarms = [
               ['prod-watch: production checks failing', hardFailing, allPassed,
                'Scheduled production check failed.', outageFp],
-              // Dormant on the schedule since #1111: the check step pins no
-              // CareAgents build, so this neither fires nor closes. It still
-              // works for a run given the flag by hand.
               ['prod-watch: deployed build is stale', staleFiring, buildResolved,
                'Production is healthy, but it is not running the build we expect.',
                staleFp],
