@@ -68,11 +68,12 @@ class VoiceProvider(Protocol):
                    max_duration_s: int, metadata: dict,
                    idempotency_key: str) -> PlacedCall:
         """Place one call. `outcome_schema` is the sealed plan's
-        `{'fields': [...]}`: each field a dict with `name` and `type` (one
-        of `enum`, `datetime`, `bool`, `string`), an enum also with
-        `values`, a list of text. Every outcome field is followed by its
-        `<field>_quote` string sibling. Send it as given; never add to it.
-        Raises r6.actions.rails._ProviderTransportError on a transport
+        `{'fields': [...]}`, pairs in plan order: an outcome field, a dict
+        with `name` and `type` (`enum`, `datetime` or `bool`; an enum also
+        has `values`, a non-empty list of text), then directly after it
+        `{'name': '<name>_quote', 'type': 'string'}` for the callee's exact
+        words. Nothing else is in the list. Send it as given; never add to
+        it. Raises r6.actions.rails._ProviderTransportError on a transport
         failure."""
         ...
 

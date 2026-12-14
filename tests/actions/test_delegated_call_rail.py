@@ -40,13 +40,17 @@ PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
   30 auto-name the unique constraint in the model  -> ..._constraint_matches_the_migration
   31 rebuild the schema from field names           -> ..._exactly_the_sealed_fields
   32 drop the outcome_schema check from validate    -> ..._validate_rejects[no_schema]
-  33 drop the type clause                          -> ..._validate_rejects[schema_field_untyped]
+  33 drop the value-type clause                    -> ..._validate_rejects[schema_field_untyped]
   34 drop the enum-values clause                   -> ..._validate_rejects[schema_enum_no_values]
-  35 drop the names-agree check                    -> ..._validate_rejects[schema_names_disagree]
-  36 drop the name clause                          -> ..._validate_rejects[schema_field_no_name]
-     (red by KeyError: outcome_field_names reads f['name'] unguarded)
-  37 accept any text as a field type               -> ..._validate_rejects[schema_field_unknown_type]
+  35 drop the names-agree check                    -> ..._validate_rejects[schema_pairs_reordered]
+  36 drop the str check on the paired name         -> ..._the_pairing_check_never_raises
+  37 accept any text as a value type               -> ..._validate_rejects[schema_field_unknown_type]
   38 accept non-text enum values                   -> ..._validate_rejects[schema_enum_value_not_text]
+  39 compare value names as sets, not in order     -> ..._validate_rejects[schema_pairs_reordered]
+  40 allow 'string' on a value field               -> ..._validate_rejects[schema_value_typed_string]
+  41 drop the pairing check                        -> ..._validate_rejects[schema_quote_misplaced]
+  42 drop the quote's string-type clause           -> ..._validate_rejects[schema_quote_not_string]
+  43 drop the length check                         -> ..._validate_rejects[schema_last_quote_missing]
 """
 import json
 import logging
@@ -372,6 +376,32 @@ def _drop_schema_pair(name):
     return edit
 
 
+def _schema_fields(change):
+    """Rewrite the sealed schema's field list, leaving every other check
+    passing."""
+    def edit(payload):
+        schema = payload['outcome_schema']
+        schema['fields'] = change(schema['fields'])
+    return edit
+
+
+def _named(fields, name):
+    return next(i for i, f in enumerate(fields) if f['name'] == name)
+
+
+def _swap(fields, a, b):
+    """Swap the fields at two positions."""
+    fields = list(fields)
+    fields[a], fields[b] = fields[b], fields[a]
+    return fields
+
+
+def _swap_pairs(fields):
+    """The first two value-and-quote pairs in the other order: every quote
+    still follows its own field, but the names are out of plan order."""
+    return fields[2:4] + fields[0:2] + fields[4:]
+
+
 @pytest.mark.parametrize('edit', [
     _setting(('plan_version',), 2),
     _without(('contact',)),
@@ -392,6 +422,17 @@ def _drop_schema_pair(name):
     _schema_field('reached', lambda f: f.update(values=['human', ''])),
     _schema_field('reached', lambda f: f.update(values=['human', 3])),
     _drop_schema_pair('answer_time'),
+    _schema_field('reached', lambda f: f.update(type='string')),
+    _schema_field('answer_given_quote', lambda f: f.update(type='bool')),
+    _schema_fields(lambda fs: [f for f in fs
+                               if not f['name'].endswith('_quote')]),
+    _schema_fields(lambda fs: fs[:-1]),
+    _schema_fields(lambda fs: _swap(fs, _named(fs, 'answer_given_quote'),
+                                    _named(fs, 'answer_time_quote'))),
+    _schema_fields(lambda fs: fs + [{'name': 'follow_up_quote',
+                                     'type': 'string'}]),
+    _schema_fields(_swap_pairs),
+    _schema_field('answer_given', lambda f: f.update(name=3)),
     _setting(('outcome_schema', 'fields'), []),
     _setting(('limits', 'max_duration_s'), True),
     _setting(('limits', 'max_duration_s'), 0),
@@ -404,7 +445,11 @@ def _drop_schema_pair(name):
         'schema_field_no_name', 'schema_enum_no_values',
         'schema_enum_empty_values', 'schema_enum_blank_value',
         'schema_enum_value_not_text',
-        'schema_names_disagree', 'schema_empty',
+        'schema_names_disagree', 'schema_value_typed_string',
+        'schema_quote_not_string', 'schema_quotes_missing',
+        'schema_last_quote_missing', 'schema_quote_misplaced',
+        'schema_extra_quote', 'schema_pairs_reordered',
+        'schema_name_not_text', 'schema_empty',
         'limit_bool', 'limit_zero', 'limit_text', 'no_limits'])
 def test_validate_rejects(rail, fake, edit):
     payload = _sealed_payload()
@@ -414,6 +459,14 @@ def test_validate_rejects(rail, fake, edit):
     result = rail.execute(_action(payload=payload))
     assert result.error == errors.PAYLOAD_INVALID
     assert fake.placed == []
+
+
+def test_the_pairing_check_never_raises():
+    """A value field whose name is not text fails the pairing check rather
+    than raising, so the schema check holds whatever its clause order."""
+    assert delegated_call._quote_ok({'name': '3_quote', 'type': 'string'},
+                                    {'name': 3, 'type': 'bool'}) is False
+    assert delegated_call._quote_ok(None, None) is False
 
 
 def test_empty_provider_ref_is_failed_and_outcome_unknown(rail, fake):

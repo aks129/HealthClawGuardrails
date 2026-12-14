@@ -4,8 +4,9 @@ adapter named by VOICE_PROVIDER (r6/actions/voice).
 The payload is the sealed call plan the person approved. execute() sends its
 number, first message, prompt, voicemail message, sealed outcome_schema (as
 given, never rebuilt) and duration limit, plus the opaque action and attempt
-ids, and nothing else: no tenant data, no re-rendered text. A call never ends completed. One that connected to
-anything ends needs_review; one that never connected ends failed.
+ids, and nothing else: no tenant data, no re-rendered text. A call never
+ends completed. One that connected to anything ends needs_review; one that
+never connected ends failed.
 
 Registered only when VOICE_PROVIDER is set, which it is not by default, so a
 server that has not chosen a provider has no rail for this kind and a
@@ -20,7 +21,7 @@ from datetime import timedelta
 from r6.actions import errors, voice
 from r6.actions.call_records import record_terminal_event
 from r6.actions.models import _utcnow
-from r6.actions.playbooks import OUTCOME_TYPES, outcome_field_names
+from r6.actions.playbooks import OUTCOME_TYPES, QUOTE_SUFFIX
 from r6.actions.rails import _ProviderTransportError, reconcile_needs_review
 from r6.actions.registry import ExecutionResult, register_executor
 
@@ -30,37 +31,50 @@ logger = logging.getLogger(__name__)
 #: asks the provider.
 RECONCILE_GRACE = timedelta(minutes=10)
 
-#: Types a sealed schema field may carry: an outcome type, or the string of
-#: a `<field>_quote` sibling.
-_FIELD_TYPES = OUTCOME_TYPES + ('string',)
-
 
 def _text(value):
     return isinstance(value, str) and bool(value)
 
 
-def _field_ok(field):
-    if not (isinstance(field, dict) and _text(field.get('name'))
-            and field.get('type') in _FIELD_TYPES):
+def _get(field, key):
+    return field.get(key) if isinstance(field, dict) else None
+
+
+def _value_ok(field):
+    """An outcome field: an outcome type, never `string`, and an enum with
+    a non-empty list of text values."""
+    kind = _get(field, 'type')
+    if kind not in OUTCOME_TYPES:
         return False
-    if field['type'] == 'enum':
-        values = field.get('values')
+    if kind == 'enum':
+        values = _get(field, 'values')
         return (isinstance(values, list) and bool(values)
                 and all(_text(v) for v in values))
     return True
 
 
+def _quote_ok(quote, value):
+    """The quote sibling of `value`: named `<name>_quote`, typed string."""
+    name = _get(value, 'name')
+    return (isinstance(name, str)
+            and _get(quote, 'name') == name + QUOTE_SUFFIX
+            and _get(quote, 'type') == 'string')
+
+
 def _outcome_schema_ok(schema, outcome_fields):
-    """The sealed extraction schema: a non-empty list of fields, each with a
-    text name and a known type, every enum with a non-empty list of text
-    values, naming the same outcome fields as the plan, in order. Adapters
-    read it as given; nothing here fills it in."""
-    fields = schema.get('fields') if isinstance(schema, dict) else None
-    # Order matters: outcome_field_names reads f['name'] unguarded, so the
-    # field checks must pass before it runs.
-    return (isinstance(fields, list) and bool(fields)
-            and all(_field_ok(f) for f in fields)
-            and outcome_field_names(schema) == outcome_fields)
+    """The sealed extraction schema: value field, then its `<name>_quote`,
+    pair after pair, the value fields naming the plan's outcome_fields in
+    order. No unpaired, extra or misplaced quote. Every clause is total, so
+    their order does not matter. Adapters read it as given; nothing here
+    fills it in."""
+    fields = _get(schema, 'fields')
+    if not (isinstance(fields, list) and bool(fields)
+            and len(fields) == 2 * len(outcome_fields)):
+        return False
+    values, quotes = fields[0::2], fields[1::2]
+    return ([_get(f, 'name') for f in values] == outcome_fields
+            and all(_value_ok(f) for f in values)
+            and all(_quote_ok(q, v) for v, q in zip(values, quotes)))
 
 
 def _not_configured(action, reason):
