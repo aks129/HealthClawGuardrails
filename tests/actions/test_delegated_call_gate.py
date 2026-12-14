@@ -10,18 +10,28 @@ executor is a stub registered by each test.
 MUTATIONS, each caught by the test named beside it:
   verdict_state bypassed at the confirm resolver -> ..._completed_at_confirm_...
   verdict_state bypassed at the reaper           -> ..._completed_at_reconcile_...
-                                                    and ..._whatever_the_rail_says
+  the same, with the real rail                   -> ..._whatever_the_rail_says
   the NEVER_COMPLETES guard deleted              -> ..._a_direct_completed_raises
   the review GET accepts a write token           -> ..._review_get_needs_the_relay_secret
+  the disclosure loop omitted from the card      -> ..._the_card_shows_every_disclosure_...
+                                                    and ..._the_card_gate_opens_only_...
+  a disclosure value reformatted on the card     -> ..._exactly_as_stored
+  the opening-line claim not read from the plan  -> ..._the_opening_line_claim_follows_...
   contact compared against the payload           -> ..._an_edited_number_is_stale
+  an unknown zone at confirm not refused         -> ..._whose_zone_is_gone_is_stale
   hours read in the server's time zone           -> ..._outside_hours_at_confirm_...
+  DELEGATED_CALLS_HOURS ignored                  -> ..._calling_hours_are_configuration
   the in-flight check dropped                    -> ..._a_second_call_in_flight_...
   off by one on the daily cap                    -> ..._the_fourth_call_today_...
+  no per-kind cap value                          -> ..._the_caps_are_configuration
   the per-contact cap dropped                    -> ..._a_third_call_to_one_contact_...
+  refused calls counted in the tenant cap        -> ..._do_not_spend_the_tenant_cap
+  refused calls counted in the contact cap       -> ..._do_not_spend_the_contact_cap
   the tenant re-check dropped                    -> ..._a_tenant_turned_off_...
-  the disclosure loop omitted from the card      -> ..._the_card_shows_every_disclosure_...
-  a disclosure value reformatted on the card     -> ..._exactly_as_stored
-  CARD_READY set back to False                   -> ..._the_card_gate_opens_only_with_...
+  the confirm re-check call removed              -> ..._an_edited_number_is_stale
+                                                    and ..._the_card_gate_opens_only_...
+  the refusal audit row dropped                  -> ..._an_edited_number_is_stale
+  CARD_READY set back to False                   -> ..._the_card_gate_opens_only_...
 """
 
 import html
@@ -136,18 +146,20 @@ def _row(app, action_id):
         return row
 
 
-def _refused(resp, app, action_id, stub, code, reason=None):
+def _refused(resp, app, action_id, stub, code, reason=None, detail=None):
     assert resp.get_json()['error_code'] == code, resp.get_data(as_text=True)
     row = _row(app, action_id)
     assert row.status == 'failed' and row.outcome_summary == code
     assert row.provider_request_at is None
     assert action_id not in stub.placed
     if reason is not None:
+        detail = ('call plan refused; reason=%s; at=confirm contact=%s'
+                  % (reason, row.payload['contact']['id']))
+    if detail is not None:
         with app.app_context():
             details = [r.detail for r in AuditEventRecord.query.filter_by(
                 resource_id=action_id, outcome='failure').all()]
-        assert details == ['call plan refused; reason=%s; at=confirm '
-                           'contact=%s' % (reason, row.payload['contact']['id'])]
+        assert details == [detail]
 
 
 # -- completed is unreachable -----------------------------------------------
@@ -253,6 +265,34 @@ def test_the_card_shows_saved_details_exactly_as_stored(
     assert '<td>%s</td>' % NAME in page
 
 
+def test_the_opening_line_claim_is_read_from_the_plan(
+        client, app, tenant_id, auth_headers, stub):
+    action_id = _staged(client, auth_headers, _seed(app, tenant_id))
+    plan = _row(app, action_id).payload
+    page = html.unescape(client.get(
+        '/r6/actions/%s/review' % action_id,
+        headers=dict(auth_headers, **{'X-Internal-Secret': SECRET}))
+        .get_data(as_text=True))
+    # This plan's opening line does say the name, and nothing else of theirs.
+    assert NAME in plan['first_message']
+    assert CALLBACK[2:] not in plan['first_message'].replace('-', '')
+    assert 'Your name is said in the opening line' in page
+    assert 'Nothing else above is said in it.' in page
+
+
+@pytest.mark.parametrize('first,expected', [
+    ('Hi, calling on behalf of %s.' % NAME, (True, True)),
+    ('Hi, calling for a customer.', (False, True)),
+    # A number is caught however it is grouped.
+    ('Hi, %s here; call back on 412-555-0177.' % NAME, (True, False)),
+])
+def test_the_opening_line_claim_follows_the_words(first, expected):
+    from r6.actions.review import _opening_disclosures
+    disclosures = [{'slot': 'preferred_name', 'value': NAME},
+                   {'slot': 'callback_phone', 'value': CALLBACK}]
+    assert _opening_disclosures(disclosures, first) == expected
+
+
 # -- re-checks at confirm ---------------------------------------------------
 
 def test_an_edited_number_is_stale(client, app, tenant_id, auth_headers,
@@ -277,7 +317,7 @@ def test_a_paused_contact_is_stale(client, app, tenant_id, auth_headers,
         db.session.get(DelegationContact, contact_id).status = 'suspended'
         db.session.commit()
     _refused(_confirm(client, auth_headers, action_id), app, action_id, stub,
-             errors.STALE_SOURCE_DATA)
+             errors.STALE_SOURCE_DATA, 'contact_changed')
 
 
 def test_a_contact_whose_zone_is_gone_is_stale(client, app, tenant_id,
@@ -336,7 +376,8 @@ def test_the_fourth_call_today_is_refused(client, app, tenant_id,
     action_id = _staged(client, auth_headers, two)
     resp = _confirm(client, auth_headers, action_id)
     assert resp.status_code == 429
-    _refused(resp, app, action_id, stub, errors.DAILY_CAP_REACHED)
+    _refused(resp, app, action_id, stub, errors.DAILY_CAP_REACHED,
+             detail='daily_cap_reached; kind=delegated-call cap=3')
     assert len(stub.placed) == 3
 
 
@@ -360,7 +401,48 @@ def test_the_caps_are_configuration(client, app, tenant_id, auth_headers,
     action_id = _staged(client, auth_headers,
                         _seed(app, tenant_id, number=OTHER_NUMBER))
     _refused(_confirm(client, auth_headers, action_id), app, action_id, stub,
-             errors.DAILY_CAP_REACHED)
+             errors.DAILY_CAP_REACHED,
+             detail='daily_cap_reached; kind=delegated-call cap=1')
+
+
+def _refused_three_times(client, app, auth_headers, contact_id, monkeypatch):
+    """Three approvals refused at confirm for the hour: claimed, never
+    dialled."""
+    for _ in range(3):
+        action_id = _staged(client, auth_headers, contact_id)
+        _clock(monkeypatch, datetime(2026, 12, 15, 23, 0,
+                                     tzinfo=timezone.utc))
+        resp = _confirm(client, auth_headers, action_id)
+        assert resp.get_json()['error_code'] == errors.OUTSIDE_CALLING_HOURS
+        _clock(monkeypatch, TUESDAY)
+
+
+def test_refused_approvals_do_not_spend_the_tenant_cap(
+        client, app, tenant_id, auth_headers, stub, monkeypatch):
+    monkeypatch.setenv('DELEGATED_CALLS_DAILY_CAP', '1')
+    contact_id = _seed(app, tenant_id)
+    _refused_three_times(client, app, auth_headers, contact_id, monkeypatch)
+    # Nothing has dialled, so the one call the cap allows goes ahead...
+    assert _call(client, auth_headers, contact_id).status_code == 200
+    # ...and that dialled call counts.
+    action_id = _staged(client, auth_headers,
+                        _seed(app, tenant_id, number=OTHER_NUMBER))
+    _refused(_confirm(client, auth_headers, action_id), app, action_id, stub,
+             errors.DAILY_CAP_REACHED,
+             detail='daily_cap_reached; kind=delegated-call cap=1')
+    assert len(stub.placed) == 1
+
+
+def test_refused_approvals_do_not_spend_the_contact_cap(
+        client, app, tenant_id, auth_headers, stub, monkeypatch):
+    monkeypatch.setenv('DELEGATED_CALLS_CONTACT_DAILY_CAP', '1')
+    contact_id = _seed(app, tenant_id)
+    _refused_three_times(client, app, auth_headers, contact_id, monkeypatch)
+    assert _call(client, auth_headers, contact_id).status_code == 200
+    action_id = _staged(client, auth_headers, contact_id)
+    _refused(_confirm(client, auth_headers, action_id), app, action_id, stub,
+             errors.DAILY_CAP_REACHED, 'contact_daily_cap')
+    assert len(stub.placed) == 1
 
 
 def test_a_tenant_turned_off_after_the_proposal_is_refused(
@@ -471,7 +553,9 @@ def test_the_card_gate_opens_only_with_the_card_and_the_rechecks(
                                    **{'X-Internal-Secret': SECRET}))
     assert page.status_code == 200
     body = page.get_data(as_text=True)
-    for d in _row(app, action_id).payload['disclosures']:
+    disclosures = _row(app, action_id).payload['disclosures']
+    assert len(disclosures) == 3
+    for d in disclosures:
         assert '<td>%s</td>' % html.escape(d['value']) in body
     with app.app_context():
         db.session.get(DelegationContact, contact_id).phone_e164 = \

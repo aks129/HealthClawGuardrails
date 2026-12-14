@@ -105,6 +105,8 @@ OUTER_CLOSES = time(21, 0)
 _HOURS = re.compile(r'([01][0-9]|2[0-3]):([0-5][0-9])-'
                     r'([01][0-9]|2[0-3]):([0-5][0-9])')
 
+_HOURS_WARNED = set()
+
 #: Calls to one contact per UTC day (DELEGATED_CALLS_CONTACT_DAILY_CAP).
 DEFAULT_CONTACT_DAILY_CAP = 2
 
@@ -130,7 +132,9 @@ def calling_hours():
         opens, closes = time(h1, m1), time(h2, m2)
         if OUTER_OPENS <= opens < closes <= OUTER_CLOSES:
             return opens, closes
-    if raw:
+    if raw and raw not in _HOURS_WARNED:
+        # Once per value: this runs on every propose and confirm.
+        _HOURS_WARNED.add(raw)
         logger.warning('DELEGATED_CALLS_HOURS is not a window inside '
                        '08:00-21:00; using 09:00-17:00')
     return WINDOW_OPENS, WINDOW_CLOSES
@@ -344,16 +348,20 @@ def propose_call():
 
 
 def _contact_calls_today(action, contact_id):
-    """Calls to `contact_id` claimed today, this one included. The contact
-    lives in the payload, so the tenant's few claims today are read here.
-    The day is the claim clock's, as for the shared cap."""
+    """Calls to `contact_id` dialled today, plus this one, which has not
+    dialled yet. A call refused before its provider request spends nothing.
+    The contact lives in the payload, so the tenant's few dialled calls
+    today are read here. The day is the claim clock's, as for the shared
+    cap."""
     midnight = _utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     rows = ProposedAction.query.filter(
         ProposedAction.tenant_id == action.tenant_id,
         ProposedAction.kind == KIND,
-        ProposedAction.claimed_at >= midnight).all()
-    return sum(1 for r in rows
-               if (r.payload.get('contact') or {}).get('id') == contact_id)
+        ProposedAction.claimed_at >= midnight,
+        ProposedAction.provider_request_at.isnot(None),
+        ProposedAction.id != action.id).all()
+    return 1 + sum(1 for r in rows
+                   if (r.payload.get('contact') or {}).get('id') == contact_id)
 
 
 def _confirm_check(action, sealed):

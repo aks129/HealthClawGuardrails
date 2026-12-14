@@ -28,10 +28,13 @@
         {% endfor %}
       </tbody>
     </table>
-    <p class="text-muted">
-      Your name is said in the first sentence, before the office confirms who
-      they are. Everything else waits until they do.
+    {% if call.name_in_opening %}
+    <p class="text-muted" id="opening-disclosure">
+      Your name is said in the opening line, before the office confirms who
+      they are.{% if call.only_name_in_opening %}
+      Nothing else above is said in it.{% endif %}
     </p>
+    {% endif %}
     {% else %}
     <p>Nothing about you is said on this call.</p>
     {% endif %}

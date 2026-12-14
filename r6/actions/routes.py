@@ -150,6 +150,9 @@ DEFAULT_DAILY_CAP = 10
 #: default. A delegated call speaks for a person, so it gets a tighter one.
 KIND_DAILY_CAPS = {'delegated-call': ('DELEGATED_CALLS_DAILY_CAP', 3)}
 
+#: Kinds whose cap counts calls placed, not approvals claimed.
+COUNT_DIALLED_ONLY = ('delegated-call',)
+
 
 def cap_from_env(name, default):
     """A non-negative integer from `name`. 0 refuses everything it caps.
@@ -180,11 +183,18 @@ def _over_daily_cap(action):
     if action.kind not in DAILY_CAPPED_KINDS:
         return False
     midnight = _utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-    claimed_today = ProposedAction.query.filter(
-        ProposedAction.tenant_id == action.tenant_id,
-        ProposedAction.kind == action.kind,
-        ProposedAction.claimed_at >= midnight,
-    ).count()
+    criteria = [ProposedAction.tenant_id == action.tenant_id,
+                ProposedAction.kind == action.kind,
+                ProposedAction.claimed_at >= midnight]
+    if action.kind in COUNT_DIALLED_ONLY:
+        # Only calls that reached the provider count, so an approval the
+        # call re-checks refused does not spend the day. This one has not
+        # dialled yet, so it is added on top.
+        criteria += [ProposedAction.provider_request_at.isnot(None),
+                     ProposedAction.id != action.id]
+        return ProposedAction.query.filter(*criteria).count() + 1 > \
+            daily_cap(action.kind)
+    claimed_today = ProposedAction.query.filter(*criteria).count()
     return claimed_today > daily_cap(action.kind)
 
 

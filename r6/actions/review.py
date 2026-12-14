@@ -42,6 +42,7 @@ check, not single-use.
 """
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 
 from flask import render_template, request
@@ -227,17 +228,41 @@ def _grouped(number):
     return number
 
 
+def _said_in(value, text):
+    """True if `value` appears in `text`, a number in any grouping."""
+    if not isinstance(value, str) or not value:
+        return False
+    digits = re.sub(r'[^0-9]', '', value)
+    return value in text or (len(digits) >= 7 and digits[-10:] in
+                             re.sub(r'[^0-9]', '', text))
+
+
+def _opening_disclosures(disclosures, first_message):
+    """(name said in the opening line, nothing else of theirs said there),
+    read from the plan so the card never states it on faith."""
+    first = first_message if isinstance(first_message, str) else ''
+    named = [d for d in disclosures if d.get('slot') == 'preferred_name']
+    others = [d for d in disclosures if d.get('slot') != 'preferred_name']
+    name_said = bool(named) and _said_in(named[0].get('value'), first)
+    return name_said, not any(_said_in(d.get('value'), first) for d in others)
+
+
 def _call_card(action):
     """The call plan as the person approves it: who is called, what is said
     about them, what may be agreed, and every word sent to the voice agent."""
     plan = action.payload
     contact = plan.get('contact') or {}
+    disclosures = [d for d in plan.get('disclosures') or []
+                   if isinstance(d, dict)]
+    name_first, rest_after = _opening_disclosures(
+        disclosures, plan.get('first_message'))
     return {
         'label': contact.get('label'),
         'number': _grouped(contact.get('phone_e164')),
         'callee_kind': contact.get('callee_kind'),
-        'disclosures': [d for d in plan.get('disclosures') or []
-                        if isinstance(d, dict)],
+        'disclosures': disclosures,
+        'name_in_opening': name_first,
+        'only_name_in_opening': name_first and rest_after,
         'commitments': [c.get('label') for c in plan.get('commitments') or []
                         if isinstance(c, dict)],
         'first_message': plan.get('first_message'),
