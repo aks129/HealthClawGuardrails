@@ -15,6 +15,16 @@ MUTATIONS, each caught by the test named beside it:
   drop the preamble-facts check              -> ..._missing_facts_are_named
   screen numbers with the red-flag lexicon   -> ..._a_911_inside_a_number_is_not_an_emergency
   drop the boot import                       -> ..._a_fresh_process_serves_the_route
+  drop the audit row from a refusal          -> ..._every_refusal_after_the_grant_is_audited
+  card value from the renderer, not the fact -> ..._profile_disclosures_are_the_stored_facts_verbatim
+  register an executor for the kind          -> ..._no_executor_is_registered_for_the_kind
+  drop tenant_id from the facts query        -> ..._another_tenants_facts_are_never_used
+  `<` -> `<=` at 17:00, or `<=` -> `<` at 09:00 -> ..._the_window_edges
+  let Sunday be a calling day                -> ..._the_window_edges
+  let an unknown time zone raise             -> ..._an_unknown_time_zone_is_refused_not_crashed
+
+The two time-zone mutations above read the window in the server's zone and
+in UTC. On a host whose zone is UTC they are the same mutation.
 """
 
 import json
@@ -129,6 +139,33 @@ def test_number_off_the_allowlist_is_refused(client, app, tenant_id,
                     _seed(app, tenant_id)).status_code == 201
 
 
+@pytest.mark.parametrize('local,opens', [
+    # 09:00 exactly is inside the window.
+    (datetime(2026, 12, 15, 9, 0), None),
+    (datetime(2026, 12, 15, 8, 59), '2026-12-15T09:00:00-05:00'),
+    (datetime(2026, 12, 15, 16, 59), None),
+    # 17:00 exactly is outside it: tomorrow at 09:00.
+    (datetime(2026, 12, 15, 17, 0), '2026-12-16T09:00:00-05:00'),
+    # Sunday midday: Monday at 09:00.
+    (datetime(2026, 12, 20, 12, 0), '2026-12-21T09:00:00-05:00'),
+])
+def test_the_window_edges(local, opens):
+    now = local.replace(tzinfo=calls.ZoneInfo('America/New_York'))
+    got = calls.next_window_opens(now.astimezone(timezone.utc),
+                                  'America/New_York')
+    assert (got.isoformat() if got else None) == opens
+
+
+def test_an_unknown_time_zone_is_refused_not_crashed(client, app, tenant_id,
+                                                     auth_headers):
+    # The store refuses an unknown zone on save (contacts._valid_tz); a row
+    # can still outlive its zone, so the builder answers rather than raise.
+    resp = _propose(client, auth_headers, _seed(app, tenant_id,
+                                                tz='Mars/Olympus_Mons'))
+    assert resp.status_code == 422
+    assert _rows(app, tenant_id) == 0
+
+
 @pytest.mark.parametrize('tz,now,opens', [
     # 07:00 in Los Angeles: opens at 09:00 today.
     ('America/Los_Angeles', TUESDAY, '2026-12-15T09:00:00-08:00'),
@@ -215,6 +252,122 @@ def test_a_playbook_edit_leaves_the_sealed_prompt(client, app, tenant_id,
             ProposedAction, fresh).payload['agent_prompt']
 
 
+def test_profile_disclosures_are_the_stored_facts_verbatim(client, app,
+                                                          tenant_id,
+                                                          auth_headers):
+    # The approval card shows the sealed disclosures. A value read from the
+    # person's saved details is sealed as stored: no grouping, no reshaping.
+    resp = _propose(client, auth_headers, _seed(app, tenant_id))
+    with app.app_context():
+        plan = db.session.get(ProposedAction, resp.get_json()['id']).payload
+        stored = {f.key: f.value for f in
+                  DelegationFact.query.filter_by(tenant_id=tenant_id)}
+    profile = {d['slot']: d['value'] for d in plan['disclosures']
+               if d['source'] == 'profile'}
+    assert profile == {'preferred_name': NAME, 'callback_phone': CALLBACK}
+    assert profile == {k: stored[k] for k in profile}
+
+
+def test_another_tenants_facts_are_never_used(client, app, tenant_id,
+                                              auth_headers):
+    _seed(app, 'calls-facts-other')
+    resp = _propose(client, auth_headers, _seed(app, tenant_id, facts=False))
+    assert resp.status_code == 422
+    assert resp.get_json()['errors'] == ['preferred_name', 'callback_phone']
+    assert _rows(app, tenant_id) == 0
+
+
+def test_no_executor_is_registered_for_the_kind(app, monkeypatch):
+    # Nothing places a delegated call until an executor is enabled on
+    # purpose; with no voice provider configured, none is registered.
+    from r6.actions.rails import register_all
+    from r6.actions.registry import get_executor
+    monkeypatch.delenv('VOICE_PROVIDER', raising=False)
+    register_all()
+    assert get_executor('delegated-call') is None, (
+        'an executor for delegated-call is registered with no voice '
+        'provider set; the builder PR shipped with none')
+
+
+def _refusal_rows(app, tenant_id):
+    with app.app_context():
+        return [r.detail for r in AuditEventRecord.query.filter_by(
+            tenant_id=tenant_id, outcome='failure').all()]
+
+
+def _enable_none(app, tenant_id, monkeypatch, client, headers):
+    monkeypatch.setenv('DELEGATED_CALLS_TENANTS', '')
+    return _propose(client, headers, _seed(app, tenant_id))
+
+
+def _bad_body(app, tenant_id, monkeypatch, client, headers):
+    return _propose(client, headers, _seed(app, tenant_id), extra='x')
+
+
+def _unknown_playbook(app, tenant_id, monkeypatch, client, headers):
+    return _propose(client, headers, _seed(app, tenant_id),
+                    playbook_id='no-such-playbook')
+
+
+def _identity(app, tenant_id, monkeypatch, client, headers):
+    return _propose(client, headers, _seed(app, tenant_id),
+                    stated={'topic': 'hours', 'legal_name': 'Other Person'})
+
+
+def _unknown_contact(app, tenant_id, monkeypatch, client, headers):
+    return _propose(client, headers, 'c_no_such_contact')
+
+
+def _suspended(app, tenant_id, monkeypatch, client, headers):
+    return _propose(client, headers, _seed(app, tenant_id, status='suspended'))
+
+
+def _not_allowlisted(app, tenant_id, monkeypatch, client, headers):
+    monkeypatch.setenv('DELEGATED_CALLS_NUMBERS', '+14125550100')
+    return _propose(client, headers, _seed(app, tenant_id))
+
+
+def _bad_zone(app, tenant_id, monkeypatch, client, headers):
+    return _propose(client, headers, _seed(app, tenant_id, tz='Mars/Olympus'))
+
+
+def _closed_hours(app, tenant_id, monkeypatch, client, headers):
+    return _propose(client, headers,
+                    _seed(app, tenant_id, tz='America/Los_Angeles'))
+
+
+def _no_facts(app, tenant_id, monkeypatch, client, headers):
+    return _propose(client, headers, _seed(app, tenant_id, facts=False))
+
+
+def _unrenderable(app, tenant_id, monkeypatch, client, headers):
+    return _propose(client, headers, _seed(app, tenant_id),
+                    stated={'topic': 'no_such_topic'})
+
+
+@pytest.mark.parametrize('make,status,reason', [
+    (_enable_none, 503, 'calls_not_enabled'),
+    (_bad_body, 400, 'bad_request'),
+    (_unknown_playbook, 404, 'unknown_playbook'),
+    (_identity, 422, 'identity_from_assistant'),
+    (_unknown_contact, 404, 'unknown_contact'),
+    (_suspended, 422, 'contact_suspended'),
+    (_not_allowlisted, 422, 'contact_not_allowlisted'),
+    (_bad_zone, 422, 'contact_time_zone_unknown'),
+    (_closed_hours, 422, 'outside_calling_hours'),
+    (_no_facts, 422, 'facts_missing'),
+    (_unrenderable, 422, 'not_renderable'),
+])
+def test_every_refusal_after_the_grant_is_audited(client, app, tenant_id,
+                                                  auth_headers, monkeypatch,
+                                                  make, status, reason):
+    resp = make(app, tenant_id, monkeypatch, client, auth_headers)
+    assert resp.status_code == status
+    assert _refusal_rows(app, tenant_id) == [
+        'call plan refused; reason=%s' % reason]
+    assert _rows(app, tenant_id) == 0
+
+
 def test_missing_facts_are_named(client, app, tenant_id, auth_headers):
     resp = _propose(client, auth_headers, _seed(app, tenant_id, facts=False))
     assert resp.status_code == 422
@@ -240,6 +393,8 @@ def test_a_red_flag_in_a_spoken_value_is_refused(client, app, tenant_id,
     resp = _propose(client, auth_headers, contact_id)
     assert resp.status_code == 422
     assert resp.get_json()['error_code'] == 'emergency_indicated'
+    # Audited by the shared red-flag refusal, with a fixed detail.
+    assert _refusal_rows(app, tenant_id) == ['emergency_indicated']
     assert _rows(app, tenant_id) == 0
 
 
