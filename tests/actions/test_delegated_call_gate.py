@@ -23,6 +23,9 @@ mutation named against several tests was run once per test.
   the name match made case-sensitive             -> ..._the_opening_line_claim_follows_...
   every will-not line shown whatever the prompt  -> ..._a_will_not_line_whose_rule_is_gone_...
   the card's will-not loop omitted               -> ..._every_will_not_line_is_a_rule_...
+  the no-limits line dropped                     -> ..._a_prompt_with_none_of_the_limits_...
+  the number shown only grouped                  -> ..._the_card_shows_every_disclosure_...
+  the dialled claim kept after a lost race       -> ..._loses_the_race_claims_only_...
   the generic callback resolves any kind         -> ..._the_generic_callback_cannot_resolve_...
   contact compared against the payload           -> ..._an_edited_number_is_stale
   an unknown zone at confirm not refused         -> ..._whose_zone_is_gone_is_stale
@@ -247,6 +250,8 @@ def test_the_card_shows_every_disclosure_and_the_prompt(
     page = html.unescape(resp.get_data(as_text=True))
     plan = _row(app, action_id).payload
     assert '+1 412 555 0142' in page and LABEL in page
+    # The number exactly as stored, first; the grouped form is a reading aid.
+    assert '<dd class="col-sm-8">%s\n' % NUMBER in page
     assert len(plan['disclosures']) == 3
     for d in plan['disclosures']:
         assert '<td>%s</td>' % d['label'] in page
@@ -276,6 +281,10 @@ def test_the_card_shows_saved_details_exactly_as_stored(
     page = resp.get_data(as_text=True)
     assert '<td>%s</td>' % CALLBACK in page
     assert '<td>%s</td>' % NAME in page
+    # When each was saved, in full.
+    for d in plan['disclosures']:
+        if d.get('attested_at'):
+            assert 'saved %s' % d['attested_at'] in page
 
 
 def test_the_opening_line_claim_is_read_from_the_plan(
@@ -323,6 +332,20 @@ def test_every_will_not_line_is_a_rule_in_the_prompt(
             assert rule in prompt, rule
         # ...and so the card shows the line.
         assert '<li>%s</li>' % line in page
+
+
+@pytest.mark.parametrize('prompt', [None, '', 42, 'Talk freely.'])
+def test_a_prompt_with_none_of_the_limits_says_so(app, prompt):
+    from flask import render_template
+    from r6.actions.review import _will_not
+    assert _will_not(prompt) == []
+    with app.test_request_context():
+        page = render_template('_call_plan_card.html', kind_label='Call',
+                               call={'disclosures': [], 'commitments': [],
+                                     'will_not': _will_not(prompt)})
+    assert ("This plan's instructions carry none of the usual\n      limits."
+            in page)
+    assert '<ul></ul>' not in page
 
 
 def test_a_will_not_line_whose_rule_is_gone_is_not_shown():
@@ -639,3 +662,46 @@ def test_the_generic_callback_cannot_resolve_a_call(client, app, tenant_id,
                        json={'status': 'completed', 'call_id': 'call-1'})
     assert resp.status_code == 404
     assert _row(app, action_id).status == 'executing'
+
+
+
+# -- a refusal that loses the race --------------------------------------------
+
+def _losing_transition(app, stamp):
+    """transition_action that finds the row already moved. With `stamp`,
+    something recorded a provider request in the meantime."""
+    from r6.actions.models import _utcnow
+
+    def lost(action_id, *args, **kwargs):
+        if stamp:
+            ProposedAction.query.filter_by(id=action_id).update(
+                {'provider_request_at': _utcnow()},
+                synchronize_session=False)
+            db.session.commit()
+        return False
+    return lost
+
+
+@pytest.mark.parametrize('stamp,dialled_claim', [(True, False),
+                                                 (False, True)])
+def test_a_refusal_that_loses_the_race_claims_only_what_it_knows(
+        client, app, tenant_id, auth_headers, stub, monkeypatch, caplog,
+        stamp, dialled_claim):
+    contact_id = _seed(app, tenant_id)
+    action_id = _staged(client, auth_headers, contact_id)
+    with app.app_context():
+        db.session.get(DelegationContact, contact_id).phone_e164 = \
+            OTHER_NUMBER
+        db.session.commit()
+    monkeypatch.setattr(calls, 'transition_action',
+                        _losing_transition(app, stamp))
+    with caplog.at_level('WARNING', logger='r6.actions.calls'):
+        resp = _confirm(client, auth_headers, action_id)
+    message = resp.get_json()['error']
+    assert ('Nothing was dialled' in message) is dialled_claim
+    warned = [r.getMessage() for r in caplog.records
+              if 'refused at confirm but not failed' in r.getMessage()]
+    assert warned == ['call refused at confirm but not failed: action=%s '
+                      'reason=contact_changed status=executing' % action_id]
+    for value in (NAME, LABEL, NUMBER, CALLBACK):
+        assert value not in warned[0]

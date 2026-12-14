@@ -11,7 +11,8 @@
       <dt class="col-sm-4 text-muted">Contact</dt>
       <dd class="col-sm-8">{{ call.label }} ({{ call.callee_kind }})</dd>
       <dt class="col-sm-4 text-muted">Number</dt>
-      <dd class="col-sm-8">{{ call.number }}</dd>
+      <dd class="col-sm-8">{{ call.phone_e164 }}
+        <span class="text-muted small">(read as {{ call.number }})</span></dd>
     </dl>
 
     <p class="fw-bold mb-2">What will be said about you</p>
@@ -23,7 +24,7 @@
         <tr>
           <td>{{ d.label }}</td>
           <td>{{ d.value }}</td>
-          <td>{{ d.source }}{% if d.attested_at %}, saved {{ d.attested_at[:10] }}{% endif %}</td>
+          <td>{{ d.source }}{% if d.attested_at %}, saved {{ d.attested_at }}{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -48,7 +49,12 @@
     <p class="fw-bold mb-2">What it will not do</p>
     {# Only the lines whose rules this plan's prompt carries (review.py
        WILL_NOT); the prompt itself is shown verbatim below. #}
+    {% if call.will_not %}
     <ul>{% for line in call.will_not %}<li>{{ line }}</li>{% endfor %}</ul>
+    {% else %}
+    <p id="no-usual-limits">This plan's instructions carry none of the usual
+      limits. Read the instructions below before approving.</p>
+    {% endif %}
     <p class="text-muted">
       These are instructions to an AI voice agent, not guarantees. You get
       the call's outcome to read afterwards.

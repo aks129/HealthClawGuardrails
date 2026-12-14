@@ -282,6 +282,7 @@ def _call_card(action):
                    if isinstance(d, dict)]
     return {
         'label': contact.get('label'),
+        'phone_e164': contact.get('phone_e164'),
         'number': _grouped(contact.get('phone_e164')),
         'callee_kind': contact.get('callee_kind'),
         'disclosures': disclosures,

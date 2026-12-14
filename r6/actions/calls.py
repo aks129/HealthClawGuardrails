@@ -430,6 +430,17 @@ def refuse_at_confirm(action):
             detail='call plan refused; reason=%s; at=confirm contact=%s'
             % (reason, sealed.get('id')))
         db.session.commit()
+    else:
+        # Something else moved the row between the claim and here. Ids and
+        # fixed words only.
+        logger.warning('call refused at confirm but not failed: action=%s '
+                       'reason=%s status=%s', action.id, reason, action.status)
+        if action.provider_request_at is not None:
+            # A provider request is recorded, so "nothing was dialled" is
+            # no longer something this route knows.
+            message = ('This call was refused at confirm, but its state '
+                       'changed at the same moment. Check its status before '
+                       'asking again.')
     body = dict({'id': action.id, 'status': action.status,
                  'error_code': code, 'error': message}, **extra)
     return jsonify(body), status

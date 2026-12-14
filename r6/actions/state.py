@@ -59,7 +59,8 @@ def transition_action(action_id, from_states, to_state, actor, detail=None,
             raise IllegalTransition('%s -> %s not permitted' % (fs, to_state))
     if to_state == 'completed':
         # The backstop behind verdict_state: a writer that skipped it fails
-        # loud here instead of recording a call as done.
+        # loud here instead of recording a call as done. It costs one
+        # SELECT of the kind, and only on the completed path.
         kind = db.session.query(ProposedAction.kind).filter(
             ProposedAction.id == action_id).scalar()
         if kind in NEVER_COMPLETES:
