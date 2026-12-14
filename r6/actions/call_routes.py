@@ -14,11 +14,19 @@ input that may be written to steer a model.
   carries the disposition, the typed fields the callee's own words confirm
   (see typed_outcome for what "confirm" checks), the names of the fields
   that are not confirmed, and the flags. No string the callee spoke.
-- /<id>/call-record takes the internal secret and serves the account
-  holder's own page: the transcript and quotes, marked untrusted. It is
-  never for a model. It is not passed through apply_redaction, which
-  redacts FHIR resources: a transcript is the person's own call, not a
-  record, and the internal secret is its gate.
+- /<id>/call-record takes the internal secret: the transcript and quotes,
+  marked untrusted, meant for a page the person reads, never for a model.
+  No such page or relay exists in this repository yet, so nothing here
+  can show who holds the secret; the secret is the control until one
+  does. It is not passed through apply_redaction, which redacts FHIR
+  resources: a transcript is a call, not a record.
+
+Refusals before the signature is proved go through the kernel's bounded
+refusal audit with no tenant: rows are capped per client. Both reads look
+the action up by id, tenant and kind. The webhook looks it up by the id
+the signed event names and its kind, without a tenant, deliberately: the
+signature and the ref binding are what bind the event to the row, and the
+row's own tenant is the one recorded.
 """
 import json
 import os
@@ -28,7 +36,8 @@ from datetime import datetime
 from flask import jsonify, request
 
 from models import db
-from r6.access import Scope, audit, require_grant
+from r6.access import (Scope, audit, audit_unattributed_refusal,
+                       require_grant)
 from r6.actions import voice
 from r6.actions.call_records import CallRecord, record_terminal_event
 from r6.actions.contacts import internal_only_preamble
@@ -56,17 +65,18 @@ FLAGS = ('disclosed_before_business_confirmed', 'disclosed_on_voicemail',
 _YES = frozenset({'yes', 'yeah', 'yep', 'yup', 'correct', 'absolutely',
                   'definitely'})
 _NO = frozenset({'no', 'nope', 'not', 'never', 'cannot', 't'})
+#: Words that put an hour said on a 12-hour clock in its half of the day.
+_AM = frozenset({'am', 'morning'})
+_PM = frozenset({'pm', 'afternoon', 'evening', 'noon', 'tonight'})
 _WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
              'saturday', 'sunday')
 
 
 def _refuse(status, provider, reason):
     """Audit a refused webhook with a fixed reason: no body, no ids from
-    it, no tenant, since nothing in it has been trusted."""
-    add_audit_event('update', resource_type='ProposedAction',
-                    agent_id='voice:%s' % provider, outcome='failure',
-                    detail='voice webhook rejected: %s' % reason)
-    db.session.commit()
+    it, no tenant, since nothing in it has been trusted. Bounded per
+    client, so a loop of forged posts cannot grow the audit table."""
+    audit_unattributed_refusal(detail='voice webhook rejected: %s' % reason)
     return _error(status, 'Webhook refused')
 
 
@@ -110,12 +120,24 @@ def voice_callback(provider):
     # the guarded transition makes the state move at most once.
     state, code = record_terminal_event(action, event, adapter.name)
     state = verdict_state(action.kind, state)
-    transition_action(
+    moved = transition_action(
         action.id, from_states=('executing', 'unknown'), to_state=state,
         actor='voice:%s' % adapter.name,
         outcome_summary=(code if state == 'failed'
                          else json.dumps({'code': code})))
-    return jsonify({'ok': True}), 200
+    if moved:
+        return jsonify({'ok': True, 'advanced': True}), 200
+    # The action had already left executing: a repeat, or reconcile got
+    # there first. The record is kept; the state is not moved, and the
+    # answer and the trail say so. A retry could not change that, so this
+    # is not a 409.
+    status = ProposedAction.query.filter_by(id=action.id).one().status
+    add_audit_event('update', resource_type='ProposedAction',
+                    resource_id=action.id, tenant_id=action.tenant_id,
+                    agent_id='voice:%s' % adapter.name, outcome='failure',
+                    detail='voice webhook not advanced; status=%s' % status)
+    db.session.commit()
+    return jsonify({'ok': True, 'advanced': False, 'status': status}), 200
 
 
 def _tokens(text):
@@ -145,17 +167,34 @@ def _bool_carried(value, quote, turn):
     return bool(want & set(_tokens(quote))) and not other & set(_tokens(turn))
 
 
+def _meridiem_ok(value, words):
+    """An hour said on a 12-hour clock needs its half of the day said:
+    am or morning before noon, pm, afternoon or evening after, and not
+    the other."""
+    joined = ' %s ' % ' '.join(words)
+    said_am = bool(_AM & set(words)) or ' a m ' in joined
+    said_pm = bool(_PM & set(words)) or ' p m ' in joined
+    return said_pm and not said_am if value.hour >= 12 else (
+        said_am and not said_pm)
+
+
 def _datetime_carried(value, quote):
     """The quote names the value's hour (and minute, unless on the hour) in
     digits, and its day: the weekday, or the day of the month as a second
-    number. A time said only in words carries nothing checkable."""
+    number. An hour on a 12-hour clock also needs am or pm (or morning,
+    afternoon, evening); only a 24-hour form (15, or a zero-padded 03)
+    stands alone. A time said only in words carries nothing checkable. The
+    month and year are not checked: a quote of "Tuesday" or "the 15th"
+    confirms the value's own day, whatever month the provider put on it."""
     words = _tokens(quote)
-    hours = {str(value.hour), '%02d' % value.hour,
-             str(value.hour % 12 or 12)}
+    unambiguous = {'%02d' % value.hour} | (
+        {str(value.hour)} if value.hour >= 13 else set())
+    hours = unambiguous | {str(value.hour % 12 or 12)}
     if value.minute and '%02d' % value.minute not in words:
         return False
     for i, word in enumerate(words):
-        if word in hours:   # this number as the hour; the day is another
+        if word in hours and (word in unambiguous
+                              or _meridiem_ok(value, words)):
             rest = words[:i] + words[i + 1:]
             if (_WEEKDAYS[value.weekday()] in rest
                     or str(value.day) in rest):
@@ -173,8 +212,26 @@ def _serialized(value):
     return value if isinstance(value, bool) else value.isoformat()
 
 
-def typed_outcome(action, record):
-    """(confirmed, unconfirmed). Only the sealed outcome field names are
+def _stored(record):
+    """(extracted, turns, flags) from a record, or None when what is
+    stored is not the shape the webhook writes. A read then fails closed."""
+    try:
+        extracted = json.loads(record.outcome_json)
+        turns = json.loads(record.transcript_json)
+        flags = json.loads(record.flags_json)
+    except ValueError:
+        return None
+    if not (isinstance(extracted, dict) and isinstance(flags, dict)
+            and isinstance(turns, list)
+            and all(isinstance(t, list) and len(t) == 2
+                    and all(isinstance(x, str) for x in t) for t in turns)):
+        return None
+    return extracted, turns, flags
+
+
+def typed_outcome(action, extracted, turns):
+    """(confirmed, unconfirmed, evaluation). Only the sealed outcome field
+    names are
     considered. A field is confirmed when all of these hold:
     - its value has its declared type, and is rebuilt here, never echoed;
     - its quote is the callee's own words: a normalized, whole-word
@@ -184,17 +241,24 @@ def typed_outcome(action, record):
       no opposite in that turn; a datetime's hour and day in the quote.
     Anything else is unconfirmed, which is the honest default. This checks
     that the callee said words that state the value, not that the callee
-    was right or that the provider read the whole call correctly."""
+    was right or that the provider read the whole call correctly.
+
+    `evaluation` says which case applies, so an empty result is never
+    mistaken for "the callee said nothing": no_fields_declared (the plan
+    asked for none), playbook_version_mismatch (the plan's playbook is not
+    the one on this server, so no field is evaluated), or evaluated."""
+    names = list(action.payload.get('outcome_fields') or ())
+    if not names:
+        return {}, [], 'no_fields_declared'
     playbook = action.payload.get('playbook') or {}
     loaded = load_all().get(playbook.get('id'))
+    if loaded is None or loaded.version != playbook.get('version'):
+        return {}, names, 'playbook_version_mismatch'
     types = dict(_COMMON_TYPES)
-    if loaded is not None and loaded.version == playbook.get('version'):
-        types.update(loaded.outcome)
-    extracted = json.loads(record.outcome_json)
-    callee = [_norm(text) for role, text in json.loads(record.transcript_json)
-              if role == 'callee']
+    types.update(loaded.outcome)
+    callee = [_norm(text) for role, text in turns if role == 'callee']
     confirmed, unconfirmed = {}, []
-    for name in action.payload.get('outcome_fields') or ():
+    for name in names:
         value = _typed(types.get(name), extracted.get(name))
         quote = extracted.get(name + '_quote')
         quote = _norm(quote) if isinstance(quote, str) else ''
@@ -204,7 +268,15 @@ def typed_outcome(action, record):
             confirmed[name] = _serialized(value)
         else:
             unconfirmed.append(name)
-    return confirmed, unconfirmed
+    return confirmed, unconfirmed, 'evaluated'
+
+
+def _unreadable(tenant, action, what):
+    audit(tenant=tenant, event_type='read', resource_type='ProposedAction',
+          resource_id=action.id, outcome='failure',
+          detail='%s read refused; reason=unreadable' % what)
+    db.session.commit()
+    return _error(422, 'The call record could not be read')
 
 
 def _record_or_404(tenant, action_id):
@@ -225,9 +297,14 @@ def call_outcome(action_id):
     action, record = _record_or_404(tenant, action_id)
     if record is None:
         return _error(404, 'No call record')
-    confirmed, unconfirmed = typed_outcome(action, record)
-    stored = json.loads(record.flags_json)
-    flags = {k: stored[k] for k in FLAGS if isinstance(stored.get(k), bool)}
+    stored = _stored(record)
+    if stored is None:
+        return _unreadable(tenant, action, 'call outcome')
+    extracted, turns, stored_flags = stored
+    confirmed, unconfirmed, evaluation = typed_outcome(
+        action, extracted, turns)
+    flags = {k: stored_flags[k] for k in FLAGS
+             if isinstance(stored_flags.get(k), bool)}
     audit(tenant=tenant, event_type='read', resource_type='ProposedAction',
           resource_id=action.id, agent_id=request.headers.get('X-Agent-Id'),
           detail='call outcome read')
@@ -235,6 +312,7 @@ def call_outcome(action_id):
     return jsonify({'action_id': action.id, 'status': action.status,
                     'disposition': record.disposition,
                     'duration_s': record.duration_s,
+                    'evaluation': evaluation,
                     'confirmed': confirmed, 'unconfirmed': unconfirmed,
                     'flags': flags})
 
@@ -249,7 +327,10 @@ def call_record(action_id):
     action, record = _record_or_404(tenant, action_id)
     if record is None:
         return _error(404, 'No call record')
-    extracted = json.loads(record.outcome_json)
+    stored = _stored(record)
+    if stored is None:
+        return _unreadable(tenant, action, 'call record')
+    extracted, turns, _flags = stored
     audit(tenant=tenant, event_type='read', resource_type='ProposedAction',
           resource_id=action.id, agent_id='account-holder',
           detail='call record read')
@@ -257,8 +338,7 @@ def call_record(action_id):
     return jsonify({
         'action_id': action.id, 'disposition': record.disposition,
         'untrusted': True,
-        'transcript': [{'role': role, 'text': text} for role, text
-                       in json.loads(record.transcript_json)],
+        'transcript': [{'role': role, 'text': text} for role, text in turns],
         'quotes': {k[:-len('_quote')]: v for k, v in extracted.items()
                    if k.endswith('_quote')},
     })

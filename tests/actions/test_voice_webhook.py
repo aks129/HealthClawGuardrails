@@ -30,6 +30,12 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop the audit on /outcome           -> ..._outcome_carries_no_callee_string
   drop the audit on /call-record       -> ..._call_record_needs_the_internal_secret
   accept a tenant token on /call-record -> ..._call_record_needs_the_internal_secret
+  write refusals unbounded              -> ..._audited_under_the_client_budget
+  ignore transition_action's result     -> ..._settled_action_is_not_advanced, ..._duplicate_...
+  accept a 12-hour hour without am/pm   -> ..._datetime_quote_must_carry_the_value
+  drop the tenant filter in the reads   -> ..._both_reads_are_scoped_to_the_tenant
+  read stored JSON without checking it  -> ..._unreadable_stored_record_fails_closed
+  evaluate despite a playbook mismatch  -> ..._outcome_says_which_case_applies
   drop the refusal audit on /call-record -> ..._refused_call_record_read_...
   put the action id in the refusal detail -> ..._refused_call_record_read_...
 """
@@ -283,8 +289,12 @@ def test_provider_completed_needs_review(client, fake, monkeypatch):
 def test_duplicate_terminal_webhook_records_and_moves_once(client, fake):
     action_id = _row(age=timedelta(minutes=1))
     raw = _body(action_id)
-    assert _post(client, fake, raw).status_code == 200
-    assert _post(client, fake, raw).status_code == 200
+    assert _post(client, fake, raw).get_json() == {'ok': True,
+                                                   'advanced': True}
+    again = _post(client, fake, raw)
+    assert again.status_code == 200
+    assert again.get_json() == {'ok': True, 'advanced': False,
+                                'status': 'needs_review'}
     assert CallRecord.query.filter_by(action_id=action_id).count() == 1
     assert ActionEvent.query.filter_by(
         action_id=action_id, to_status='needs_review').count() == 1
@@ -357,19 +367,35 @@ def test_bool_quote_must_carry_the_value(client, fake, value, quote, turn,
         assert body['confirmed']['answer_given'] is value
 
 
-@pytest.mark.parametrize('quote,confirmed', [
-    ('Tuesday at 3pm', True),
-    ('the 15th at 3:00', True),
-    ('come by at three', False),      # no number the value can be read in
-    ('Wednesday at 3pm', False),      # another day
-    ('Tuesday at 4pm', False),        # another hour
-    ('at 3pm', False),                # no day at all
+PM = '2026-12-15T15:00:00'
+AM = '2026-12-15T03:00:00'
+
+
+@pytest.mark.parametrize('value,quote,confirmed', [
+    (PM, 'Tuesday at 3pm', True),
+    (PM, 'Tuesday at 3 p.m.', True),
+    (PM, 'Tuesday at 3 in the afternoon', True),
+    (PM, 'Tuesday at 15:00', True),             # 24-hour, unambiguous
+    (PM, 'the 15th at 3:00 pm', True),
+    (AM, 'Tuesday at 3am', True),
+    (AM, 'Tuesday at 3 in the morning', True),
+    (PM, 'Tuesday at 3', False),                # am or pm unsaid
+    (AM, 'Tuesday at 3', False),
+    (PM, 'Tuesday at 3am', False),              # the other half of the day
+    (AM, 'Tuesday at 3pm', False),
+    (PM, 'the 15th at 3:00', False),
+    (PM, 'come by at three', False),      # no number the value can be read in
+    (PM, 'Wednesday at 3pm', False),      # another day
+    (PM, 'Tuesday at 4pm', False),        # another hour
+    (PM, 'at 3pm', False),                # no day at all
 ])
-def test_datetime_quote_must_carry_the_value(client, fake, quote, confirmed):
-    body = _outcome(client, fake, {'answer_time': '2026-12-15T15:00:00',
+def test_datetime_quote_must_carry_the_value(client, fake, value, quote,
+                                             confirmed):
+    body = _outcome(client, fake, {'answer_time': value,
                                    'answer_time_quote': quote},
                     ['Sure, ' + quote + ', see you then.'])
     assert ('answer_time' in body['confirmed']) is confirmed
+    assert body['evaluation'] == 'evaluated'
 
 
 def test_flags_are_a_fixed_set(client, fake):
@@ -428,3 +454,107 @@ def test_a_refused_call_record_read_leaves_one_audit_event(client, fake,
     assert row.resource_id is None
     stored = ' '.join(str(value) for value in vars(row).values())
     assert not [s for s in (action_id, token, agent) if s in stored]
+
+
+# --- review round 3 ---------------------------------------------------------
+
+def test_refused_webhooks_are_audited_under_the_client_budget(client, fake,
+                                                              monkeypatch):
+    """A caller with no secret posting bad signatures in a loop writes at
+    most the kernel's per-client budget of rows, then one budget row."""
+    from r6 import access
+    monkeypatch.setattr(access, '_REFUSAL_AUDIT_BUDGET', 3)
+    raw = _body('act-none')
+    forged = dict(fake.sign(raw), **{'x-fake-signature': '0' * 64})
+    before = {r.id for r in AuditEventRecord.query.all()}
+    for _ in range(8):
+        assert _post(client, fake, raw, headers=forged).status_code == 401
+    db.session.expire_all()
+    details = sorted(r.detail for r in AuditEventRecord.query.all()
+                     if r.id not in before)
+    assert details == sorted(['voice webhook rejected: bad signature'] * 3
+                             + [access._BUDGET_DETAIL]), details
+
+
+def test_terminal_event_for_a_settled_action_is_not_advanced(client, fake):
+    """The action already left executing (here, reconcile settled it). The
+    record is kept, the state does not move, and the answer says so."""
+    action_id = _row(age=timedelta(minutes=1))
+    ProposedAction.query.filter_by(id=action_id).update(
+        {'status': 'failed'}, synchronize_session=False)
+    db.session.commit()
+    resp = _post(client, fake, _body(action_id))
+    assert resp.status_code == 200
+    assert resp.get_json() == {'ok': True, 'advanced': False,
+                               'status': 'failed'}
+    db.session.expire_all()
+    assert db.session.get(ProposedAction, action_id).status == 'failed'
+    assert CallRecord.query.filter_by(action_id=action_id).count() == 1
+    rows = AuditEventRecord.query.filter_by(
+        detail='voice webhook not advanced; status=failed').all()
+    assert [(r.tenant_id, r.resource_id) for r in rows] == [
+        (TENANT, action_id)]
+
+
+OTHER = 'voice-other-tenant'
+
+
+def test_both_reads_are_scoped_to_the_tenant(client, fake, monkeypatch):
+    monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', INTERNAL)
+    action_id = _recorded(client, fake, extracted={}, turns=[])
+    outcome = client.get('/r6/actions/%s/outcome' % action_id, headers={
+        'X-Tenant-Id': OTHER,
+        'X-Step-Up-Token': generate_step_up_token(OTHER)})
+    record = client.get('/r6/actions/%s/call-record' % action_id, headers={
+        'X-Tenant-Id': OTHER, 'X-Internal-Secret': INTERNAL})
+    assert (outcome.status_code, record.status_code) == (404, 404)
+
+
+def test_unreadable_stored_record_fails_closed(client, fake, monkeypatch):
+    monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', INTERNAL)
+    action_id = _recorded(client, fake, extracted={}, turns=[])
+    CallRecord.query.filter_by(action_id=action_id).update(
+        {'transcript_json': '[["callee"]]', 'outcome_json': '[1]'})
+    db.session.commit()
+    outcome = client.get('/r6/actions/%s/outcome' % action_id,
+                         headers=_tenant_token())
+    record = client.get('/r6/actions/%s/call-record' % action_id, headers={
+        'X-Tenant-Id': TENANT, 'X-Internal-Secret': INTERNAL})
+    for resp in (outcome, record):
+        assert resp.status_code == 422
+        assert resp.get_json() == {
+            'error': 'The call record could not be read'}
+
+
+def _row_with(payload):
+    """An executing call with its own sealed payload."""
+    action = ProposedAction(tenant_id=TENANT, kind='delegated-call',
+                            payload=payload)
+    db.session.add(action)
+    db.session.commit()
+    ProposedAction.query.filter_by(id=action.id).update(
+        {'status': 'executing', 'external_ref': 'fake_ref_1',
+         'attempt_id': 'a-1'}, synchronize_session=False)
+    db.session.commit()
+    return action.id
+
+
+@pytest.mark.parametrize('change,evaluation', [
+    ({'outcome_fields': []}, 'no_fields_declared'),
+    ({'playbook': {'id': 'office-info', 'version': 99}},
+     'playbook_version_mismatch'),
+    ({}, 'evaluated'),
+])
+def test_outcome_says_which_case_applies(client, fake, change, evaluation):
+    from tests.actions.test_delegated_call_rail import _sealed_payload
+    action_id = _row_with(dict(_sealed_payload(), **change))
+    raw = json.dumps({'provider_ref': 'fake_ref_1', 'action_id': action_id,
+                      'terminal': True, 'disposition': 'human',
+                      'turns': [['callee', 'Yes, we are open.']],
+                      'extracted': {'answer_given': True,
+                                    'answer_given_quote': 'yes'}}).encode()
+    assert _post(client, fake, raw).status_code == 200
+    body = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token()).get_json()
+    assert body['evaluation'] == evaluation
+    assert ('answer_given' in body['confirmed']) is (evaluation == 'evaluated')

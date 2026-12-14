@@ -815,7 +815,17 @@ def audit_refusal(*, tenant: Tenant, detail: str) -> None:
     _bounded_refusal_audit(tenant.id, detail, kind='route')
 
 
-def _bounded_refusal_audit(tenant_id: str, detail: str, *, kind: str) -> None:
+def audit_unattributed_refusal(*, detail: str) -> None:
+    """audit_refusal for a refusal no tenant can be named for, such as a
+    provider webhook whose signature failed: nothing in it is trusted, so
+    nothing in it may say whose row this is. The same per-client budget,
+    shared with every other refusal; the row has no tenant. ``detail`` is a
+    fixed, code-owned string, as for audit_refusal."""
+    _bounded_refusal_audit(None, detail, kind='unattributed')
+
+
+def _bounded_refusal_audit(tenant_id: str | None, detail: str, *,
+                           kind: str) -> None:
     """Write one refusal row under the per-client budget. ``kind`` labels
     the log lines only.
 
