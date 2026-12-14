@@ -827,8 +827,39 @@ def test_the_scheduled_run_pins_the_flask_build_and_not_careagents():
     # this main's last 24h made the stale alarm fire on every run, current
     # deploy or not, from 2026-11-05 on. Re-adding `--expect-sha` here would
     # bring the permanent false alarm back.
-    assert "--expect-sha" not in WORKFLOW.split("Check production", 1)[1] \
-        .split("Strip ANSI", 1)[0]
+    # Comment lines are dropped first, so the guard reads only what runs: a
+    # comment that names the flag must not trip it, and one cannot hide it.
+    step = WORKFLOW.split("Check production", 1)[1].split("Strip ANSI", 1)[0]
+    code = [ln for ln in step.splitlines() if not ln.lstrip().startswith("#")]
+    assert not any("--expect-sha" in ln for ln in code)
+
+
+def test_every_stale_verdict_goes_through_the_builds_register():
+    """Exit 2 must always name a failing build in `builds.failing`.
+
+    The stale alarm fingerprints on that list and closes on it being empty. A
+    new build check that sets `stale` without `_build_verdict` would exit 2
+    with an empty list: a constant fingerprint, and an alarm that closes on
+    the next run while the build is still stale. So every assignment to
+    `stale` in `_run_checks`, other than its `False` start, must call it.
+    MUTATION: unwrap any one build check -> red.
+    """
+    import ast
+    tree = ast.parse(Path(prod_watch.__file__).read_text())
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.FunctionDef) and n.name == "_run_checks")
+    assigns = [n for n in ast.walk(fn) if isinstance(n, ast.Assign)
+               and any(isinstance(t, ast.Name) and t.id == "stale"
+                       for t in n.targets)]
+    verdicts = [a for a in assigns
+                if not (isinstance(a.value, ast.Constant)
+                        and a.value.value is False)]
+    assert len(verdicts) >= 4, "expected the four build checks"
+    for a in verdicts:
+        calls = {c.func.id for c in ast.walk(a.value)
+                 if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+        assert "_build_verdict" in calls, (
+            f"line {a.lineno} sets `stale` without _build_verdict")
 
 
 def test_the_workflow_only_reads_fields_the_script_actually_writes(
@@ -1018,6 +1049,9 @@ def test_the_stale_alarm_closes_when_the_engine_recovers():
     assert res.returncode == 0, res.stderr
     out = json.loads(res.stdout.strip().splitlines()[-1])
     stale = "prod-watch: deployed build is stale"
+    # The positive cases come first on purpose. The negative ones ("did not
+    # close", "did not comment") also pass if the harness ran nothing, so they
+    # are evidence only beside a positive case from the same run.
     assert ["create", stale] in out["fires"], out
     assert ["create", stale] in out["firesFromJson"], (
         "with exit 0 only the `builds.failing` leg can fire the alarm", out)
