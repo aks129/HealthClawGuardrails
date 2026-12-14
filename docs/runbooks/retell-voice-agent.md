@@ -26,7 +26,7 @@ transcript, and each call's prompt in the per-call LLM described below.
    verifies `X-Retell-Signature` with `RETELL_API_KEY`.
 
 The per-call LLMs are not deleted yet. Delete them by hand
-(`DELETE /delete-retell-llm/<llm_id>`) until that is automated.
+(`DELETE /delete-retell-llm/<llm_id>`) until that is automated (#1259).
 
 ## Settings
 
