@@ -581,6 +581,8 @@ Coverage, ServiceRequest, Specimen, FamilyMemberHistory
 | `SQLALCHEMY_DATABASE_URI` | Production | `sqlite:///mcp_server.db` | Database connection |
 | `SESSION_SECRET` | No | (dev key) | Flask session secret |
 | `READ_AUTH_ENABLED` | Production | `false` | Require tenant-bound credentials on protected reads |
+| `DELEGATED_CALLS_TENANTS` | No | — | Comma-separated tenants allowed to stage a delegated call (`POST /r6/actions/calls/propose`). Unset means none: the route answers 503 `calls_not_enabled` |
+| `DELEGATED_CALLS_NUMBERS` | No | — | Comma-separated E.164 numbers a delegated call may go to. When set, a saved contact must also be on it (422 `contact_not_allowlisted`). Unset adds no number check beyond the saved-contact rules |
 | `DIRECTORY_SEARCH_ENABLED` | No | `false` | Answer `GET /r6/directory/search` (public provider-directory lookups). Off, the route is a 404. Leave off until lookups are limited per tenant |
 | `PUBLIC_TENANTS` | Production | — | Explicit comma-separated synthetic/demo tenant allowlist |
 | `REDIS_URL` | Production | — | Shared nonce, OAuth, rate-limit, and worker state |

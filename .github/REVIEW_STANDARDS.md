@@ -81,29 +81,18 @@ review bot reads THIS file, so keep it current.)
      that reads a stored value into an action puts that value, unaltered, on
      the card the person approves. That approval on the action rail stays
      the human step.
-   - (e) **Refused calls are audited under a budget (#1131), before the first
-     real call.** The budget is a cap on refusal audit rows per client, so an
-     unauthenticated caller cannot write rows without limit. A PR claims
-     refused calls are audited only by naming the test that fails when a
-     refused call leaves no AuditEvent. Until #1131 has merged no PR can
-     name one, so a store PR does not claim it. It states that #1131 is
-     open, and that the approval-surface handler that will call the write is
-     not deployed, or does not exist yet. It also carries a no-caller test:
-     one that fails when a caller of its write appears in shipped code in
-     this repository, with a failure message that names #1131. That test
-     covers this repository only, and callers outside it are unobserved,
-     which is why the statement about the handler is required. The test
-     reads code, not text (an AST or import scan that cannot match its own
-     failure message), and asserts that it scanned a non-empty set of files.
-     The PR reports the mutation: add a caller, and the test goes red. Such
-     a PR may merge; standard 21 carries the matching sentence. The residual
-     risk is stated, not removed: the route exists and takes the internal
-     secret, and until #1131 merges its refusals leave no AuditEvent. A PR
-     that adds a caller of the write, or reads a stored value into an
-     action, is REQUEST_CHANGES until #1131 has merged and the PR names that
-     test. The change that closes #1131 rewrites this condition and standard
-     21's carve-out to say the audit exists, and moves the pin test's rows,
-     in the same change.
+   - (e) **Refused calls are audited under a budget (#1131).** A call the
+     write refuses leaves one AuditEvent through the kernel's bounded refusal
+     audit, `r6.access.audit_refusal`, with a fixed detail with nothing from
+     the request in it. The budget is a cap on refusal audit rows per client,
+     shared with step-up refusals, so an unauthenticated caller cannot write
+     rows without limit, whatever tenant ids it names. A malformed tenant id
+     gets no row. A PR claims (e) by naming the test that fails when a
+     refused call leaves no AuditEvent, and reports its mutation. For the two
+     stores that test is `test_a_refused_call_leaves_one_audit_event` in
+     `tests/actions/test_internal_secret_refusals_are_audited.py`, and a new
+     write route on either store adds its row there. A route under the
+     exception that refuses without writing that row is REQUEST_CHANGES.
 
    None of the five is checked mechanically against a PR's code.
    `tests/test_standard_4_exception_is_pinned.py` checks that this text keeps
@@ -177,9 +166,10 @@ in CI, on added lines only. The items below need judgment, so they are yours.
 21. **Feature and hardening ship together.** If a PR adds a capability whose
     review raised security findings, both land in the same merge or neither
     does. Splitting them has put live vulnerabilities into production here.
-    One written carve-out: a store under standard 4's exception may merge
-    before its refusal audit (#1131), on the terms of that exception's
-    condition (e) and with the residual risk it names.
+    The refusal audit that standard 4's exception once let a store merge
+    without exists now (#1131), so that exception carries no carve-out from
+    this standard: a store's write route and its refusal audit ship
+    together.
 22. **Deep modules.** A new interface should hide more than it exposes. Flag
     wide interfaces over thin wrappers, and any function whose correct use
     requires knowing its internals.
