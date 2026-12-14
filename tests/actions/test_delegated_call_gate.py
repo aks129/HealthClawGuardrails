@@ -17,6 +17,10 @@ MUTATIONS, each caught by the test named beside it:
                                                     and ..._the_card_gate_opens_only_...
   a disclosure value reformatted on the card     -> ..._exactly_as_stored
   the opening-line claim not read from the plan  -> ..._the_opening_line_claim_follows_...
+  the name match made case-sensitive             -> ..._the_opening_line_claim_follows_...
+  every will-not line shown whatever the prompt  -> ..._a_will_not_line_whose_rule_is_gone_...
+  the card's will-not loop omitted               -> ..._every_will_not_line_is_a_rule_...
+  the generic callback resolves any kind         -> ..._the_generic_callback_cannot_resolve_...
   contact compared against the payload           -> ..._an_edited_number_is_stale
   an unknown zone at confirm not refused         -> ..._whose_zone_is_gone_is_stale
   hours read in the server's time zone           -> ..._outside_hours_at_confirm_...
@@ -30,7 +34,13 @@ MUTATIONS, each caught by the test named beside it:
   the tenant re-check dropped                    -> ..._a_tenant_turned_off_...
   the confirm re-check call removed              -> ..._an_edited_number_is_stale
                                                     and ..._the_card_gate_opens_only_...
-  the refusal audit row dropped                  -> ..._an_edited_number_is_stale
+  the refusal audit row dropped                  -> each re-check refusal's test, run
+                                                    separately: ..._an_edited_number_...,
+                                                    ..._a_paused_contact_..., ..._zone_is_gone_...,
+                                                    ..._outside_hours_at_confirm_...,
+                                                    ..._a_second_call_in_flight_...,
+                                                    ..._a_third_call_to_one_contact_...,
+                                                    ..._a_tenant_turned_off_...
   CARD_READY set back to False                   -> ..._the_card_gate_opens_only_...
 """
 
@@ -273,24 +283,51 @@ def test_the_opening_line_claim_is_read_from_the_plan(
         '/r6/actions/%s/review' % action_id,
         headers=dict(auth_headers, **{'X-Internal-Secret': SECRET}))
         .get_data(as_text=True))
-    # This plan's opening line does say the name, and nothing else of theirs.
     assert NAME in plan['first_message']
-    assert CALLBACK[2:] not in plan['first_message'].replace('-', '')
     assert 'Your name is said in the opening line' in page
-    assert 'Nothing else above is said in it.' in page
+    # Only the positive claim: the opening line itself is shown verbatim.
+    assert 'Nothing else' not in page
 
 
-@pytest.mark.parametrize('first,expected', [
-    ('Hi, calling on behalf of %s.' % NAME, (True, True)),
-    ('Hi, calling for a customer.', (False, True)),
-    # A number is caught however it is grouped.
-    ('Hi, %s here; call back on 412-555-0177.' % NAME, (True, False)),
+@pytest.mark.parametrize('name,first,expected', [
+    (NAME, 'Calling on behalf of %s.' % NAME, True),
+    # Neither case nor punctuation hides the name.
+    (NAME, 'CALLING ON BEHALF OF %s.' % NAME.upper(), True),
+    ('Mary-Jo', 'Calling on behalf of mary jo.', True),
+    (NAME, 'Calling for a customer.', False),
+    ('', 'Calling for a customer.', False),
 ])
-def test_the_opening_line_claim_follows_the_words(first, expected):
-    from r6.actions.review import _opening_disclosures
-    disclosures = [{'slot': 'preferred_name', 'value': NAME},
+def test_the_opening_line_claim_follows_the_words(name, first, expected):
+    from r6.actions.review import _name_in_opening
+    disclosures = [{'slot': 'preferred_name', 'value': name},
                    {'slot': 'callback_phone', 'value': CALLBACK}]
-    assert _opening_disclosures(disclosures, first) == expected
+    assert _name_in_opening(disclosures, first) is expected
+
+
+def test_every_will_not_line_is_a_rule_in_the_prompt(
+        client, app, tenant_id, auth_headers, stub):
+    from r6.actions.review import WILL_NOT
+    action_id = _staged(client, auth_headers, _seed(app, tenant_id))
+    prompt = _row(app, action_id).payload['agent_prompt']
+    page = html.unescape(client.get(
+        '/r6/actions/%s/review' % action_id,
+        headers=dict(auth_headers, **{'X-Internal-Secret': SECRET}))
+        .get_data(as_text=True))
+    assert len(WILL_NOT) == 6
+    for line, rules in WILL_NOT:
+        # The prompt still gives the instruction the card summarizes...
+        for rule in rules:
+            assert rule in prompt, rule
+        # ...and so the card shows the line.
+        assert '<li>%s</li>' % line in page
+
+
+def test_a_will_not_line_whose_rule_is_gone_is_not_shown():
+    from r6.actions.review import WILL_NOT, _will_not
+    prompt = '\n'.join(r for _, rules in WILL_NOT for r in rules)
+    assert _will_not(prompt) == [line for line, _ in WILL_NOT]
+    dropped, rules = WILL_NOT[2]
+    assert dropped not in _will_not(prompt.replace(rules[0], ''))
 
 
 # -- re-checks at confirm ---------------------------------------------------
@@ -563,3 +600,30 @@ def test_the_card_gate_opens_only_with_the_card_and_the_rechecks(
         db.session.commit()
     _refused(_confirm(client, auth_headers, action_id), app, action_id, stub,
              errors.STALE_SOURCE_DATA, 'contact_changed')
+
+
+
+# -- the generic provider callback --------------------------------------------
+
+def test_the_generic_callback_cannot_resolve_a_call(client, app, tenant_id,
+                                                    monkeypatch):
+    """The query-string-secret callback resolves texts only. A call is
+    resolved by the reaper here (and by the signed voice webhook, which
+    passes verdict_state). A "completed" posted for a call with the right
+    secret changes nothing, so it never reaches the NEVER_COMPLETES raise."""
+    monkeypatch.setenv('ACTIONS_WEBHOOK_SECRET', 'hook-secret')
+    with app.app_context():
+        call = ProposedAction(tenant_id=tenant_id, kind='delegated-call',
+                              payload={'plan_version': 1})
+        db.session.add(call)
+        db.session.commit()
+        ProposedAction.query.filter_by(id=call.id).update(
+            {'status': 'executing', 'external_ref': 'call-1'},
+            synchronize_session=False)
+        db.session.commit()
+        action_id = call.id
+    resp = client.post('/r6/actions/callback/twilio?secret=hook-secret'
+                       '&action_id=%s' % action_id,
+                       json={'status': 'completed', 'call_id': 'call-1'})
+    assert resp.status_code == 404
+    assert _row(app, action_id).status == 'executing'

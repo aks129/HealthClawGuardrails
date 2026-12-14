@@ -31,8 +31,7 @@
     {% if call.name_in_opening %}
     <p class="text-muted" id="opening-disclosure">
       Your name is said in the opening line, before the office confirms who
-      they are.{% if call.only_name_in_opening %}
-      Nothing else above is said in it.{% endif %}
+      they are.
     </p>
     {% endif %}
     {% else %}
@@ -47,14 +46,9 @@
     {% endif %}
 
     <p class="fw-bold mb-2">What it will not do</p>
-    <ul>
-      <li>Say anything about you to voicemail, a machine or a phone menu.</li>
-      <li>Share anything not listed above, or agree to anything not listed.</li>
-      <li>Make payments, give card numbers or change accounts.</li>
-      <li>Take, repeat or confirm test results or medical advice.</li>
-      <li>Transfer the call or call another number.</li>
-      <li>Stay on if anyone mentions an emergency.</li>
-    </ul>
+    {# Only the lines whose rules this plan's prompt carries (review.py
+       WILL_NOT); the prompt itself is shown verbatim below. #}
+    <ul>{% for line in call.will_not %}<li>{{ line }}</li>{% endfor %}</ul>
     <p class="text-muted">
       These are instructions to an AI voice agent, not guarantees. You get
       the call's outcome to read afterwards.
