@@ -26,6 +26,7 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import crypto from "crypto";
+import net from "net";
 import { FHIRTools, hasGrantMarker, shlGenerateEnabled } from "./tools";
 import { executeMCPTool } from "./mcp-tool-result";
 import { fetchWithTimeout } from "./fetch-timeout";
@@ -117,7 +118,12 @@ export interface OAuthGrant {
 }
 
 const INTROSPECTION_CACHE = new Map<string, { grant: OAuthGrant; expiresAtMs: number }>();
-const INTROSPECTION_CACHE_TTL_MS = 5 * 60 * 1000;
+// A deliberate limit, not an oversight: a "yes" is served from here without
+// asking again, so a grant the engine has stopped honouring (consent revoked,
+// or the tenant closed) keeps reading through this server for up to this
+// long. Nothing invalidates the entry early; that is tracked as #1183.
+// revoked-consent-window.test.ts pins the bound and its five-minute ceiling.
+export const INTROSPECTION_CACHE_TTL_MS = 5 * 60 * 1000;
 // A "no" is remembered too (#675), under the same key, so a client looping on
 // a stale token or a scanner walking the endpoint costs one authorization-
 // server round trip per window, not one per request. Thirty seconds: well
@@ -187,10 +193,20 @@ async function introspect(token: string): Promise<OAuthGrant | "rejected" | "una
   };
 }
 
+// The process-wide introspection budget is spent: answer 429, do not ask.
+// A class, so the caller tells it from a grant with instanceof rather than by
+// a field name a future grant field could share.
+class IntrospectionThrottled {
+  constructor(readonly retryAfter: number) {}
+}
+
 // Cached under the token's SHA-256 only, for at most five minutes and never
-// past the token's own expiry, so a revoked consent stops being served within
-// the window and the token value itself is never held (§9.7).
-async function resolveOAuthGrant(token: string): Promise<OAuthGrant | null> {
+// past the token's own expiry, so a revoked consent or a closed tenant stops
+// being served within the window (and is still served until it ends, #1183),
+// and the token value itself is never held (§9.7).
+async function resolveOAuthGrant(
+  token: string
+): Promise<OAuthGrant | IntrospectionThrottled | null> {
   const key = sha256Hex(token);
   const now = Date.now();
   const cached = INTROSPECTION_CACHE.get(key);
@@ -199,6 +215,9 @@ async function resolveOAuthGrant(token: string): Promise<OAuthGrant | null> {
   const refusedUntil = INTROSPECTION_NEGATIVE_CACHE.get(key);
   if (refusedUntil !== undefined && refusedUntil > now) return null;
   INTROSPECTION_NEGATIVE_CACHE.delete(key);
+  // Only a question the caches could not answer spends the budget.
+  const retryAfter = spendIntrospectionBudget();
+  if (retryAfter !== null) return new IntrospectionThrottled(retryAfter);
   const answer = await introspect(token);
   if (answer === "unavailable") return null;
   if (answer === "rejected") {
@@ -228,7 +247,6 @@ function resetOAuthStateForTests(): void {
 // This admits nobody. It adds two unauthenticated documents that hold no
 // secret, name no tenant and grant nothing, and two parameters on a refusal
 // that is still a refusal.
-const AUTHORIZATION_SERVER_ISSUER = "https://app.healthclaw.io";
 const RESOURCE_SCOPES = ["fhir.read", "context.read"];
 const PRM_BASE_PATH = "/.well-known/oauth-protected-resource";
 
@@ -273,6 +291,81 @@ function canonicalResource(): URL | null {
   return parseCanonicalResource(process.env.MCP_CANONICAL_RESOURCE);
 }
 
+// --- Connector identity ---
+//
+// Who this deployment says it is: the authorization server it sends clients
+// to, the name and documentation link in its metadata, and the name it reports
+// as serverInfo. Each has a variable, and the fallback is the value that used
+// to be written here, so a deployment that sets none publishes what it always
+// did. A second deployment of the same image sets its own.
+//
+// One table serves boot and requests, so the two cannot disagree about what is
+// valid. A value that fails its check is never published: boot refuses it
+// (assertMCPConnectorIdentityConfigured), and a request that meets one anyway
+// gets null from identityValue and treats it as the off state.
+//
+// The authorization server is advertised verbatim and a client compares it,
+// character for character, with the issuer that server publishes (RFC 8414
+// §3.3). So it takes the same canonical-form check as the resource: https, no
+// userinfo, no query, no trailing slash on a bare origin.
+const MAX_IDENTITY_URL_LENGTH = 2048;
+
+function isPlainHttpsURL(value: string): boolean {
+  if (/[\s"<>\\]/.test(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      parsed.protocol === "https:" &&
+      Boolean(parsed.hostname) &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+const CONNECTOR_IDENTITY = {
+  MCP_AUTHORIZATION_SERVER: {
+    fallback: "https://app.healthclaw.io",
+    shape: "an https:// issuer in canonical form (no userinfo, query, fragment or trailing slash)",
+    valid: (v: string) =>
+      v.length <= MAX_IDENTITY_URL_LENGTH && parseCanonicalResource(v) !== null,
+  },
+  MCP_RESOURCE_NAME: {
+    fallback: "HealthClaw Guardrails",
+    shape: "1 to 80 characters with no control characters",
+    valid: (v: string) => v.length <= 80 && !/[\u0000-\u001f\u007f]/.test(v),
+  },
+  MCP_RESOURCE_DOCUMENTATION: {
+    fallback: "https://app.healthclaw.io/r6/fhir/docs/privacy-policy",
+    shape: "an absolute https:// URL with no userinfo or whitespace",
+    valid: (v: string) => v.length <= MAX_IDENTITY_URL_LENGTH && isPlainHttpsURL(v),
+  },
+  MCP_SERVER_NAME: {
+    fallback: "healthclaw-guardrails",
+    shape: "a lowercase identifier of 1 to 64 characters (a-z, 0-9, dot, dash, underscore)",
+    valid: (v: string) => /^[a-z0-9][a-z0-9._-]{0,63}$/.test(v),
+  },
+};
+type IdentityVariable = keyof typeof CONNECTOR_IDENTITY;
+
+// Blank is unset, which is the fallback. Read per-request like the resource.
+function identityValue(
+  name: IdentityVariable,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  const raw = (env[name] || "").trim();
+  if (!raw) return CONNECTOR_IDENTITY[name].fallback;
+  return CONNECTOR_IDENTITY[name].valid(raw) ? raw : null;
+}
+
+// A name is only a label, so a bad one falls back to the default label. The
+// metadata values get no such fallback: see protectedResourceMetadata.
+function serverName(): string {
+  return identityValue("MCP_SERVER_NAME") ?? CONNECTOR_IDENTITY.MCP_SERVER_NAME.fallback;
+}
+
 // RFC 9728 §3.1 inserts the resource's path after the well-known segment, so
 // `https://host/mcp` is described at `<host>/.well-known/oauth-protected-resource/mcp`.
 // Built from the constant and never from req.hostname. RFC 9728 §3.3 has a
@@ -288,14 +381,24 @@ function protectedResourceMetadataURL(resource: URL): string {
 // re-serialized URL, so it string-equals the audience the client will request
 // and the authorization server will record. Nothing here comes from the
 // request.
-function protectedResourceMetadata(resourceIdentifier: string): Record<string, unknown> {
+//
+// Null when an identity value fails its check. There is no document then, and
+// no pointer to one: falling back to the default would send this deployment's
+// clients to an authorization server nobody configured for it.
+function protectedResourceMetadata(
+  resourceIdentifier: string
+): Record<string, unknown> | null {
+  const authorizationServer = identityValue("MCP_AUTHORIZATION_SERVER");
+  const resourceName = identityValue("MCP_RESOURCE_NAME");
+  const resourceDocumentation = identityValue("MCP_RESOURCE_DOCUMENTATION");
+  if (!authorizationServer || !resourceName || !resourceDocumentation) return null;
   return {
     resource: resourceIdentifier,
-    authorization_servers: [AUTHORIZATION_SERVER_ISSUER],
+    authorization_servers: [authorizationServer],
     scopes_supported: RESOURCE_SCOPES,
     bearer_methods_supported: ["header"],
-    resource_name: "HealthClaw Guardrails",
-    resource_documentation: `${AUTHORIZATION_SERVER_ISSUER}/r6/fhir/docs/privacy-policy`,
+    resource_name: resourceName,
+    resource_documentation: resourceDocumentation,
   };
 }
 
@@ -303,9 +406,16 @@ function protectedResourceMetadata(resourceIdentifier: string): Record<string, u
 // rejected by a conformant client (RFC 9728 §3.3), and that reads to a partner
 // as our bug. Until DNS points the canonical name here, the platform hostname
 // keeps answering exactly as it does today.
+const HOST_HEADER_PATTERN = /^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d+)?$/;
+
 function hostIsCanonical(req: express.Request, resource: URL): boolean {
   const host = req.headers.host;
   if (typeof host !== "string" || !host) return false;
+  // Host is parsed as a URL below, and a URL parser reads more than a host:
+  // `other@canonical`, `canonical/x`, `canonical?x`, `canonical#x` and
+  // percent-encoded dots would all come back with the canonical hostname. Only
+  // a plain host name or bracketed IPv6 literal, with an optional port, is one.
+  if (!HOST_HEADER_PATTERN.test(host)) return false;
   try {
     return new URL(`https://${host}`).hostname === resource.hostname.toLowerCase();
   } catch {
@@ -316,6 +426,8 @@ function hostIsCanonical(req: express.Request, resource: URL): boolean {
 function challengeHeader(req: express.Request): string {
   const resource = canonicalResource();
   if (!resource || !hostIsCanonical(req, resource)) return "Bearer";
+  // The pointer below is only as good as the document it points at.
+  if (!protectedResourceMetadata(resource.href)) return "Bearer";
 
   const authorization = req.headers.authorization;
   const credentialPresented =
@@ -336,36 +448,254 @@ function challengeHeader(req: express.Request): string {
   return `Bearer ${params.join(", ")}`;
 }
 
-// --- Rate Limiting (in-memory, per IP) ---
+// --- Rate Limiting (in-memory) ---
+//
+// Two buckets, keyed on who the caller is rather than on the socket's peer.
+// Behind a hosting proxy every request arrives from the proxy, so a peer-keyed
+// limiter is one bucket for everybody.
+//
+// - In front of the credential check, one per client address with a high
+//   ceiling. A bearer is not checked yet, so the address is the only key
+//   available, and this is what keeps a flood of bad tokens from turning
+//   into a flood of introspection requests. A caller cannot pick its address
+//   only when TRUST_PROXY_HOPS is the exact hop count and every request comes
+//   through the proxy: a request that skips the proxy, or a count set too
+//   high, lets the caller's own X-Forwarded-For entries become the key.
+//   Clients that reach us from a shared range of addresses count together
+//   here.
+// - Behind it, one per tenant when the caller holds an OAuth grant. The
+//   tenant rather than the token, because each refresh issues a new token
+//   and a token-keyed count would start over. A static token, the demo and
+//   an open server have no tenant and are counted per address, as before.
+//
+// Only the transport paths are limited. /health and the well-known metadata
+// are cheap, unauthenticated, and must answer while a flood is being refused:
+// a platform health probe that shares the bucket restarts the server.
 
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
-const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX = parseInt(process.env.RATE_LIMIT_MAX || "120", 10);
-const SESSION_TTL_MS = 30 * 60 * 1000;
+// How many proxies sit in front of this server. Express then believes exactly
+// that many X-Forwarded-For entries, counted from the right; whatever a caller
+// prepends is ignored. Unset or 0 believes none, which is right for a server
+// reached directly. A value larger than the real hop count lets a caller
+// choose its own key, so it must be the platform's exact count. The cap of
+// MAX_TRUST_PROXY_HOPS is a guess, not a measurement: the production count is
+// unknown until the staging run reads the X-Forwarded-For chain (runbook
+// §8.4). If that reading is above the cap, the server refuses to start, and
+// the cap must be raised in the same change that sets the count. Malformed or
+// too large is refused at boot (assertTrustProxyHopsConfigured); here it
+// trusts nothing.
+const MAX_TRUST_PROXY_HOPS = 3;
 
-function checkRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const entry = rateLimitMap.get(ip);
-  if (!entry || now > entry.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-    return true;
-  }
-  entry.count++;
-  return entry.count <= RATE_LIMIT_MAX;
+function parseTrustProxyHops(raw: string | undefined): number | null {
+  if (raw === undefined || !raw.trim()) return 0;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const hops = Number(trimmed);
+  return hops <= MAX_TRUST_PROXY_HOPS ? hops : null;
 }
 
-app.use((req, res, next) => {
+app.set("trust proxy", parseTrustProxyHops(process.env.TRUST_PROXY_HOPS) ?? 0);
+
+type RateBucket = { count: number; resetAt: number };
+const preAuthRateLimitMap = new Map<string, RateBucket>();
+const rateLimitMap = new Map<string, RateBucket>();
+const RATE_LIMIT_WINDOW_MS = 60_000;
+// Requests a minute. Unset keeps the default. A typo must not become NaN,
+// which refused every request after each window's first: anything but a
+// positive integer is refused at boot (assertRateLimitConfigured), and here
+// keeps the default.
+const RATE_LIMIT_DEFAULTS = {
+  RATE_LIMIT_MAX: 120,
+  RATE_LIMIT_PREAUTH_MAX: 1200,
+  MCP_INTROSPECTION_MAX: 300,
+};
+type RateLimitVariable = keyof typeof RATE_LIMIT_DEFAULTS;
+
+function parseRateLimitCeiling(
+  name: RateLimitVariable,
+  env: NodeJS.ProcessEnv
+): number | null {
+  const raw = env[name];
+  if (raw === undefined || !raw.trim()) return RATE_LIMIT_DEFAULTS[name];
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const ceiling = Number(trimmed);
+  return Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : null;
+}
+
+// Boot refuses a malformed ceiling (assertRateLimitConfigured). A module
+// loaded another way keeps the default, and says so once, naming the
+// variable and never the value.
+for (const name of Object.keys(RATE_LIMIT_DEFAULTS) as RateLimitVariable[]) {
+  if (parseRateLimitCeiling(name, process.env) === null) {
+    console.error(
+      `[rate-limit] ${name} is not a positive integer; using the default, ${RATE_LIMIT_DEFAULTS[name]}`
+    );
+  }
+}
+
+const RATE_LIMIT_MAX =
+  parseRateLimitCeiling("RATE_LIMIT_MAX", process.env) ??
+  RATE_LIMIT_DEFAULTS.RATE_LIMIT_MAX;
+const RATE_LIMIT_PREAUTH_MAX =
+  parseRateLimitCeiling("RATE_LIMIT_PREAUTH_MAX", process.env) ??
+  RATE_LIMIT_DEFAULTS.RATE_LIMIT_PREAUTH_MAX;
+// Introspection requests a minute, for the whole process. The address bucket
+// bounds one source; this bounds what every source together can ask of the
+// authorization server, whatever the address ceiling or the hop count. A
+// grant already cached costs nothing and is still served when it is spent.
+const MCP_INTROSPECTION_MAX =
+  parseRateLimitCeiling("MCP_INTROSPECTION_MAX", process.env) ??
+  RATE_LIMIT_DEFAULTS.MCP_INTROSPECTION_MAX;
+const introspectionBudget = new Map<string, RateBucket>();
+
+// No more than this many keys per bucket map. A key lives a window or two,
+// so the bound is on distinct callers a minute. When a map is full, keys
+// whose window has ended are swept; if it is still full, a new key is
+// refused rather than evicting a live one, which would hand its caller a
+// fresh allowance.
+const RATE_LIMIT_MAX_KEYS_DEFAULT = 10_000;
+let rateLimitMaxKeys = RATE_LIMIT_MAX_KEYS_DEFAULT;
+// Per full map, the earliest window end seen at its last sweep. A bucket's
+// window end only moves later, and a new key's ends after every key already
+// held, so until that time no key can have expired and a new key is refused
+// without walking the map. Past it, one sweep frees at least one key.
+const fullMapLiveUntil = new Map<Map<string, RateBucket>, number>();
+let rateLimitSweeps = 0;
+
+// Every kind of refusal writes one line per window: a ceiling reached in
+// each map (pre-auth, post-auth, the introspection budget) and a full map.
+// An operator seeing only 429s can then tell a flood from a quiet day or a
+// misconfiguration. The map's name and counts only, never an address, a
+// tenant or a token; one line per kind per window however many refusals.
+const sharedRefusalLoggedUntil = new Map<string, number>();
+
+function logSharedRefusal(condition: string, detail: string, now: number): void {
+  if ((sharedRefusalLoggedUntil.get(condition) ?? 0) > now) return;
+  sharedRefusalLoggedUntil.set(condition, now + RATE_LIMIT_WINDOW_MS);
+  console.error(`[rate-limit] ${condition}: ${detail}`);
+}
+const SESSION_TTL_MS = 30 * 60 * 1000;
+
+// Never 0: a client told to retry in 0 s retries at once.
+function secondsUntil(resetAt: number, now: number): number {
+  return Math.max(1, Math.ceil((resetAt - now) / 1000));
+}
+
+// Seconds until the caller may try again when refused, else null.
+function checkRateLimit(
+  buckets: Map<string, RateBucket>,
+  key: string,
+  max: number,
+  mapName: string
+): number | null {
+  const now = Date.now();
+  const entry = buckets.get(key);
+  if (!entry && buckets.size >= rateLimitMaxKeys) {
+    let soonest = fullMapLiveUntil.get(buckets) ?? -Infinity;
+    if (now > soonest) {
+      rateLimitSweeps++;
+      soonest = Infinity;
+      for (const [other, bucket] of buckets) {
+        if (now > bucket.resetAt) buckets.delete(other);
+        else soonest = Math.min(soonest, bucket.resetAt);
+      }
+      // Remembered only while the map is still full; otherwise the next
+      // time it fills, it sweeps afresh.
+      if (buckets.size >= rateLimitMaxKeys) fullMapLiveUntil.set(buckets, soonest);
+      else fullMapLiveUntil.delete(buckets);
+    }
+    if (buckets.size >= rateLimitMaxKeys) {
+      const retryAfter = secondsUntil(soonest, now);
+      logSharedRefusal(
+        `${mapName} map full`,
+        `${buckets.size} live keys, new callers refused for ${retryAfter} s`,
+        now
+      );
+      return retryAfter;
+    }
+  }
+  if (!entry || now > entry.resetAt) {
+    buckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return null;
+  }
+  entry.count++;
+  if (entry.count <= max) return null;
+  const retryAfter = secondsUntil(entry.resetAt, now);
+  logSharedRefusal(`${mapName} ceiling reached`, `${max} a minute, refused for ${retryAfter} s`, now);
+  return retryAfter;
+}
+
+function spendIntrospectionBudget(): number | null {
+  return checkRateLimit(introspectionBudget, "all", MCP_INTROSPECTION_MAX, "introspection budget");
+}
+
+function isRateLimited(req: express.Request): boolean {
   // Preflight answers below without reaching a handler, and it did not consume
   // budget when the limiter sat further down the chain. Keep it that way: a
   // browser client spends its allowance on requests, not on asking permission.
-  if (req.method === "OPTIONS") return next();
-  const clientIp = req.ip || req.socket.remoteAddress || "unknown";
-  if (!checkRateLimit(clientIp)) {
-    return res.status(429).json({
-      jsonrpc: "2.0",
-      error: { code: -32000, message: "Rate limit exceeded" },
-    });
+  return req.method !== "OPTIONS" && isMCPTransportPath(req.path);
+}
+
+// The bucket key for a client address. Spellings of one address are one key:
+// an IPv4-mapped IPv6 address is its IPv4 address. An IPv6 address is keyed
+// by its /64, the usual allocation to one subscriber, so the addresses inside
+// one /64 share a bucket. A caller allocated a larger prefix (a /56 or /48)
+// still gets one bucket per /64 in it. Anything that is not an
+// address (a planted X-Forwarded-For entry when the hop count is too high)
+// shares one bucket rather than minting a bucket per string.
+const UNPARSEABLE_ADDRESS_KEY = "unparseable";
+
+// The eight 16-bit groups of a valid IPv6 address (net.isIPv6 first). A
+// dotted IPv4 tail is two groups.
+function ipv6Groups(address: string): number[] {
+  const [head, tail] = address.split("::");
+  const groups = (part: string | undefined): number[] =>
+    part
+      ? part.split(":").flatMap((g) => {
+          if (!g.includes(".")) return [parseInt(g, 16)];
+          const [a, b, c, d] = g.split(".").map(Number);
+          return [(a << 8) | b, (c << 8) | d];
+        })
+      : [];
+  const left = groups(head);
+  const right = tail === undefined ? [] : groups(tail);
+  return [...left, ...Array(8 - left.length - right.length).fill(0), ...right];
+}
+
+function addressKey(raw: string | undefined): string {
+  const address = (raw || "").trim().toLowerCase();
+  if (net.isIPv4(address)) return address;
+  if (!net.isIPv6(address)) return UNPARSEABLE_ADDRESS_KEY;
+  const groups = ipv6Groups(address.split("%")[0]);
+  // An IPv4-mapped address (::ffff:0:0/96) is its IPv4 address, in any
+  // spelling: dotted, hex (::ffff:102:304) or written out in full.
+  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join(".");
   }
+  return `${groups.slice(0, 4).map((g) => g.toString(16)).join(":")}::/64`;
+}
+
+function clientAddress(req: express.Request): string {
+  return addressKey(req.ip || req.socket.remoteAddress);
+}
+
+function refuseRateLimited(res: express.Response, retryAfterSeconds: number) {
+  res.setHeader("Retry-After", String(retryAfterSeconds));
+  return res.status(429).json({
+    jsonrpc: "2.0",
+    error: { code: -32000, message: "Rate limit exceeded" },
+  });
+}
+
+app.use((req, res, next) => {
+  if (!isRateLimited(req)) return next();
+  const retryAfter = checkRateLimit(
+    preAuthRateLimitMap,
+    clientAddress(req),
+    RATE_LIMIT_PREAUTH_MAX,
+    "pre-auth"
+  );
+  if (retryAfter !== null) return refuseRateLimited(res, retryAfter);
   next();
 });
 
@@ -376,11 +706,17 @@ app.use((req, res, next) => {
 // this server one map lookup and Flask nothing.
 // Health probes and CORS preflight remain public. When configured, every MCP
 // network transport requires the deployment-scoped bearer credential.
+//
+// With no static token the transports are open, which is the local
+// development default. That stops the moment OAuth is on: a deployment that
+// accepts tokens has real tenants behind it, so a missing static token must
+// not mean "no check". Then only a valid OAuth bearer passes. Boot refuses
+// this configuration too (assertMCPOAuthConfigured); this holds without it.
 app.use(async (req, res, next) => {
   const expectedToken = process.env.MCP_AUTH_TOKEN;
   if (
     req.method === "OPTIONS" ||
-    !expectedToken ||
+    (!expectedToken && !oauthEnabled()) ||
     isPublicDemo() ||
     !isMCPTransportPath(req.path)
   ) {
@@ -390,9 +726,18 @@ app.use(async (req, res, next) => {
   const authorization = req.headers.authorization;
   if (isMCPBearerCredential(authorization)) return next();
 
+  // An OAuth token is honoured only on the canonical resource's own host. The
+  // audience check in introspect() already refuses a token minted for another
+  // resource; this refuses our own token arriving under another name, where
+  // the challenge and the metadata already answer as if OAuth were off. It
+  // sits before the cache, so a token accepted on the canonical host is not
+  // then served elsewhere. The static credential above is not host-bound.
   const bearer = /^Bearer (.+)$/i.exec(authorization || "");
-  if (bearer && oauthEnabled()) {
+  const resource = canonicalResource();
+  const onCanonicalHost = resource !== null && hostIsCanonical(req, resource);
+  if (bearer && oauthEnabled() && onCanonicalHost) {
     const grant = await resolveOAuthGrant(bearer[1].trim());
+    if (grant instanceof IntrospectionThrottled) return refuseRateLimited(res, grant.retryAfter);
     if (grant) {
       res.locals.oauthGrant = grant;
       return next();
@@ -408,6 +753,17 @@ app.use(async (req, res, next) => {
   return res.status(401).json({ error: "Unauthorized" });
 });
 
+// The caller is known now. A grant's tenant is its key; everyone else is the
+// address the pre-auth bucket already used.
+app.use((req, res, next) => {
+  if (!isRateLimited(req)) return next();
+  const grant = res.locals.oauthGrant as OAuthGrant | undefined;
+  const key = grant ? `tenant:${grant.tenantId}` : `addr:${clientAddress(req)}`;
+  const retryAfter = checkRateLimit(rateLimitMap, key, RATE_LIMIT_MAX, "post-auth");
+  if (retryAfter !== null) return refuseRateLimited(res, retryAfter);
+  next();
+});
+
 // Railway / Heroku / Fly inject PORT; honor that first so the platform's
 // public proxy can reach us, then fall back to the explicit MCP_PORT, then
 // the default development port.
@@ -421,8 +777,11 @@ const fhirTools = new FHIRTools(FHIR_BASE_URL, {
   enableShlGenerate: shlGenerateEnabled(),
 });
 
-// Supported MCP protocol versions (newest first)
-const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05"];
+// Supported MCP protocol versions (newest first). /mcp is a hand-rolled
+// JSON-RPC switch, so it claims only revisions whose transport rules it
+// implements. 2025-03-26 is left out on purpose: that revision requires a
+// server to accept JSON-RPC batches, and /mcp refuses them.
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"];
 
 // --- CORS Middleware (deny-by-default) ---
 
@@ -435,7 +794,7 @@ app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, X-Tenant-Id, X-Step-Up-Token, X-Agent-Id, X-Human-Confirmed, Mcp-Session-Id, X-FHIR-Server-URL, X-FHIR-Access-Token, X-Patient-ID, X-FHIR-Refresh-Token, X-FHIR-Refresh-Url"
+    "Content-Type, Authorization, X-Tenant-Id, X-Step-Up-Token, X-Agent-Id, X-Human-Confirmed, Mcp-Session-Id, MCP-Protocol-Version, X-FHIR-Server-URL, X-FHIR-Access-Token, X-Patient-ID, X-FHIR-Refresh-Token, X-FHIR-Refresh-Url"
   );
   res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id, WWW-Authenticate");
   if (req.method === "OPTIONS") {
@@ -538,7 +897,6 @@ function extractHeaders(
 // X-FHIR-Refresh-Url) so the underlying request flow is identical.
 const SHARP_CAPABILITIES = {
   tools: {},
-  logging: {},
   extensions: {
     "ai.promptopinion/fhir-context": {
       scopes: [
@@ -613,7 +971,7 @@ function applyToolArgumentOverrides(
 
 function createMCPServer(sessionHeaders: Record<string, string> = {}): Server {
   const server = new Server(
-    { name: "healthclaw-guardrails", version: SERVER_VERSION },
+    { name: serverName(), version: SERVER_VERSION },
     { capabilities: SHARP_CAPABILITIES }
   );
 
@@ -663,15 +1021,27 @@ function negotiateProtocolVersion(clientVersion?: string): string {
   return SUPPORTED_PROTOCOL_VERSIONS[0]; // Default to latest supported
 }
 
-app.post("/mcp", async (req, res) => {
-  // Origin validation (DNS rebinding protection)
+// Origin validation (DNS rebinding protection) on the Streamable HTTP
+// endpoint. A present Origin that is not on ALLOWED_ORIGINS is 403, whether
+// the list is set or not: 2025-11-25 makes that a MUST, and with the list
+// unset no origin is allowed anyway (the CORS middleware gives none an
+// allow-origin, so no page could read the answer). A request with no Origin,
+// which is what a server-side client sends, is unaffected. It runs after the
+// credential check, so a caller without a credential still gets the 401 that
+// says where to authorize. /mcp/rpc, /sse and /messages are not covered yet
+// (#1211).
+function refuseForeignOrigin(req: express.Request, res: express.Response): boolean {
   const origin = req.headers.origin;
-  if (origin && ALLOWED_ORIGINS.length > 0 && !ALLOWED_ORIGINS.includes(origin)) {
-    return res.status(403).json({
-      jsonrpc: "2.0",
-      error: { code: -32600, message: "Origin not allowed" },
-    });
-  }
+  if (origin === undefined || ALLOWED_ORIGINS.includes(origin)) return false;
+  res.status(403).json({
+    jsonrpc: "2.0",
+    error: { code: -32600, message: "Origin not allowed" },
+  });
+  return true;
+}
+
+app.post("/mcp", async (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
 
   const body = req.body;
   if (!body || !body.jsonrpc) {
@@ -681,13 +1051,66 @@ app.post("/mcp", async (req, res) => {
     });
   }
 
-  const reqHeaders = extractHeaders(req, res.locals.oauthGrant as OAuthGrant | undefined);
   const { id, method, params } = body;
+
+  // Every request after initialize carries MCP-Protocol-Version (2025-06-18
+  // and later). Absent is accepted: the 2024-11-05 floor never sends it.
+  // Present and not one we speak is a 400, as the transport spec requires.
+  const protocolVersionHeader = req.headers["mcp-protocol-version"];
+  if (
+    method !== "initialize" &&
+    protocolVersionHeader !== undefined &&
+    // Untested on purpose: Node joins a repeated header into one string, so
+    // an array never arrives over HTTP. Kept as a type guard.
+    (typeof protocolVersionHeader !== "string" ||
+      !SUPPORTED_PROTOCOL_VERSIONS.includes(protocolVersionHeader))
+  ) {
+    return res.status(400).json({
+      jsonrpc: "2.0",
+      error: {
+        code: -32600,
+        message: `Unsupported MCP-Protocol-Version. Supported: ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`,
+      },
+    });
+  }
+
+  const reqHeaders = extractHeaders(req, res.locals.oauthGrant as OAuthGrant | undefined);
   const requestSessionId = req.headers["mcp-session-id"] as string | undefined;
   const existingSession = requestSessionId
     ? streamableSessions.get(requestSessionId)
     : undefined;
   if (existingSession) existingSession.lastActivity = Date.now();
+
+  // A session id the server does not know (expired, restarted, never issued)
+  // is 404 for every method but initialize, so a keep-alive ping or a
+  // notification learns its session is gone the same way tools/call does.
+  // The transport makes this a MUST; 404 is what tells the client to
+  // re-initialize.
+  if (requestSessionId && !existingSession && method !== "initialize") {
+    return res.status(404).json({
+      jsonrpc: "2.0",
+      ...(id !== undefined ? { id } : {}),
+      error: {
+        code: -32600,
+        message:
+          "Unknown or expired session. Re-initialize to obtain a new " +
+          "Mcp-Session-Id, then retry.",
+      },
+    });
+  }
+
+  // Any other notification is accepted with 202 and no body (Streamable
+  // HTTP). Nothing here acts on them: cancelled, progress and
+  // roots/list_changed have no state to change on a server that answers
+  // every request inline.
+  if (
+    typeof method === "string" &&
+    method.startsWith("notifications/") &&
+    method !== "notifications/initialized" &&
+    id === undefined
+  ) {
+    return res.status(202).end();
+  }
 
   try {
     switch (method) {
@@ -708,14 +1131,22 @@ app.post("/mcp", async (req, res) => {
           result: {
             protocolVersion: negotiatedVersion,
             capabilities: SHARP_CAPABILITIES,
-            serverInfo: { name: "healthclaw-guardrails", version: SERVER_VERSION },
+            serverInfo: { name: serverName(), version: SERVER_VERSION },
           },
         });
       }
 
       case "notifications/initialized": {
-        // Notifications have no id and no response per JSON-RPC spec
+        // Notifications have no id and no response per JSON-RPC spec. The
+        // transport asks for 202; this one stays 204 for now because an
+        // existing regression test pins it. Clients treat both as accepted.
+        // Flip to 202 with that test once #1198's hold on it is gone (#1210).
         return res.sendStatus(204);
+      }
+
+      case "ping": {
+        // Liveness check: answered with an empty result, session or not.
+        return res.json({ jsonrpc: "2.0", id, result: {} });
       }
 
       case "tools/list": {
@@ -838,7 +1269,8 @@ app.post("/mcp", async (req, res) => {
 // server-to-client SSE stream on this endpoint MUST return 405 (not 404)
 // so spec-strict clients (PromptOpinion, MCP Inspector, etc.) can tell the
 // channel is intentionally unsupported and continue with POST-only.
-app.get("/mcp", (_req, res) => {
+app.get("/mcp", (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
   res.setHeader("Allow", "POST, DELETE, OPTIONS");
   res.status(405).json({
     jsonrpc: "2.0",
@@ -851,6 +1283,7 @@ app.get("/mcp", (_req, res) => {
 
 // DELETE /mcp — session cleanup
 app.delete("/mcp", (req, res) => {
+  if (refuseForeignOrigin(req, res)) return;
   const sessionId = req.headers["mcp-session-id"] as string;
   if (sessionId) {
     streamableSessions.delete(sessionId);
@@ -875,8 +1308,10 @@ function cleanupExpiredRuntimeState(now: number = Date.now()): void {
     }
   }
 
-  for (const [clientIp, bucket] of rateLimitMap) {
-    if (now > bucket.resetAt) rateLimitMap.delete(clientIp);
+  for (const buckets of [preAuthRateLimitMap, rateLimitMap, introspectionBudget]) {
+    for (const [key, bucket] of buckets) {
+      if (now > bucket.resetAt) buckets.delete(key);
+    }
   }
 
   const MAX_SESSIONS = 1000;
@@ -1053,24 +1488,29 @@ app.use(PRM_BASE_PATH, (req, res, next) => {
   // browser-context client that cannot read it is back at the dead end this
   // phase removes (spec §9.4). The transport endpoint's origin allowlist is
   // untouched.
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  return res.json(
-    protectedResourceMetadata((process.env.MCP_CANONICAL_RESOURCE || "").trim())
+  const document = protectedResourceMetadata(
+    (process.env.MCP_CANONICAL_RESOURCE || "").trim()
   );
+  if (!document) return next();
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  return res.json(document);
 });
 
 // --- Health Check ---
+//
+// Unauthenticated, so it says nothing a stranger should not read. The engine's
+// address is not here: in a deployment it is the private-network base, and the
+// boot log already records it for the operator.
 
 app.get("/health", (_req, res) => {
   res.json({
     status: "healthy",
-    service: "healthclaw-guardrails",
+    service: serverName(),
     version: SERVER_VERSION,
     transports: ["streamable-http", "sse", "http-bridge"],
     protocol: "MCP",
     protocolVersion: SUPPORTED_PROTOCOL_VERSIONS[0],
     supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
-    fhirBaseUrl: FHIR_BASE_URL,
     activeSessions: {
       streamableHttp: streamableSessions.size,
       sse: activeSessions.size,
@@ -1129,24 +1569,74 @@ function assertMCPCanonicalResourceConfigured(
 function assertMCPOAuthConfigured(env: NodeJS.ProcessEnv = process.env): void {
   const raw = env.MCP_OAUTH_ENABLED;
   if (raw !== "true" && raw !== "1") return;
+  // The authorization server has a fallback while this path is off and none
+  // once it is on: a deployment that accepts tokens names who issues them, or
+  // its metadata sends clients to the fallback's issuer instead of its own.
   const missing = [
+    "MCP_AUTH_TOKEN",
     "MCP_CANONICAL_RESOURCE",
+    "MCP_AUTHORIZATION_SERVER",
     "MCP_INTROSPECTION_CLIENT_ID",
     "MCP_INTROSPECTION_CLIENT_SECRET",
     "INTERNAL_TOKEN_MINT_SECRET",
   ].filter((name) => !env[name]?.trim());
   if (missing.length > 0 || !parseCanonicalResource(env.MCP_CANONICAL_RESOURCE)) {
     throw new Error(
-      "MCP_OAUTH_ENABLED=true requires a canonical MCP_CANONICAL_RESOURCE, " +
+      "MCP_OAUTH_ENABLED=true requires MCP_AUTH_TOKEN, a canonical MCP_CANONICAL_RESOURCE, " +
+        "MCP_AUTHORIZATION_SERVER, " +
         "MCP_INTROSPECTION_CLIENT_ID, MCP_INTROSPECTION_CLIENT_SECRET and " +
         `INTERNAL_TOKEN_MINT_SECRET (missing: ${missing.join(", ") || "none, but the resource is not canonical"})`
     );
   }
 }
 
+// Reads the same table the requests read. Names the variable and the shape it
+// must have, never the value, for the reason given above.
+function assertMCPConnectorIdentityConfigured(
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const invalid = (Object.keys(CONNECTOR_IDENTITY) as IdentityVariable[]).filter(
+    (name) => identityValue(name, env) === null
+  );
+  if (invalid.length > 0) {
+    throw new Error(
+      invalid.map((name) => `${name} must be ${CONNECTOR_IDENTITY[name].shape}`).join("; ")
+    );
+  }
+}
+
+// Names the variable and the shape, never the value, for the reason above.
+function assertTrustProxyHopsConfigured(
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  if (parseTrustProxyHops(env.TRUST_PROXY_HOPS) === null) {
+    throw new Error(
+      `TRUST_PROXY_HOPS must be an integer from 0 to ${MAX_TRUST_PROXY_HOPS}: the ` +
+        "number of proxies in front of this server (unset or zero trusts no " +
+        "X-Forwarded-For)"
+    );
+  }
+}
+
+// Same rule: names the variables and the shape, never the values.
+function assertRateLimitConfigured(env: NodeJS.ProcessEnv = process.env): void {
+  const invalid = (Object.keys(RATE_LIMIT_DEFAULTS) as RateLimitVariable[]).filter(
+    (name) => parseRateLimitCeiling(name, env) === null
+  );
+  if (invalid.length > 0) {
+    throw new Error(
+      `${invalid.join(" and ")} must be a positive integer: requests a minute ` +
+        "(unset keeps the default)"
+    );
+  }
+}
+
 if (require.main === module) {
   assertMCPAuthConfigured();
+  assertTrustProxyHopsConfigured();
+  assertRateLimitConfigured();
   assertMCPCanonicalResourceConfigured();
+  assertMCPConnectorIdentityConfigured();
   assertMCPOAuthConfigured();
   app.listen(PORT, () => {
     console.error(`FHIR R6 MCP Server v${SERVER_VERSION} running on port ${PORT}`);
@@ -1162,12 +1652,22 @@ if (require.main === module) {
 }
 
 function resetRateLimitForTests(): void {
+  preAuthRateLimitMap.clear();
   rateLimitMap.clear();
+  introspectionBudget.clear();
+  rateLimitMaxKeys = RATE_LIMIT_MAX_KEYS_DEFAULT;
+  fullMapLiveUntil.clear();
+  sharedRefusalLoggedUntil.clear();
+  rateLimitSweeps = 0;
+}
+
+function setRateLimitMaxKeysForTests(maxKeys: number): void {
+  rateLimitMaxKeys = maxKeys;
 }
 
 function closeMCPServerForTests(): void {
   clearInterval(sessionCleanupInterval);
-  rateLimitMap.clear();
+  resetRateLimitForTests();
   streamableSessions.clear();
   activeSessions.clear();
 }
@@ -1179,19 +1679,31 @@ function cleanupExpiredRuntimeStateForTests(now: number): void {
 function getRuntimeStateForTests(): {
   streamableSessions: number;
   rateLimitBuckets: number;
+  introspectionBudgetKeys: number;
+  rateLimitMaxKeys: number;
+  rateLimitSweeps: number;
 } {
   return {
     streamableSessions: streamableSessions.size,
-    rateLimitBuckets: rateLimitMap.size,
+    rateLimitBuckets: preAuthRateLimitMap.size + rateLimitMap.size,
+    introspectionBudgetKeys: introspectionBudget.size,
+    rateLimitMaxKeys,
+    rateLimitSweeps,
   };
 }
 
 export {
   app,
+  RATE_LIMIT_DEFAULTS,
   resetRateLimitForTests,
+  setRateLimitMaxKeysForTests,
   assertMCPAuthConfigured,
   assertMCPCanonicalResourceConfigured,
+  assertMCPConnectorIdentityConfigured,
   assertMCPOAuthConfigured,
+  assertTrustProxyHopsConfigured,
+  assertRateLimitConfigured,
+  addressKey,
   applyToolArgumentOverrides,
   resetOAuthStateForTests,
   sessionCredential,

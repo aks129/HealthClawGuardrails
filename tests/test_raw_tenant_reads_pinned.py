@@ -63,9 +63,25 @@ def _sharp_tenant(url):
     return 'sharp-' + hashlib.sha256(url.encode('utf-8')).hexdigest()[:16]
 
 
+@pytest.fixture
+def resolvable_upstream():
+    """Resolve the SHARP upstream host to a public address without DNS.
+
+    The SSRF guard resolves the upstream hostname. A live lookup made the
+    SHARP test depend on the CI runner's resolver: a failed lookup turns
+    SHARP context off, no tenant is synthesized, and the request is refused
+    400 as absent instead of reaching the handler.
+    """
+    import socket
+    public = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '',
+               ('93.184.216.34', 443))]
+    with patch('r6.fhir_proxy.socket.getaddrinfo', return_value=public) as m:
+        yield m
+
+
 @pytest.mark.parametrize('tenant_header', [None, ''])
 def test_a_sharp_request_reaches_the_handler_with_its_synthesized_tenant(
-        client, tenant_header):
+        client, tenant_header, resolvable_upstream):
     """The hook writes the SHARP tenant back into the environ; the handler's
     own tenant read must see it, not an absent header."""
     url = 'https://hapi.fhir.org/baseR4'

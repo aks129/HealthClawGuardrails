@@ -166,7 +166,7 @@ def _setup_fasten_connection(app):
 # POST /fasten/webhook                     |     |   |    |    |    |  x   |  x   |  x
 # POST /fasten/connections                 |  x  | x |    |    |    |      |  x   |  x
 # POST /fasten/jobs/<id>/retry             |  x  | x |    | x  |    |      |  x   |  x  <- #912
-# POST /r6/smbp/enroll                     |  x  | x |    |    |    |      |  x   |  x
+# POST /r6/smbp/enroll                     |  x  | x |    | x  |    |      |  x   |  x  <- #1217
 # POST /r6/smbp/reading                    |  x  | x |    | x  |    |      |  x   |  x
 # GET  /r6/smbp/report/<id>?format=pdf     |  x  | x | x  |    |    |      |  x   |  x
 # POST /shc/ingest                         |  x  | x |    |    |    |  x   |  x   |  x
@@ -530,13 +530,13 @@ MATRIX: tuple = (
     Row(
         id="smbp-enroll",
         method="POST", path="/r6/smbp/enroll", endpoint="smbp.enroll",
-        guards=frozenset({TENANT_HEADER, TENANT_FORMAT, TENANT_FILTER, AUDIT}),
-        anon_refusal=(400,),
+        guards=frozenset({TENANT_HEADER, TENANT_FORMAT, STEP_UP,
+                          TENANT_FILTER, AUDIT}),
+        anon_refusal=(400,), step_up_missing_status=401,
         body={"patient_ref": "Patient/guard-matrix-pt"},
-        note="DISAGREEMENT with the module docstring, which says "
-             "'read-shaped endpoints are tenant-authenticated'. enroll is a "
-             "WRITE and takes the tenant header only — no read-auth and no "
-             "step-up — while its sibling /reading requires step-up. "
+        note="Was a DISAGREEMENT with the module docstring: enroll is a "
+             "WRITE and took the tenant header only. #1217 added the write "
+             "grant, checked before the body is parsed, as on /reading. "
              "TENANT_FORMAT arrived with access-kernel slice 9; before it "
              "this route answered 201 to '../../etc/passwd' and persisted an "
              "SMBPSession partitioned by that string.",
@@ -707,6 +707,7 @@ KNOWN_GET_MUTATORS = {
     "actions.action_status": "lazy expiry flips a stale proposal to expired",
     "agent_runs.get_agent_worker_health": "expire_overdue_runs() on a probe",
     "wearables.oauth_callback": "upserts WearableConnection (signed state)",
+    "directory.search": "commits its own audit row and nothing else; new audit calls may not use the committing shim (test_ratchets)",
     "shl.fetch_file": "SMART Health Link U flag: a GET by spec; spends one use, drops the ciphertext on the last, audits the read",
     "actions.list_contacts": "audits the read in its own commit; writes nothing else",
     "actions.read_facts": "audits the read in its own commit; writes nothing else",
@@ -1648,7 +1649,8 @@ def test_deep_nesting_is_refused_on_every_write_path(client):
 #: JSON scanner blows the stack. `needs_token` records what it takes to REACH
 #: the parser: four of the five needed nothing but a tenant header, which is
 #: what made this an unauthenticated crash lever rather than a nuisance.
-#: actions-propose has gated before its parse since #1001.
+#: actions-propose has gated before its parse since #1001, smbp-enroll since
+#: #1217.
 DEEP_BODY_PATHS = (
     pytest.param("POST", "/r6/fhir/Patient", False, id="fhir-create"),
     pytest.param("PUT", "/r6/fhir/Patient/guard-matrix-pt", True,
@@ -1656,7 +1658,7 @@ DEEP_BODY_PATHS = (
     pytest.param("POST", "/r6/fhir/Bundle/$ingest-context", False,
                  id="ingest-context"),
     pytest.param("POST", "/r6/actions/propose", True, id="actions-propose"),
-    pytest.param("POST", "/r6/smbp/enroll", False, id="smbp-enroll"),
+    pytest.param("POST", "/r6/smbp/enroll", True, id="smbp-enroll"),
 )
 
 
@@ -1686,8 +1688,9 @@ def test_a_deeply_nested_body_is_refused_not_crashed(client, method, path,
     of these raised out of the handler and 500'd the worker. A few kilobytes,
     no credential.
 
-    `needs_token` is the honest part of this probe. PUT and actions-propose
-    (#1001) gate before they parse, so they need a token to reach their
+    `needs_token` is the honest part of this probe. PUT, actions-propose
+    (#1001) and smbp-enroll (#1217) gate before they parse, so they need a
+    token to reach their
     parser at all — without
     one it answers 401 and this test would pass for the wrong reason (the
     retro's "what else could make this green?"). The token is not much of a

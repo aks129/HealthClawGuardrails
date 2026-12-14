@@ -23,6 +23,9 @@ Copy this into the release PR/issue and check items off.
 
 - [ ] `pyproject.toml` → `version` (then `uv lock`)
 - [ ] `services/agent-orchestrator/package.json` → `version` (then `npm install --package-lock-only`)
+- [ ] `server.json`, `gemini-extension.json`, `.claude-plugin/plugin.json` and
+      `.claude-plugin/marketplace.json` → `version` — `tests/test_distribution_manifests.py`
+      fails the suite if any differs from the MCP server's `package.json`
 - [ ] README: release badge, "At a glance" line, Release-highlights table (new row on top)
 - [ ] MCP tool count still accurate everywhere (badge, at-a-glance, `## MCP Tools (N)`, adapters manifest `tool_count`)
 - [ ] **healthclaw.io templates** (`templates/index.html` stats + copy, `base.html` nav badge,
@@ -53,6 +56,11 @@ Copy this into the release PR/issue and check items off.
       this is how the deployments ended up months behind `main` while every production
       check was green (#258). The old VPS script is retired and refuses to run
 - [ ] Re-seed `desktop-demo` if the release changed seed data: `POST /r6/fhir/internal/seed`
+- [ ] Re-probe the keyless demo remote that `.claude-plugin/plugin.json`,
+      `gemini-extension.json` and `server.json` (first remote) all point at: an
+      unauthenticated `initialize` to its `/mcp` must still answer 200. No test
+      notices if that deployment moves or goes away; if it did, update all three
+      manifests in the same PR
 
 ### 5. Announce (within 48h of the release)
 

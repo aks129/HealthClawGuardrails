@@ -48,7 +48,8 @@ from r6.search_fidelity import (_SEARCH_PARAMETER_SPECS, _SUPPORTED_PARAMS_TEXT,
 from r6.redaction import apply_patient_controlled_redaction
 from r6.redaction import apply_redaction, unit_is_shaped
 from r6.access import (Scope, Tenant, TenantRejected, TenantSource,
-                       require_grant, require_open_tenant, tenant_from_request)
+                       patient_identity, require_grant, require_open_tenant,
+                       tenant_from_request)
 from r6.stepup import generate_step_up_token
 from r6.oauth import register_oauth_routes
 from r6.read_auth import (
@@ -874,18 +875,28 @@ def search_resources(resource_type):
     # --- code filter (matches code.coding[].code in JSON) ---
     code_param = request.args.get('code')
     if code_param:
-        # Match "code":"<value>" inside the JSON — works for coding arrays
+        # Match "code":"<value>" inside the JSON — works for coding arrays.
+        # Both forms: the write routes store compact JSON, the seed stores
+        # json.dumps' default `"code": "<value>"`.
         query = query.filter(
-            R6Resource.resource_json.contains(
-                f'"code":"{code_param}"', autoescape=True)
+            db.or_(
+                R6Resource.resource_json.contains(
+                    f'"code":"{code_param}"', autoescape=True),
+                R6Resource.resource_json.contains(
+                    f'"code": "{code_param}"', autoescape=True),
+            )
         )
 
-    # --- status filter (matches "status":"<value>" in JSON) ---
+    # --- status filter (matches "status":"<value>" in JSON, either form) ---
     status_param = request.args.get('status')
     if status_param:
         query = query.filter(
-            R6Resource.resource_json.contains(
-                f'"status":"{status_param}"', autoescape=True)
+            db.or_(
+                R6Resource.resource_json.contains(
+                    f'"status":"{status_param}"', autoescape=True),
+                R6Resource.resource_json.contains(
+                    f'"status": "{status_param}"', autoescape=True),
+            )
         )
 
     # --- _lastUpdated filter (ge/le prefix on DB column) ---
@@ -3257,11 +3268,14 @@ def mcp_app_wearables():
 # --- $share-bundle Export (SMART Health Link feed) ---
 
 def _intake_strip(original):
-    """Intake: Patient name/birthDate/address/telecom verbatim; all else
-    apply_redaction (strip, then relabel by code); no SSN or free text (#282)."""
+    """Intake: Patient name/birthDate/address/telecom rebuilt element by
+    element (patient_identity, #964); all else apply_redaction (strip, then
+    relabel by code); no SSN or free text (#282)."""
     res = apply_redaction(original)
     if original.get('resourceType') == 'Patient':
-        res.update({k: original[k] for k in ('name', 'birthDate', 'address', 'telecom') if k in original})
+        for k in ('name', 'birthDate', 'address', 'telecom'):
+            res.pop(k, None)
+        res.update(patient_identity(original))
     for key in ('note', 'text', 'conclusion'):
         res.pop(key, None)
     _SSN_SYSTEMS = ('http://hl7.org/fhir/sid/us-ssn', 'urn:oid:2.16.840.1.113883.4.1')
@@ -3280,7 +3294,8 @@ def share_bundle():
 
     Profiles:
         intake (default) — identified; Patient name/birthDate/address/telecom
-                           verbatim, everything else apply_redaction (upstream
+                           from allow-listed sub-elements (no nested text,
+                           display or extension, #964), everything else apply_redaction (upstream
                            display/text stripped, relabelled by code); SSN-class
                            identifiers, text, note and conclusion removed;
                            meta.tag stamped intake-identified (#282).

@@ -296,15 +296,15 @@ Tool names use underscores (not dots) for Claude Desktop / MCP client compatibil
 | `fhir_stats` | Observation statistics (count/min/max/mean) |
 | `fhir_lastn` | Most recent N observations per code |
 | `fhir_interpret_labs` | Lab reference-range interpretation (`$interpret`) — decision support, not diagnosis |
-| `care_gaps` | Preventive-care gaps (`$care-gaps`) — screenings/immunizations that may be due, from the patient's own records |
+| `care_gaps` | Preventive-care gaps (`$care-gaps`) — what the guideline recommends for each screening or vaccine, with its citation where one is on file, and whether the connected records hold a matching entry in time. Decision support, not a diagnosis or directive |
 | `guardrail_conformance` | Run the guardrail conformance self-test — graded A–F scorecard across all seven properties |
 | `fhir_permission_evaluate` | R6 Permission access control evaluation |
 | `fhir_subscription_topics` | List available SubscriptionTopics |
 | `questionnaire_populate` | SDC `$populate` — pre-fill a Questionnaire for a subject |
 | `curatr_evaluate` | Evaluate a FHIR resource for data quality issues |
 | `action_status` | Poll a real-world action (call/SMS) |
-| `search` | ChatGPT-connector-compatible search — thin wrapper over `fhir_search`, returns compact `{id, title, url}` results |
-| `fetch` | ChatGPT-connector-compatible fetch by `ResourceType/id` — thin wrapper over `fhir_read`, returns `{id, title, text, url, metadata}` |
+| `search` | Search by FHIR search string over the same endpoint as `fhir_search`; returns `{id, title}` per match plus `url` on the token path (the signed-in path omits `url`). Redacted and audited by the engine |
+| `fetch` | Fetch one record by `ResourceType/id` over the same endpoint as `fhir_read`; returns `{id, title, text, metadata}` plus `url` on the token path (the signed-in path omits `url`). Redacted and audited by the engine |
 
 **Write tools** (require step-up token):
 
@@ -581,6 +581,7 @@ Coverage, ServiceRequest, Specimen, FamilyMemberHistory
 | `SQLALCHEMY_DATABASE_URI` | Production | `sqlite:///mcp_server.db` | Database connection |
 | `SESSION_SECRET` | No | (dev key) | Flask session secret |
 | `READ_AUTH_ENABLED` | Production | `false` | Require tenant-bound credentials on protected reads |
+| `DIRECTORY_SEARCH_ENABLED` | No | `false` | Answer `GET /r6/directory/search` (public provider-directory lookups). Off, the route is a 404. Leave off until lookups are limited per tenant |
 | `PUBLIC_TENANTS` | Production | — | Explicit comma-separated synthetic/demo tenant allowlist |
 | `REDIS_URL` | Production | — | Shared nonce, OAuth, rate-limit, and worker state |
 | `MCP_AUTH_TOKEN` | HTTP MCP | — | Bearer credential required by MCP HTTP transports |
@@ -653,7 +654,7 @@ python scripts/import_healthex.py \
 
 ### 3. Connect Claude Code via MCP
 
-`.mcp.json` in this repo auto-configures Claude Code when you open the project.
+Add this block to your own MCP config; this repository's `.mcp.json` does not include it.
 Update `X-Tenant-ID` to match your `--tenant-id`:
 
 ```json
