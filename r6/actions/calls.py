@@ -30,8 +30,9 @@ agent-facing read returns it: ProposedAction.to_dict() gives a tenant
 token the summary, the slot names and their sources, nothing more. This
 route answers with that same shape.
 
-Nothing here dials. No executor is registered for the kind, so an approved
-plan ends `failed` with provider_not_configured at confirm until one is
+Nothing here dials. The kind's rail (r6/actions/rails/delegated_call.py)
+registers only when VOICE_PROVIDER is set. Unset, no executor exists and an
+approved plan ends `failed` with provider_not_configured at confirm
 (tests/actions/test_delegated_call_builder.py pins both).
 
 Deployment settings, both listed in README.md and .env.example:
