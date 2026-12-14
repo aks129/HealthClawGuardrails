@@ -52,6 +52,7 @@ KIND = 'delegated-call'
 
 #: Types of the outcome fields the engine adds to every call. The enum
 #: values are not declared in code, so those fields are never confirmed.
+#: A copy of the playbook module's types; #1258 folds it into one owner.
 _COMMON_TYPES = {'reached': 'enum', 'business_confirmed': 'bool',
                  'callee_advised_urgent_care': 'bool', 'follow_up': 'enum'}
 
