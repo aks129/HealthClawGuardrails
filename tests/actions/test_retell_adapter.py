@@ -13,6 +13,15 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   omit the quote fields                       -> ..._carries_a_quote_for_every_field
   read the wrong header                       -> ..._the_sdk_test_vector
   add a field from the tenant                 -> ..._sends_only_the_sealed_fields
+  also checked:
+  drop the quote-sibling check                -> ..._missing_a_quote_is_refused_...
+  let a {{variable}} through                  -> ..._a_variable_in_sealed_text_...
+  make call_ended terminal                    -> ..._call_analyzed_is_the_terminal_event
+  drop the timestamp tolerance                -> ..._refuses_a_stale_timestamp_...
+  let an LLM-create timeout read as unknown   -> ..._a_timed_out_llm_create_...
+  map a mid-call error to failed_to_connect   -> ..._disconnection_reasons_map_...
+  compare the digest with ==                  -> ..._compares_in_constant_time
+  webhook prefix without the trailing slash   -> ..._webhook_off_public_base_url
 """
 import copy
 import hashlib
@@ -21,6 +30,7 @@ import json
 from pathlib import Path
 
 import pytest
+import requests
 
 from r6.actions import voice
 from r6.actions.rails import _ProviderTransportError
@@ -262,6 +272,20 @@ def test_a_failed_llm_create_dials_nothing(http):
     assert [s['path'] for s in http.sent] == ['/create-retell-llm']
 
 
+def test_a_timed_out_llm_create_is_never_sent(http, monkeypatch):
+    """A timeout usually means 'may have acted'. Creating the LLM dials
+    nothing, so here it means 'not sent'."""
+    def timeout(method, url, **kw):
+        http.sent.append(url)
+        raise requests.Timeout()
+
+    monkeypatch.setattr('requests.request', timeout)
+    with pytest.raises(_ProviderTransportError) as exc:
+        retell.RetellVoiceProvider().place_call(**_sealed())
+    assert exc.value.outcome_unknown is False
+    assert http.sent == [retell.API + '/create-retell-llm']
+
+
 @pytest.mark.parametrize('status,unknown', [(400, False), (502, True)])
 def test_a_refused_call_is_classified(http, status, unknown):
     http.routes[('POST', '/v2/create-phone-call')] = (status, {})
@@ -281,6 +305,18 @@ def test_verify_webhook_accepts_the_sdk_test_vector(monkeypatch):
     assert not provider.verify_webhook({'X-Retell-Signature': header},
                                        SDK_BODY + b' ')
     assert not provider.verify_webhook({'X-Signature': header}, SDK_BODY)
+
+
+def test_verify_webhook_compares_in_constant_time(monkeypatch):
+    seen = []
+    monkeypatch.setenv('RETELL_API_KEY', SDK_KEY)
+    monkeypatch.setattr(retell, '_now_ms', lambda: SDK_TIMESTAMP)
+    monkeypatch.setattr(retell, 'equal',
+                        lambda a, b: seen.append((a, b)) or a == b)
+    assert retell.RetellVoiceProvider().verify_webhook(
+        {'X-Retell-Signature': 'v=%d,d=%s' % (SDK_TIMESTAMP, SDK_DIGEST)},
+        SDK_BODY)
+    assert seen == [(SDK_DIGEST, SDK_DIGEST)]
 
 
 @pytest.mark.parametrize('header', [
