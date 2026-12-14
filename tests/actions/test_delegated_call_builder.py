@@ -24,7 +24,7 @@ MUTATIONS, each caught by the test named beside it:
   drop Saturday from the calling days        -> ..._the_window_edges
   register an executor for the kind          -> ..._an_approved_plan_fails_at_confirm
   make register_all register nothing         -> ..._no_executor_is_registered_for_the_kind
-  open the card gate (CARD_READY = True)     -> ..._the_route_refuses_until_the_card_exists
+  ignore the card gate (CARD_READY = False)  -> ..._the_route_refuses_while_the_card_gate_is_shut
   return the payload from commit or confirm  -> ..._an_approved_plan_fails_at_confirm
 
 One mutation maps to two tests: registering an executor for the kind turns
@@ -64,14 +64,12 @@ LABEL = 'Corner Sentinel Pharmacy'
 NUMBER = '+14125550142'
 # Tuesday 15:00 UTC: 10:00 in New York, inside the window both ways.
 TUESDAY = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)
-# The gate as shipped, read before any fixture patches it.
-SHIPPED_CARD_READY = calls.CARD_READY
 
 
 @pytest.fixture(autouse=True)
 def _enabled(monkeypatch, tenant_id):
-    # The route refuses until the approval card exists. These tests are
-    # about the builder behind that gate, so they open it.
+    # The card gate is open as shipped; tests/actions/test_delegated_call_
+    # gate.py pins it to the card and the confirm re-checks.
     monkeypatch.setattr(calls, 'CARD_READY', True)
     monkeypatch.setenv('DELEGATED_CALLS_TENANTS', tenant_id)
     monkeypatch.delenv('DELEGATED_CALLS_NUMBERS', raising=False)
@@ -330,11 +328,13 @@ def test_an_approved_plan_fails_at_confirm(client, app, tenant_id,
         assert row.provider_request_at is None
 
 
-def test_the_route_refuses_until_the_card_exists(client, app, tenant_id,
-                                                 auth_headers, monkeypatch):
-    # Every setting an operator could use to turn calls on is set; the
-    # route still stages nothing until the approval card ships.
-    monkeypatch.setattr(calls, 'CARD_READY', SHIPPED_CARD_READY)
+def test_the_route_refuses_while_the_card_gate_is_shut(client, app,
+                                                       tenant_id,
+                                                       auth_headers,
+                                                       monkeypatch):
+    # Every setting an operator could use to turn calls on is set; with
+    # the gate shut the route still stages nothing.
+    monkeypatch.setattr(calls, 'CARD_READY', False)
     monkeypatch.setenv('VOICE_PROVIDER', 'fake')
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://engine.example.test')
     monkeypatch.setenv('DELEGATED_CALLS_NUMBERS', NUMBER)

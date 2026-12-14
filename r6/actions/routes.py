@@ -41,7 +41,7 @@ from r6.actions.confirmations import (ACTION_APPROVAL_AUDIENCE,
 from r6.actions.models import ProposedAction, VALID_KINDS, _utcnow
 from r6.actions.registry import get_executor
 from r6.actions.safety import EMERGENCY_MESSAGE, screen_text
-from r6.actions.state import transition_action
+from r6.actions.state import transition_action, verdict_state
 from r6.audit import add_audit_event
 from r6.rate_limit import rate_limit_middleware
 from r6.read_auth import authenticate_tenant_read
@@ -140,23 +140,37 @@ def _rail_validation_or_none(kind, payload):
 #: Kinds that reach a person through a paid provider: a call or a text per
 #: approval. The cap bounds how many one approval surface can turn into
 #: provider requests in a day, which the per-action human gate cannot.
-DAILY_CAPPED_KINDS = ('phone-call', 'insurance-call', 'sms')
+DAILY_CAPPED_KINDS = ('phone-call', 'insurance-call', 'sms',
+                      'delegated-call')
 
 #: A product default, not an architecture one (human-gate spec 6.1).
 DEFAULT_DAILY_CAP = 10
 
+#: Kinds with a cap of their own: the variable that sets it, and its
+#: default. A delegated call speaks for a person, so it gets a tighter one.
+KIND_DAILY_CAPS = {'delegated-call': ('DELEGATED_CALLS_DAILY_CAP', 3)}
 
-def daily_cap():
-    """ACTIONS_DAILY_CAP: executions per tenant, per capped kind, per UTC
-    day. 0 refuses every capped action. Anything unreadable falls back to
-    the default rather than to no cap."""
-    raw = os.environ.get('ACTIONS_DAILY_CAP', '').strip()
+#: Kinds whose cap counts calls placed, not approvals claimed.
+COUNT_DIALLED_ONLY = ('delegated-call',)
+
+
+def cap_from_env(name, default):
+    """A non-negative integer from `name`. 0 refuses everything it caps.
+    Anything unreadable falls back to the default rather than to no cap."""
+    raw = os.environ.get(name, '').strip()
     if raw.isdigit():
         return int(raw)
     if raw:
-        logger.warning('ACTIONS_DAILY_CAP is not a non-negative integer; '
-                       'using the default of %d', DEFAULT_DAILY_CAP)
-    return DEFAULT_DAILY_CAP
+        logger.warning('%s is not a non-negative integer; using the default '
+                       'of %d', name, default)
+    return default
+
+
+def daily_cap(kind=None):
+    """Executions per tenant, per capped kind, per UTC day: the kind's own
+    cap where KIND_DAILY_CAPS names one, else ACTIONS_DAILY_CAP."""
+    return cap_from_env(*KIND_DAILY_CAPS.get(
+        kind, ('ACTIONS_DAILY_CAP', DEFAULT_DAILY_CAP)))
 
 
 def _over_daily_cap(action):
@@ -169,12 +183,19 @@ def _over_daily_cap(action):
     if action.kind not in DAILY_CAPPED_KINDS:
         return False
     midnight = _utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-    claimed_today = ProposedAction.query.filter(
-        ProposedAction.tenant_id == action.tenant_id,
-        ProposedAction.kind == action.kind,
-        ProposedAction.claimed_at >= midnight,
-    ).count()
-    return claimed_today > daily_cap()
+    criteria = [ProposedAction.tenant_id == action.tenant_id,
+                ProposedAction.kind == action.kind,
+                ProposedAction.claimed_at >= midnight]
+    if action.kind in COUNT_DIALLED_ONLY:
+        # Only calls that reached the provider count, so an approval the
+        # call re-checks refused does not spend the day. This one has not
+        # dialled yet, so it is added on top.
+        criteria += [ProposedAction.provider_request_at.isnot(None),
+                     ProposedAction.id != action.id]
+        return ProposedAction.query.filter(*criteria).count() + 1 > \
+            daily_cap(action.kind)
+    claimed_today = ProposedAction.query.filter(*criteria).count()
+    return claimed_today > daily_cap(action.kind)
 
 
 def _resolve_from_executing(action, result):
@@ -216,8 +237,10 @@ def _resolve_from_executing(action, result):
                                       if result.outcome else 'completed')}
         if result.provider_ref:
             fields['external_ref'] = result.provider_ref
+        # A call's "completed" is the other side's claim: needs_review.
+        to_state = verdict_state(action.kind, 'completed')
         resolved = transition_action(
-            action_id, from_states=('executing',), to_state='completed',
+            action_id, from_states=('executing',), to_state=to_state,
             actor='confirm', **fields)
         db.session.refresh(action)
         if not resolved:
@@ -228,8 +251,9 @@ def _resolve_from_executing(action, result):
             detail=json.dumps(action.summary()),
         )
         db.session.commit()
-        notify_tenant(tenant_id, '✅ %s to %s: completed'
-                      % (action.kind, label))
+        notify_tenant(tenant_id, '%s %s to %s: %s' % (
+            '✅' if to_state == 'completed' else '⚠️', action.kind, label,
+            to_state))
         return jsonify(action.to_dict()), 200
 
     if result.status == 'needs_review':
@@ -744,6 +768,16 @@ def confirm_action(action_id):
                         'error': 'The payload no longer matches what was '
                                  'approved; nothing was executed.'}), 409
 
+    # (c2b) A delegated call is re-checked against what it was built on:
+    # the contact, the office's hours, the call caps, no other call in
+    # flight, the tenant still enabled. Same reason as the cap below for
+    # ending `failed`. Imported here because that module imports this one.
+    if action.kind == 'delegated-call':
+        from r6.actions.calls import refuse_at_confirm
+        refusal = refuse_at_confirm(action)
+        if refusal is not None:
+            return refusal
+
     # (c3) Daily cap (#216, human-gate spec 6.1). Authoritative here, after
     # the claim, so the count includes this action and a refused one never
     # reaches the provider. The approval credential is already spent above,
@@ -759,7 +793,8 @@ def confirm_action(action_id):
                 'update', resource_type='ProposedAction', resource_id=action.id,
                 agent_id=request.headers.get('X-Agent-Id'), tenant_id=tenant_id,
                 outcome='failure',
-                detail='%s; kind=%s cap=%d' % (summary, action.kind, daily_cap()),
+                detail='%s; kind=%s cap=%d' % (summary, action.kind,
+                                                daily_cap(action.kind)),
             )
             db.session.commit()
         return jsonify({'id': action.id, 'status': action.status,
