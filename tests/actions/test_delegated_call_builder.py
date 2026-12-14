@@ -15,6 +15,9 @@ MUTATIONS, each caught by the test named beside it:
   drop the preamble-facts check              -> ..._missing_facts_are_named
   screen numbers with the red-flag lexicon   -> ..._a_911_inside_a_number_is_not_an_emergency
   drop the boot import                       -> ..._a_fresh_process_serves_the_route
+  omit the quote fields from the schema      -> ..._seals_a_typed_outcome_schema
+  drop enum values from the schema           -> ..._seals_a_typed_outcome_schema,
+                                                ..._enum_outcome_seals_its_values
 """
 
 import json
@@ -97,6 +100,33 @@ def test_builds_and_seals_the_plan(client, app, tenant_id, auth_headers):
     assert 'playbook=office-info@1' in detail
     for value in (NAME, LABEL, NUMBER, '412-555-0177'):
         assert value not in detail
+
+
+def test_the_plan_seals_a_typed_outcome_schema(client, app, tenant_id,
+                                               auth_headers):
+    """The extraction schema is sealed with the plan, so the voice adapter
+    reads every type and enum value from the approved payload and nothing
+    else. Each field has a sibling for the callee's exact words."""
+    resp = _propose(client, auth_headers, _seed(app, tenant_id))
+    with app.app_context():
+        plan = db.session.get(ProposedAction, resp.get_json()['id']).payload
+
+    def typed(name, kind, values=None):
+        field = {'name': name, 'type': kind}
+        if values is not None:
+            field['values'] = values
+        return [field, {'name': name + '_quote', 'type': 'string'}]
+
+    assert plan['outcome_schema'] == {'fields': (
+        typed('answer_given', 'bool') + typed('answer_time', 'datetime')
+        + typed('reached', 'enum', ['human', 'voicemail', 'ivr', 'none'])
+        + typed('business_confirmed', 'bool')
+        + typed('callee_advised_urgent_care', 'bool')
+        + typed('follow_up', 'enum',
+                ['none', 'person_to_call', 'office_will_call', 'unknown']))}
+    names = [f['name'] for f in plan['outcome_schema']['fields']]
+    for field in plan['outcome_fields']:
+        assert field + '_quote' in names
 
 
 def test_generic_propose_refuses_the_kind(client, app, tenant_id,
@@ -279,3 +309,14 @@ def test_a_fresh_process_serves_the_route():
                             timeout=120, check=False)
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.strip().splitlines()[-1] == 'True'
+
+
+def test_a_playbook_enum_outcome_seals_its_values(tmp_path):
+    raw = json.loads((PLAYBOOK_DIR / 'office-info.json').read_text())
+    raw['outcome']['status'] = {'type': 'enum',
+                                'values': ['ready', 'not_ready']}
+    (tmp_path / 'office-info.json').write_text(json.dumps(raw))
+    fields = calls._outcome_schema(load_all(tmp_path)['office-info'])['fields']
+    assert fields[4:6] == [
+        {'name': 'status', 'type': 'enum', 'values': ['ready', 'not_ready']},
+        {'name': 'status_quote', 'type': 'string'}]

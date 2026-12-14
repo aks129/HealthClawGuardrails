@@ -53,9 +53,16 @@ IDENTITY_FRAGMENTS = ('birth', 'bday', 'dob', 'name', 'mrn', 'ssn',
 PREAMBLE_FACTS = ('preferred_name', 'callback_phone')
 CALLEE_KINDS = ('clinic', 'dentist', 'pharmacy', 'other')
 OUTCOME_TYPES = ('enum', 'datetime', 'bool')
-#: Outcome fields the engine appends to every call.
-COMMON_OUTCOME_FIELDS = ('reached', 'business_confirmed',
-                         'callee_advised_urgent_care', 'follow_up')
+#: Outcome fields the engine appends to every call: name -> (type, enum
+#: values). Kept in this order after the playbook's own fields.
+COMMON_OUTCOME = MappingProxyType({
+    'reached': ('enum', ('human', 'voicemail', 'ivr', 'none')),
+    'business_confirmed': ('bool', ()),
+    'callee_advised_urgent_care': ('bool', ()),
+    'follow_up': ('enum', ('none', 'person_to_call', 'office_will_call',
+                           'unknown')),
+})
+COMMON_OUTCOME_FIELDS = tuple(COMMON_OUTCOME)
 
 _ID = re.compile(r'[a-z][a-z0-9-]{1,39}')
 _NAME = re.compile(r'[a-z][a-z0-9_]{0,31}')
@@ -101,6 +108,7 @@ class Playbook:
     commitments: tuple[Commitment, ...]
     request_template: str
     outcome: Mapping[str, str]  # field -> type, in declared order
+    outcome_values: Mapping[str, tuple[str, ...]]  # enum field -> values
 
 
 def _fail(where, why):
@@ -211,7 +219,7 @@ def _slot(name, raw):
 def _outcome(raw):
     if not isinstance(raw, dict):
         _fail('outcome', 'must be an object')
-    fields = {}
+    fields, values_of = {}, {}
     for name, spec in raw.items():
         where = 'outcome.%s' % name
         _name(name, where)
@@ -228,8 +236,9 @@ def _outcome(raw):
                 _fail(where, 'values must be a non-empty list')
             for value in values:
                 _name(value, where + '.values')
+            values_of[name] = tuple(values)
         fields[name] = spec['type']
-    return MappingProxyType(fields)
+    return MappingProxyType(fields), MappingProxyType(values_of)
 
 
 def parse_playbook(raw, expected_id):
@@ -270,7 +279,7 @@ def parse_playbook(raw, expected_id):
                   '{%s} is not a declared, required slot' % name)
     return Playbook(raw['id'], version, _text(raw['title'], 'title', 80),
                     kinds, MappingProxyType(slots), tuple(groups),
-                    tuple(commitments), template, _outcome(raw['outcome']))
+                    tuple(commitments), template, *_outcome(raw['outcome']))
 
 
 def _no_duplicates(pairs):

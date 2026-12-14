@@ -39,7 +39,8 @@ from r6.actions import errors
 from r6.actions.contacts import DelegationContact
 from r6.actions.facts import FACT_RULES, DelegationFact
 from r6.actions.models import ProposedAction
-from r6.actions.playbooks import IDENTITY_TYPES, PREAMBLE_FACTS, load_all
+from r6.actions.playbooks import (COMMON_OUTCOME, IDENTITY_TYPES,
+                                  PREAMBLE_FACTS, load_all)
 from r6.actions.playbooks.render import RenderError, render_call_script
 from r6.actions.routes import (_emergency_refusal_or_none, _error,
                                _tenant_or_none, actions_blueprint)
@@ -123,6 +124,24 @@ def _is_number(playbook, slot):
         slot in playbook.slots and playbook.slots[slot].type == 'phone')
 
 
+def _outcome_schema(playbook):
+    """Every outcome field with its type and any enum values, each followed
+    by `<field>_quote`, a string for the callee's exact words. Sealed with
+    the plan, so a voice adapter reads the extraction schema from the
+    approved payload and from nowhere else."""
+    typed = [(name, kind, playbook.outcome_values.get(name, ()))
+             for name, kind in playbook.outcome.items()]
+    typed += [(name, kind, values)
+              for name, (kind, values) in COMMON_OUTCOME.items()]
+    fields = []
+    for name, kind, values in typed:
+        field = {'name': name, 'type': kind}
+        if kind == 'enum':
+            field['values'] = list(values)
+        fields += [field, {'name': name + '_quote', 'type': 'string'}]
+    return {'fields': fields}
+
+
 def _plan(playbook, contact, facts, script):
     disclosures = []
     for d in script.disclosures:
@@ -142,6 +161,7 @@ def _plan(playbook, contact, facts, script):
         'commitments': [{'id': c.id, 'label': c.label}
                         for c in playbook.commitments],
         'outcome_fields': list(script.outcome_fields),
+        'outcome_schema': _outcome_schema(playbook),
         'first_message': script.first_message,
         'agent_prompt': script.agent_prompt,
         'voicemail_message': script.voicemail_message,
