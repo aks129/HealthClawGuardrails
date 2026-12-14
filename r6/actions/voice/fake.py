@@ -17,7 +17,7 @@ import json
 import os
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from r6.actions.voice import CallEvent, PlacedCall
 from r6.constant_time import equal
@@ -40,6 +40,7 @@ class FakeVoiceProvider:
         self.calls = {}       # provider_ref -> CallEvent, for fetch_call
         self.fetched = []
         self.transport_error = None   # set to outcome_unknown to raise
+        self.next_ref = None          # set to override the ref it returns
 
     def _secret(self):
         return os.environ.get(self.signing_secret_env, '')
@@ -57,7 +58,8 @@ class FakeVoiceProvider:
         if self.transport_error is not None:
             from r6.actions.rails import _ProviderTransportError
             raise _ProviderTransportError(outcome_unknown=self.transport_error)
-        ref = 'fake_' + uuid.uuid4().hex
+        ref = ('fake_' + uuid.uuid4().hex if self.next_ref is None
+               else self.next_ref)
         self.placed.append(dict(
             to_e164=to_e164, first_message=first_message,
             agent_prompt=agent_prompt, voicemail_message=voicemail_message,
@@ -84,7 +86,7 @@ class FakeVoiceProvider:
         given = lowered.get(SIGNATURE_HEADER, '')
         if self.signature_mode == 'timestamped-hmac':
             ts = lowered.get(TIMESTAMP_HEADER, '')
-            if not ts.isdigit() or abs(time.time() - int(ts)) > TOLERANCE_S:
+            if not (ts.isascii() and ts.isdigit()) or abs(time.time() - int(ts)) > TOLERANCE_S:
                 return False
         expected = self.sign(raw_body, timestamp=lowered.get(TIMESTAMP_HEADER))
         return equal(given, expected[SIGNATURE_HEADER])
@@ -94,7 +96,12 @@ class FakeVoiceProvider:
 
         def when(key):
             value = data.get(key)
-            return datetime.fromisoformat(value) if value else None
+            if not value:
+                return None
+            parsed = datetime.fromisoformat(value)
+            if parsed.tzinfo is not None:   # stored naive UTC
+                parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+            return parsed
 
         return CallEvent(
             provider_ref=str(data.get('provider_ref') or ''),

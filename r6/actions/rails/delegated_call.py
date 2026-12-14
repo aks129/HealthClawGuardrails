@@ -14,6 +14,7 @@ confirmed call fails loud with no provider request. PUBLIC_BASE_URL is
 required too: a provider reports to the webhook configured for its
 environment, and a default would point a staging call at production.
 """
+import logging
 import os
 from datetime import timedelta
 
@@ -23,6 +24,8 @@ from r6.actions.models import _utcnow
 from r6.actions.rails import _ProviderTransportError, reconcile_needs_review
 from r6.actions.registry import ExecutionResult, register_executor
 
+logger = logging.getLogger(__name__)
+
 #: The webhook gets this long past the call's own limit before reconcile
 #: asks the provider.
 RECONCILE_GRACE = timedelta(minutes=10)
@@ -30,6 +33,14 @@ RECONCILE_GRACE = timedelta(minutes=10)
 
 def _text(value):
     return isinstance(value, str) and bool(value)
+
+
+def _not_configured(action, reason):
+    # One fixed reason code per cause, so an operator can tell them apart.
+    # Never the preflight's own text, never anything from the payload.
+    logger.warning('delegated-call %s not placed: %s', action.id, reason)
+    return ExecutionResult(status='failed',
+                           error=errors.PROVIDER_NOT_CONFIGURED)
 
 
 class DelegatedCallExecutor:
@@ -57,13 +68,13 @@ class DelegatedCallExecutor:
         payload = action.payload
         if self.validate(payload):
             return ExecutionResult(status='failed', error=errors.PAYLOAD_INVALID)
-        if not os.environ.get('PUBLIC_BASE_URL', '').strip():
-            return ExecutionResult(status='failed',
-                                   error=errors.PROVIDER_NOT_CONFIGURED)
         adapter = voice.get_adapter(os.environ.get('VOICE_PROVIDER'))
-        if adapter is None or adapter.preflight():
-            return ExecutionResult(status='failed',
-                                   error=errors.PROVIDER_NOT_CONFIGURED)
+        if not os.environ.get('PUBLIC_BASE_URL', '').strip():
+            return _not_configured(action, 'no_public_base_url')
+        if adapter is None:
+            return _not_configured(action, 'unknown_provider')
+        if adapter.preflight():
+            return _not_configured(action, 'preflight_failed')
         try:
             placed = adapter.place_call(
                 to_e164=payload['contact']['phone_e164'],

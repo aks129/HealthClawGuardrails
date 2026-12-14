@@ -5,28 +5,48 @@ Every call goes through the fake adapter; no test can dial. Rows of this
 kind are made by widening VALID_KINDS for the test, because the builder that
 proposes them is a separate change.
 
-Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
-  add a tenant field to place_call's metadata   -> ..._exactly_the_sealed_fields
-  outcome = event.extracted in reconcile         -> ..._fixed_code_not_provider_text
-  auto-fail a silent call in reconcile           -> ..._silent_call_past_limit_...
-  drop the max_duration + grace gate             -> ..._inside_the_limit_is_left_alone
-  default PUBLIC_BASE_URL to production          -> ..._without_public_base_url_...
-  drop call_records from the purge list          -> ..._purge_removes_call_records
-  register without checking VOICE_PROVIDER       -> ..._unregistered_without_a_provider
-  drop the production refusal in fake preflight  -> ..._fake_refuses_in_production
-  drop the unique constraint on action_id        -> ..._terminal_event_is_recorded_once
-  drop the action-id binding in reconcile        -> ..._another_action_is_not_recorded
-  report a transport error as never sent         -> ..._is_outcome_unknown
-  hmac.compare_digest on the given signature     -> ..._its_own_signature_...
-  drop the fixed code from a failed reconcile    -> ..._no_answer_reconciles_to_failed
-  drop the fake's timestamp tolerance            -> ..._refuses_a_stale_timestamp
+Every test names the mutation that turns it red; the harness that ran them
+asserts each replacement applies exactly once. Run with
+PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
+  1  add a tenant field to place_call's metadata  -> ..._exactly_the_sealed_fields
+  2  send '' instead of the voicemail message      -> ..._exactly_the_sealed_fields
+  3  outcome = event.extracted in reconcile        -> ..._fixed_code_not_provider_text
+  4  delete the call-ended audit write             -> ..._fixed_code_not_provider_text
+  5  auto-fail a silent call in reconcile          -> ..._silent_call_past_limit_...
+  6  drop the max_duration + grace gate            -> ..._inside_the_limit_is_left_alone
+  7  default PUBLIC_BASE_URL to production         -> ..._without_public_base_url_...
+  8  drop call_records from the purge list         -> ..._purge_removes_call_records
+  9  register without checking VOICE_PROVIDER      -> ..._unregistered_without_a_provider
+  10 drop the production refusal in fake preflight -> ..._fake_refuses_in_production
+  11 drop the unique constraint on action_id       -> ..._terminal_event_is_recorded_once
+  12 drop the action-id term of the reconcile guard -> ..._another_action_is_not_recorded
+  13 drop the provider-ref term                    -> ..._for_another_call_is_not_recorded
+  14 drop the terminal term                        -> ..._non_terminal_event_after_grace_...
+  15 report a transport error as never sent        -> ..._is_outcome_unknown
+  16 hmac.compare_digest on the given signature    -> ..._its_own_signature_...
+  17 drop the fixed code from a failed reconcile   -> ..._no_answer_reconciles_to_failed
+  18 drop the fake's timestamp tolerance           -> ..._refuses_a_stale_timestamp
+  19 isdigit() without isascii() in the fake       -> ..._non_ascii_timestamp
+  20 map 'human' to completed                      -> ..._no_disposition_ends_completed
+  21 an unknown disposition keeps its own text     -> ..._unknown_disposition_is_unknown
+  22 redial from reconcile                         -> ..._never_redials
+  23 swallow a non-duplicate IntegrityError        -> ..._other_integrity_errors_raise
+  24 filter the duplicate lookup by action only    -> ..._duplicate_lookup_is_tenant_scoped
+  25 accept a bool duration limit                  -> ..._validate_rejects[limit_bool]
+  26 accept an empty provider_ref                  -> ..._empty_provider_ref_...
+  27 one reason code for every unconfigured cause  -> ..._each_unconfigured_cause_is_logged
+  28 skip the adapter check in reconcile           -> ..._reconcile_without_an_adapter_...
+  29 keep an aware datetime from parse_event       -> ..._parse_event_stores_naive_utc
+  30 auto-name the unique constraint in the model  -> ..._constraint_matches_the_migration
 """
 import json
+import logging
 import time
 import types
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from models import db
 from r6.actions import errors, models as action_models, voice
@@ -193,8 +213,14 @@ def test_reconcile_stores_a_fixed_code_not_provider_text(client, rail, fake,
     record = CallRecord.query.filter_by(action_id=action_id).one()
     assert record.disposition == 'human'
     assert SENTINEL in record.transcript_json   # the human-only store has it
+    ended = AuditEventRecord.query.filter(
+        AuditEventRecord.resource_id == action_id,
+        AuditEventRecord.detail.like('call ended;%')).all()
+    assert len(ended) == 1
+    assert 'disposition=human' in ended[0].detail
     details = [a.detail or '' for a in AuditEventRecord.query.all()]
-    assert not any(SENTINEL in d for d in details)
+    assert details and not any(SENTINEL in d for d in details)
+    assert fake.placed == []   # reconcile never redials
 
 
 def test_no_answer_reconciles_to_failed(client, rail, fake, monkeypatch):
@@ -205,13 +231,14 @@ def test_no_answer_reconciles_to_failed(client, rail, fake, monkeypatch):
     assert (row.status, row.outcome_summary) == ('failed', 'no_answer')
 
 
-def test_silent_call_past_limit_and_grace_needs_review(client, rail, fake,
+def test_silent_call_past_limit_and_grace_needs_review_and_never_redials(client, rail, fake,
                                                        monkeypatch):
     action_id = _row(age=timedelta(seconds=600) + timedelta(minutes=11))
     _reap(client, monkeypatch)   # fake.calls is empty: the provider is silent
     row = db.session.get(ProposedAction, action_id)
     assert row.status == 'needs_review'
     assert json.loads(row.outcome_summary) == {'reason': 'reconcile_unreachable'}
+    assert fake.placed == []   # never redialled
 
 
 def test_call_inside_the_limit_is_left_alone(client, rail, fake, monkeypatch):
@@ -239,6 +266,10 @@ def test_terminal_event_is_recorded_once(app, rail):
     second = record_terminal_event(action, _ended(action_id), 'fake')
     assert first == second == ('needs_review', 'call_ended:human')
     assert CallRecord.query.filter_by(action_id=action_id).count() == 1
+    from r6.models import AuditEventRecord
+    assert AuditEventRecord.query.filter(
+        AuditEventRecord.resource_id == action_id,
+        AuditEventRecord.detail.like('call ended;%')).count() == 1
 
 
 def test_purge_removes_call_records(app, rail):
@@ -278,3 +309,171 @@ def test_fake_refuses_a_stale_timestamp(monkeypatch):
     body = b'{}'
     stale = provider.sign(body, timestamp=int(time.time()) - 301)
     assert not provider.verify_webhook(stale, body)
+
+
+# --- each branch on its own -----------------------------------------------
+
+def _without(path):
+    def edit(payload):
+        *parents, leaf = path
+        target = payload
+        for key in parents:
+            target = target[key]
+        target.pop(leaf)
+    return edit
+
+
+def _setting(path, value):
+    def edit(payload):
+        *parents, leaf = path
+        target = payload
+        for key in parents:
+            target = target[key]
+        target[leaf] = value
+    return edit
+
+
+@pytest.mark.parametrize('edit', [
+    _setting(('plan_version',), 2),
+    _without(('contact',)),
+    _setting(('contact', 'phone_e164'), ''),
+    _setting(('first_message',), ''),
+    _setting(('agent_prompt',), ''),
+    _setting(('voicemail_message',), ''),
+    _setting(('outcome_fields',), 'reached'),
+    _setting(('outcome_fields',), ['reached', 3]),
+    _setting(('limits', 'max_duration_s'), True),
+    _setting(('limits', 'max_duration_s'), 0),
+    _setting(('limits', 'max_duration_s'), '600'),
+    _without(('limits',)),
+], ids=['plan_version', 'no_contact', 'no_number', 'no_first_message',
+        'no_prompt', 'no_voicemail', 'fields_not_list', 'field_not_text',
+        'limit_bool', 'limit_zero', 'limit_text', 'no_limits'])
+def test_validate_rejects(rail, fake, edit):
+    payload = _sealed_payload()
+    assert rail.validate(payload) == []
+    edit(payload)
+    assert rail.validate(payload) == [errors.PAYLOAD_INVALID]
+    result = rail.execute(_action(payload=payload))
+    assert result.error == errors.PAYLOAD_INVALID
+    assert fake.placed == []
+
+
+def test_empty_provider_ref_is_failed_and_outcome_unknown(rail, fake):
+    fake.next_ref = ''
+    result = rail.execute(_action())
+    assert (result.status, result.error, result.outcome_unknown) == (
+        'failed', errors.PROVIDER_ERROR, True)
+
+
+@pytest.mark.parametrize('setup, reason', [
+    (lambda mp: mp.delenv('PUBLIC_BASE_URL'), 'no_public_base_url'),
+    (lambda mp: mp.setenv('VOICE_PROVIDER', 'no-such-provider'),
+     'unknown_provider'),
+    (lambda mp: mp.setenv('FLASK_ENV', 'production'), 'preflight_failed'),
+])
+def test_each_unconfigured_cause_is_logged(rail, fake, monkeypatch, caplog,
+                                           setup, reason):
+    setup(monkeypatch)
+    with caplog.at_level(logging.WARNING, logger=delegated_call.__name__):
+        result = rail.execute(_action())
+    assert result.error == errors.PROVIDER_NOT_CONFIGURED
+    assert fake.placed == []
+    assert [r.getMessage() for r in caplog.records] == [
+        'delegated-call act-1 not placed: %s' % reason]
+
+
+def test_reconcile_without_an_adapter_needs_review(client, rail, fake,
+                                                   monkeypatch):
+    action_id = _row(age=timedelta(minutes=30))
+    fake.calls['fake_ref_1'] = _ended(action_id)
+    monkeypatch.setenv('VOICE_PROVIDER', 'no-such-provider')
+    _reap(client, monkeypatch)
+    row = db.session.get(ProposedAction, action_id)
+    assert json.loads(row.outcome_summary) == {'reason': 'reconcile_unreachable'}
+    assert fake.fetched == []
+
+
+def test_event_for_another_call_is_not_recorded(client, rail, fake,
+                                                monkeypatch):
+    action_id = _row(age=timedelta(minutes=30))
+    fake.calls['fake_ref_1'] = _ended(action_id, ref='fake_ref_other')
+    _reap(client, monkeypatch)
+    row = db.session.get(ProposedAction, action_id)
+    assert json.loads(row.outcome_summary) == {'reason': 'reconcile_unreachable'}
+    assert CallRecord.query.count() == 0
+
+
+def test_non_terminal_event_after_grace_needs_review(client, rail, fake,
+                                                     monkeypatch):
+    action_id = _row(age=timedelta(minutes=30))
+    fake.calls['fake_ref_1'] = CallEvent(
+        provider_ref='fake_ref_1', metadata_action_id=action_id,
+        terminal=False, disposition='human')
+    _reap(client, monkeypatch)
+    row = db.session.get(ProposedAction, action_id)
+    assert json.loads(row.outcome_summary) == {'reason': 'reconcile_unreachable'}
+    assert CallRecord.query.count() == 0
+
+
+def test_no_disposition_ends_completed():
+    states = {state for state, _code in voice.DISPOSITIONS.values()}
+    assert states == {'needs_review', 'failed'}
+
+
+def test_unknown_disposition_is_unknown(app, rail):
+    assert voice.verdict('Connected; caller said X') == (
+        'needs_review', 'call_ended:unknown')
+    action_id = _row(age=timedelta(minutes=30))
+    action = db.session.get(ProposedAction, action_id)
+    event = CallEvent(provider_ref='fake_ref_1', metadata_action_id=action_id,
+                      terminal=True, disposition='Connected; caller said X')
+    record_terminal_event(action, event, 'fake')
+    assert CallRecord.query.one().disposition == 'unknown'
+
+
+def test_other_integrity_errors_raise(app, rail):
+    no_tenant = types.SimpleNamespace(id='act-x', tenant_id=None)
+    with pytest.raises(IntegrityError):
+        record_terminal_event(no_tenant, _ended('act-x'), 'fake')
+
+
+def test_duplicate_lookup_is_tenant_scoped(app, rail):
+    """A row for the same action id under another tenant is not this
+    tenant's record: the insert still collides, and the lookup finds
+    nothing of its own, so it raises rather than adopt that verdict."""
+    db.session.add(CallRecord(action_id='act-shared', tenant_id='other-tenant',
+                              provider='fake', disposition='no_answer'))
+    db.session.commit()
+    mine = types.SimpleNamespace(id='act-shared', tenant_id=TENANT)
+    with pytest.raises(IntegrityError):
+        record_terminal_event(mine, _ended('act-shared'), 'fake')
+
+
+def test_parse_event_stores_naive_utc():
+    body = json.dumps({
+        'provider_ref': 'fake_1', 'action_id': 'act-1', 'terminal': True,
+        'disposition': 'human', 'started_at': '2026-12-01T10:00:00+02:00',
+        'ended_at': '2026-12-01T08:03:04'}).encode()
+    event = FakeVoiceProvider().parse_event(body)
+    assert event.started_at == datetime(2026, 12, 1, 8, 0, 0)
+    assert event.started_at.tzinfo is None
+    assert (event.ended_at - event.started_at).total_seconds() == 184
+
+
+def test_fake_refuses_a_non_ascii_timestamp(monkeypatch):
+    provider = FakeVoiceProvider()
+    monkeypatch.setenv(provider.signing_secret_env, 'fake-signing-secret')
+    headers = provider.sign(b'{}')
+    headers['x-fake-timestamp'] = '\u00b2'
+    assert provider.verify_webhook(headers, b'{}') is False
+
+
+def test_unique_constraint_matches_the_migration():
+    import pathlib
+    names = {c.name for c in CallRecord.__table__.constraints
+             if c.__class__.__name__ == 'UniqueConstraint'}
+    assert names == {'uq_call_records_action_id'}
+    migration = pathlib.Path(__file__).resolve().parents[2] / (
+        'migrations/versions/0015_call_records.py')
+    assert '"uq_call_records_action_id"' in migration.read_text()
