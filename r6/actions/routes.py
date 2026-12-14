@@ -59,11 +59,16 @@ rate_limit_middleware(actions_blueprint)
 
 
 def _error(status, message):
+    """A JSON error body. Imported by r6/actions/calls.py, contacts.py and
+    review.py; a change here changes their answers too."""
     return jsonify({'error': message}), status
 
 
 def _tenant_or_none():
     """Resolve X-Tenant-Id through the access kernel (spec §1.1, slice 10).
+
+    Imported by r6/actions/calls.py, contacts.py and review.py; a change to
+    what it returns changes their tenant handling too (#468).
 
     Returns a validated `Tenant`, or None when the header is ABSENT so every
     handler keeps answering the 400 it always answered. A MALFORMED id now
@@ -92,7 +97,10 @@ def _emergency_refusal_or_none(tenant_id, text):
     """Mandatory red-flag screen on free-text at PROPOSE. A hit refuses the
     action with 911/urgent-care escalation, audited like a Schedule-II
     refusal. The audit detail is fixed: neither the free text nor the
-    matched lexicon phrase, which is a symptom (#1239)."""
+    matched lexicon phrase, which is a symptom (#1239).
+
+    Imported by r6/actions/calls.py (the delegated-call builder); a change
+    here changes that route's refusal too."""
     hit = screen_text(text)
     if hit is None:
         return None
@@ -317,6 +325,10 @@ def propose_action():
     kind = body.get('kind')
     if kind not in VALID_KINDS:
         return _error(400, 'kind must be one of: %s' % ', '.join(VALID_KINDS))
+    if kind == 'delegated-call':
+        # Staged only from references, so the script is the engine's own.
+        return _error(400, 'delegated-call is built only by '
+                           'POST /r6/actions/calls/propose')
     payload = body.get('payload')
     if not isinstance(payload, dict) or not payload.get('body'):
         return _error(400, 'payload.body is required')

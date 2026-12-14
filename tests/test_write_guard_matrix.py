@@ -154,6 +154,7 @@ def _setup_fasten_connection(app):
 # POST /r6/fhir/$share-bundle (checkin)    |  x  | x |    | x  |    |      |  x   |  x
 # POST .../QuestionnaireResponse/$extract  |  x  | x | x  | x  |    |      |  x   |  x
 # POST /r6/actions/propose                 |  x  | x |    | x  |    |      |  x   |  x  <- #1001
+# POST /r6/actions/calls/propose           |  x  | x |    | x  |    |      |  x   |  x
 # POST /r6/actions/<id>/commit             |  x  | x |    | x  |    |      |  x   |  x
 # POST /r6/actions/<id>/confirm            |  x  | x |    | x  | x  |      |  x   |  x
 # POST /r6/actions/<id>/decline            |  x  | x |    | x  | x  |      |  x   |  x
@@ -377,6 +378,19 @@ MATRIX: tuple = (
         note="Was a DISAGREEMENT with the plan: propose persisted a "
              "ProposedAction on the tenant HEADER alone. #1001 added the "
              "write grant, checked before the body is parsed.",
+    ),
+    Row(
+        id="actions-call-propose",
+        method="POST", path="/r6/actions/calls/propose",
+        endpoint="actions.propose_call",
+        guards=frozenset({TENANT_HEADER, TENANT_FORMAT, STEP_UP,
+                          TENANT_FILTER, AUDIT}),
+        anon_refusal=(400,), step_up_missing_status=401,
+        body={"playbook_id": "office-info", "contact_id": "c_guard_matrix",
+              "stated": {"topic": "hours"}},
+        note="The only builder of a delegated-call plan. Write grant before "
+             "the body; the tenant must also be on DELEGATED_CALLS_TENANTS, "
+             "and the contact is looked up by id and tenant together.",
     ),
     Row(
         id="actions-commit",
