@@ -21,6 +21,7 @@ MUTATIONS, each caught by the test named beside it:
   the tenant re-check dropped                    -> ..._a_tenant_turned_off_...
   the disclosure loop omitted from the card      -> ..._the_card_shows_every_disclosure_...
   a disclosure value reformatted on the card     -> ..._exactly_as_stored
+  CARD_READY set back to False                   -> ..._the_card_gate_opens_only_with_...
 """
 
 import html
@@ -279,6 +280,19 @@ def test_a_paused_contact_is_stale(client, app, tenant_id, auth_headers,
              errors.STALE_SOURCE_DATA)
 
 
+def test_a_contact_whose_zone_is_gone_is_stale(client, app, tenant_id,
+                                              auth_headers, stub):
+    contact_id = _seed(app, tenant_id)
+    action_id = _staged(client, auth_headers, contact_id)
+    with app.app_context():
+        db.session.get(DelegationContact, contact_id).tz = 'Nowhere/Gone'
+        db.session.commit()
+    resp = _confirm(client, auth_headers, action_id)
+    assert resp.status_code == 409
+    _refused(resp, app, action_id, stub, errors.STALE_SOURCE_DATA,
+             'contact_time_zone_unknown')
+
+
 @pytest.mark.parametrize('tz,at', [
     # 17:01 in New York, the minute the window closes.
     ('America/New_York', datetime(2026, 12, 15, 22, 1, tzinfo=timezone.utc)),
@@ -440,3 +454,28 @@ def test_the_reaper_never_completes_a_call_whatever_the_rail_says(
     _ended_on_the_provider(app, action_id, real_rail, 'human')
     _reap(client)
     assert _row(app, action_id).status == 'needs_review'
+
+
+# -- the card gate ------------------------------------------------------------
+
+def test_the_card_gate_opens_only_with_the_card_and_the_rechecks(
+        client, app, tenant_id, auth_headers, stub):
+    """CARD_READY, as shipped, lets the builder stage a call. It may be True
+    only while the card shows the stored values and confirm re-checks the
+    plan: drop either and this test goes red with the flag still set."""
+    assert calls.CARD_READY is True
+    contact_id = _seed(app, tenant_id)
+    action_id = _staged(client, auth_headers, contact_id)
+    page = client.get('/r6/actions/%s/review' % action_id,
+                      headers=dict(auth_headers,
+                                   **{'X-Internal-Secret': SECRET}))
+    assert page.status_code == 200
+    body = page.get_data(as_text=True)
+    for d in _row(app, action_id).payload['disclosures']:
+        assert '<td>%s</td>' % html.escape(d['value']) in body
+    with app.app_context():
+        db.session.get(DelegationContact, contact_id).phone_e164 = \
+            OTHER_NUMBER
+        db.session.commit()
+    _refused(_confirm(client, auth_headers, action_id), app, action_id, stub,
+             errors.STALE_SOURCE_DATA, 'contact_changed')

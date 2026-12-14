@@ -25,10 +25,17 @@ most one row per request, and its requests are bounded only by the
 blueprint's request rate limit (rate_limit_middleware). A refusal of the
 grant itself is audited by the kernel, under the kernel's budget.
 
-The payload holds the person's details and the number, so no
-agent-facing read returns it: ProposedAction.to_dict() gives a tenant
-token the summary, the slot names and their sources, nothing more. This
-route answers with that same shape.
+The payload holds the person's details and the number.
+ProposedAction.to_dict() gives a tenant token the summary, the slot names
+and their sources, nothing more. Pinned for this route's answer, the
+status GET, and the commit and confirm answers. The review page shows the
+values, through the approval relay only (r6/actions/review.py).
+
+The route refuses every proposal (503 calls_not_enabled) while CARD_READY
+is False. A person must see the plan's values on the approval card before
+anything can approve or dial it, and confirm must re-check the plan. Both
+exist now, so it is True; tests/actions/test_delegated_call_gate.py fails
+if it is True without them. It is a constant, not a setting.
 
 Nothing here dials. The kind's rail (r6/actions/rails/delegated_call.py)
 registers only when VOICE_PROVIDER is set. Unset, no executor exists and an
@@ -80,6 +87,12 @@ MAX_DURATION_S = 600
 #: Loaded once, at import. A file that fails the schema fails boot.
 PLAYBOOKS = load_all()
 
+#: True only while the approval card shows this kind's values and confirm
+#: re-checks the contact, the hours and the caps (both pinned together in
+#: tests/actions/test_delegated_call_gate.py). Deliberately not an
+#: environment variable.
+CARD_READY = True
+
 #: The calling window, in the office's own time zone: Monday to Saturday,
 #: from 09:00 up to 17:00 unless DELEGATED_CALLS_HOURS sets other hours
 #: ("HH:MM-HH:MM"). Those must sit inside 08:00-21:00, the hours federal
@@ -123,11 +136,19 @@ def calling_hours():
     return WINDOW_OPENS, WINDOW_CLOSES
 
 
-def next_window_opens(now_utc, tz):
-    """None if `now_utc` is inside the calling window in `tz`, else the
+def _zone_or_none(name):
+    """The ZoneInfo for `name`, or None if it is not a known zone."""
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return None
+
+
+def next_window_opens(now_utc, zone):
+    """None if `now_utc` is inside the calling window in `zone`, else the
     local moment the next window opens."""
     opens, closes = calling_hours()
-    local = now_utc.astimezone(ZoneInfo(tz))
+    local = now_utc.astimezone(zone)
     day = local.date()
     if local.weekday() in CALLING_DAYS:
         if opens <= local.time() < closes:
@@ -229,6 +250,10 @@ def propose_call():
     require_grant(scope=Scope.WRITE, tenant=tenant, absent_status=401,
                   rejected_status=401)
     require_open_tenant(tenant)
+    if not CARD_READY:
+        return _refused(tenant, 'card_not_ready', 503,
+                        'Calls are not available yet: the approval page '
+                        'for them is not built.', errors.CALLS_NOT_ENABLED)
     # Fails closed: unset means no tenant may stage a call.
     if tenant.id not in _env_set('DELEGATED_CALLS_TENANTS'):
         return _refused(tenant, 'calls_not_enabled', 503,
@@ -263,13 +288,13 @@ def propose_call():
         return _refused(tenant, 'contact_not_allowlisted', 422,
                         'This number is not one this server may call.',
                         errors.CONTACT_NOT_ALLOWLISTED)
-    try:
-        opens = next_window_opens(_now(), contact.tz)
-    except (ZoneInfoNotFoundError, ValueError, OSError):
+    zone = _zone_or_none(contact.tz)
+    if zone is None:
         # The store checks the zone on save; this row outlived its zone.
         return _refused(tenant, 'contact_time_zone_unknown', 422,
                         "This contact's time zone is not recognized. The "
                         'person must save it again.', errors.PAYLOAD_INVALID)
+    opens = next_window_opens(_now(), zone)
     if opens is not None:
         return _refused(tenant, 'outside_calling_hours', 422,
                         _hours_message(opens), errors.OUTSIDE_CALLING_HOURS,
@@ -346,7 +371,13 @@ def _confirm_check(action, sealed):
         return (409, errors.STALE_SOURCE_DATA, 'contact_changed',
                 'The saved contact changed after this call was planned. '
                 'Nothing was dialled; ask for the call again.', {})
-    opens = next_window_opens(_now(), contact.tz)
+    zone = _zone_or_none(contact.tz)
+    if zone is None:
+        # The row outlived its zone: the person must save it again.
+        return (409, errors.STALE_SOURCE_DATA, 'contact_time_zone_unknown',
+                "This contact's time zone is not recognized. Nothing was "
+                'dialled; the person must save the contact again.', {})
+    opens = next_window_opens(_now(), zone)
     if opens is not None:
         return (422, errors.OUTSIDE_CALLING_HOURS, 'outside_calling_hours',
                 _hours_message(opens), {'next_window': opens.isoformat()})

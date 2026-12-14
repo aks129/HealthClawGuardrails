@@ -24,6 +24,12 @@ MUTATIONS, each caught by the test named beside it:
   drop Saturday from the calling days        -> ..._the_window_edges
   register an executor for the kind          -> ..._an_approved_plan_fails_at_confirm
   make register_all register nothing         -> ..._no_executor_is_registered_for_the_kind
+  ignore the card gate (CARD_READY = False)  -> ..._the_route_refuses_while_the_card_gate_is_shut
+  return the payload from commit or confirm  -> ..._an_approved_plan_fails_at_confirm
+
+One mutation maps to two tests: registering an executor for the kind turns
+both ..._no_executor_is_registered_for_the_kind and
+..._an_approved_plan_fails_at_confirm red.
   let an unknown time zone raise             -> ..._an_unknown_time_zone_is_refused_not_crashed
 
 The two time-zone mutations above read the window in the server's zone and
@@ -62,6 +68,9 @@ TUESDAY = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)
 
 @pytest.fixture(autouse=True)
 def _enabled(monkeypatch, tenant_id):
+    # The card gate is open as shipped; tests/actions/test_delegated_call_
+    # gate.py pins that it is open only with the card and the re-checks.
+    monkeypatch.setattr(calls, 'CARD_READY', True)
     monkeypatch.setenv('DELEGATED_CALLS_TENANTS', tenant_id)
     monkeypatch.delenv('DELEGATED_CALLS_NUMBERS', raising=False)
     monkeypatch.setattr(calls, '_now', lambda: TUESDAY)
@@ -156,9 +165,9 @@ def test_number_off_the_allowlist_is_refused(client, app, tenant_id,
     (datetime(2026, 12, 20, 12, 0), '2026-12-21T09:00:00-05:00'),
 ])
 def test_the_window_edges(local, opens):
-    now = local.replace(tzinfo=calls.ZoneInfo('America/New_York'))
-    got = calls.next_window_opens(now.astimezone(timezone.utc),
-                                  'America/New_York')
+    zone = calls.ZoneInfo('America/New_York')
+    got = calls.next_window_opens(
+        local.replace(tzinfo=zone).astimezone(timezone.utc), zone)
     assert (got.isoformat() if got else None) == opens
 
 
@@ -301,17 +310,40 @@ def test_an_approved_plan_fails_at_confirm(client, app, tenant_id,
                                            monkeypatch, fake_providers):
     monkeypatch.delenv('VOICE_PROVIDER', raising=False)
     aid = _propose(client, auth_headers, _seed(app, tenant_id)).get_json()['id']
-    assert client.post('/r6/actions/%s/commit' % aid,
-                       headers=auth_headers).status_code == 202
+    commit = client.post('/r6/actions/%s/commit' % aid, headers=auth_headers)
+    assert commit.status_code == 202
     resp = client.post('/r6/actions/%s/confirm' % aid, json={},
                        headers=approval_headers(app, auth_headers, aid))
     assert resp.status_code == 502, resp.get_data(as_text=True)
+    # Neither answer carries the plan's values or script.
+    for body in (commit.get_data(as_text=True), resp.get_data(as_text=True)):
+        for value in (NAME, LABEL, NUMBER, CALLBACK, '412-555-0177',
+                      'agent_prompt', 'opening hours'):
+            assert value not in body
     assert resp.get_json()['error_code'] == errors.PROVIDER_NOT_CONFIGURED
     assert fake_providers == []
     with app.app_context():
         row = db.session.get(ProposedAction, aid)
         assert row.status == 'failed'
         assert row.provider_request_at is None
+
+
+def test_the_route_refuses_while_the_card_gate_is_shut(client, app,
+                                                       tenant_id,
+                                                       auth_headers,
+                                                       monkeypatch):
+    # Every setting an operator could use to turn calls on is set; with
+    # the gate shut the route still stages nothing.
+    monkeypatch.setattr(calls, 'CARD_READY', False)
+    monkeypatch.setenv('VOICE_PROVIDER', 'fake')
+    monkeypatch.setenv('PUBLIC_BASE_URL', 'https://engine.example.test')
+    monkeypatch.setenv('DELEGATED_CALLS_NUMBERS', NUMBER)
+    resp = _propose(client, auth_headers, _seed(app, tenant_id))
+    assert resp.status_code == 503
+    assert resp.get_json()['error_code'] == 'calls_not_enabled'
+    assert _rows(app, tenant_id) == 0
+    assert _refusal_rows(app, tenant_id) == [
+        'call plan refused; reason=card_not_ready']
 
 
 def _refusal_rows(app, tenant_id):
