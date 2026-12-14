@@ -19,12 +19,15 @@ from r6.audit import add_audit_event
 
 class CallRecord(db.Model):
     __tablename__ = 'call_records'
+    # Unique: a provider retries its webhook, and reconcile can race it; the
+    # second terminal event for an action inserts nothing. Named as the
+    # migration names it.
+    __table_args__ = (
+        db.UniqueConstraint('action_id', name='uq_call_records_action_id'),)
 
     id = db.Column(db.String(64), primary_key=True,
                    default=lambda: str(uuid.uuid4()))
-    # Unique: a provider retries its webhook, and reconcile can race it; the
-    # second terminal event for an action inserts nothing.
-    action_id = db.Column(db.String(64), nullable=False, unique=True)
+    action_id = db.Column(db.String(64), nullable=False)
     tenant_id = db.Column(db.String(64), nullable=False, index=True)
     provider = db.Column(db.String(32), nullable=False)
     provider_ref = db.Column(db.String(128), nullable=True)
@@ -65,7 +68,10 @@ def record_terminal_event(action, event, provider):
             % (disposition, 'unknown' if duration is None else duration))
         db.session.commit()
     except IntegrityError:
-        db.session.rollback()   # the other writer won; its record stands
-        existing = CallRecord.query.filter_by(action_id=action.id).one()
-        return verdict(existing.disposition)
+        db.session.rollback()
+        existing = CallRecord.query.filter_by(
+            action_id=action.id, tenant_id=action.tenant_id).first()
+        if existing is None:
+            raise   # not the duplicate: some other constraint refused it
+        return verdict(existing.disposition)   # the other writer won
     return state, code
