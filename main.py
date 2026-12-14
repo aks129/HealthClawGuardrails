@@ -246,6 +246,8 @@ def _register_blueprints(flask_app: Flask) -> None:
     # facts under /facts.
     import r6.actions.contacts  # noqa: F401
     import r6.actions.facts  # noqa: F401
+    # And the delegated-call builder under /calls/propose.
+    import r6.actions.calls  # noqa: F401
 
     flask_app.register_blueprint(actions_blueprint)
     logger.info(
