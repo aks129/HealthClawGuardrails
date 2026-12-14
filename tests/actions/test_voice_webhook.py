@@ -51,14 +51,11 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   echo the action id in the 404         -> ..._a_miss_is_unaudited_and_names_nothing
   land COMMON_OUTCOME beside the copy   -> ..._common_types_copy_does_not_outlive_its_owner
   define the common types again elsewhere -> ..._common_types_copy_does_not_outlive_its_owner
-  land state.verdict_state beside the copy -> ..._verdict_state_copy_does_not_outlive_its_owner
-  define verdict_state in another module -> ..._verdict_state_copy_does_not_outlive_its_owner
-  point the scan at an empty directory  -> both ..._does_not_outlive_its_owner
-  drop the issue number from a copy     -> ..._each_copy_names_the_issue_that_folds_it
+  point the scan at an empty directory  -> ..._common_types_copy_does_not_outlive_its_owner
+  drop the issue number from the copy   -> ..._the_copy_names_the_issue_that_folds_it
   drop a field from the copied types    -> ..._common_types_name_the_playbook_fields
   check times and days in the quote only -> ..._datetime_quote_must_carry_the_value
   write the provider's disposition as is -> ..._disposition_reaches_audit_only_as_a_fixed_word
-Control that must stay green: "def verdict_state" only in a comment.
 """
 import ast
 import json
@@ -708,22 +705,17 @@ def _common_types_dict(node):
         for k in node.keys)
 
 
-def _verdict_state_def(node):
-    return isinstance(node, ast.FunctionDef) and node.name == 'verdict_state'
+# The copy below is temporary. Its guard is a ratchet, not a clock: it
+# passes while the copy is the only definition in r6/, and fails as soon as
+# the owner lands, under its expected name or any other, so the copy is
+# folded in rather than left beside it.
 
-
-# The copies below are temporary. These guards are a ratchet, not a clock:
-# each passes while its copy is the only definition in r6/, and fails as
-# soon as the owner lands, under its expected name or any other, so the
-# copy is folded in rather than left beside it.
-
-def test_each_copy_names_the_issue_that_folds_it():
-    from r6.actions import call_routes, verdicts
+def test_the_copy_names_the_issue_that_folds_it():
+    from r6.actions import call_routes
     lines = Path(call_routes.__file__).read_text().splitlines()
     at = next(i for i, line in enumerate(lines)
               if line.startswith('_COMMON_TYPES = '))
     assert '#1258' in lines[at - 1]
-    assert '#1251' in verdicts.__doc__ and '#1256' in verdicts.__doc__
 
 
 def test_copied_common_types_name_the_playbook_fields():
@@ -746,16 +738,3 @@ def test_the_common_types_copy_does_not_outlive_its_owner():
         'the common outcome types are defined again; fold the copy into '
         'the owner (#1258): %s' % sorted(map(str, found - {copy})))
 
-
-def test_the_verdict_state_copy_does_not_outlive_its_owner():
-    """#1256: once r6.actions.state owns verdict_state, fold this copy in."""
-    from r6.actions import state, verdicts
-    assert not hasattr(state, 'verdict_state'), (
-        '#1251 landed: use state.verdict_state, delete r6/actions/verdicts.py '
-        'and this guard (#1256)')
-    copy = Path(verdicts.__file__).resolve()
-    parsed, found = _defining(R6, _verdict_state_def)
-    assert len(parsed) > SCAN_FLOOR and copy in found, (len(parsed), found)
-    assert found == {copy}, (
-        'verdict_state is defined again; fold the copy into it (#1256): %s'
-        % sorted(map(str, found - {copy})))

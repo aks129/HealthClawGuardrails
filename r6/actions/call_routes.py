@@ -47,8 +47,7 @@ from r6.actions.call_records import CallRecord, record_terminal_event
 from r6.actions.models import ProposedAction
 from r6.actions.playbooks import load_all
 from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
-from r6.actions.state import transition_action
-from r6.actions.verdicts import verdict_state
+from r6.actions.state import transition_action, verdict_state
 from r6.audit import add_audit_event
 
 KIND = 'delegated-call'
