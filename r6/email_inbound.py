@@ -17,6 +17,8 @@ import json
 import logging
 import os
 
+import re
+
 import requests
 from flask import Blueprint, request
 
@@ -29,6 +31,24 @@ email_blueprint = Blueprint("email_inbound", __name__)
 RESEND_API = "https://api.resend.com"
 FORWARD_TO = os.environ.get("SUPPORT_FORWARD_TO", "eugene.vestel@gmail.com")
 _SIG_TOLERANCE_SECONDS = 5 * 60
+
+# Resend webhooks are account-wide: this endpoint also receives events for
+# mail sent to other domains on the same Resend account. Forward only mail
+# addressed to healthclaw.io. Matches "x@healthclaw.io" and "Name <x@healthclaw.io>".
+_OWN_ADDRESS = re.compile(r"@healthclaw\.io>?$", re.IGNORECASE)
+
+
+def _own_recipients(data: dict) -> list:
+    """Recipients on our domain, from `to` and `received_for` (either may be absent)."""
+    found = []
+    for field in ("to", "received_for"):
+        value = data.get(field) or []
+        if isinstance(value, str):
+            value = [value]
+        for addr in value:
+            if isinstance(addr, str) and _OWN_ADDRESS.search(addr.strip()) and addr not in found:
+                found.append(addr)
+    return found
 
 
 def _verify_svix(secret: str, headers, payload: bytes) -> bool:
@@ -69,6 +89,12 @@ def inbound_email():
         return {"status": "ignored"}, 200
 
     data = event.get("data", {})
+    own = _own_recipients(data)
+    if not own:
+        # Another domain's mail on the shared Resend account: not ours to
+        # forward. 200 so Resend does not retry.
+        return {"status": "ignored", "reason": "other domain"}, 200
+
     email_id = data.get("email_id") or data.get("id")
     api_key = os.environ.get("RESEND_API_KEY", "")
     auth = {"Authorization": f"Bearer {api_key}"}
@@ -102,7 +128,7 @@ def inbound_email():
                 f"Resend email id: {email_id}]"
             )
 
-    to_addr = (data.get("to") or ["support@healthclaw.io"])[0]
+    to_addr = own[0]
     fwd = {
         "from": "HealthClaw Support <support@healthclaw.io>",
         "to": [FORWARD_TO],
