@@ -4,9 +4,10 @@ The delegated-call builder: the only way a `delegated-call` is staged.
 The assistant passes references and choices, never text to speak: a
 playbook id, a saved contact's id, and enum values for the playbook's
 `stated` slots. The engine builds the call plan from those, the person's
-attested facts and the saved contact, renders the script once, and seals
-it in the payload. The bytes a person approves are the bytes a voice agent
-would get; a later playbook edit or deploy cannot change them.
+attested facts and the saved contact, renders the script once, at
+propose, and stores it in the payload. The confirmation seal then fixes
+those bytes: a later playbook edit or deploy does not change a stored
+plan. Values from the person's saved details are stored verbatim.
 
 Checked here, before anything is staged:
 - the tenant is on DELEGATED_CALLS_TENANTS (unset means no tenant);
@@ -16,6 +17,11 @@ Checked here, before anything is staged:
 - the person has attested the name to use and a callback number;
 - no identity fact comes from the assistant;
 - the red-flag screen passes over every value the agent would speak.
+
+Every refusal after the write grant leaves one AuditEvent with outcome
+'failure' and a fixed reason. The caller has proved a tenant token by then,
+so these rows need no budget. A refusal of the grant itself is audited by
+the kernel.
 
 The payload holds the person's details and the number, so no
 agent-facing read returns it: ProposedAction.to_dict() gives a tenant
@@ -38,7 +44,7 @@ import logging
 import os
 import re
 from datetime import datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import jsonify, request
 
@@ -134,26 +140,34 @@ def _hours_message(opens):
                                           opens.isoformat()))
 
 
-def _refusal(status, code, message, **extra):
-    return jsonify(dict({'error_code': code, 'error': message}, **extra)), \
-        status
+def _refused(tenant, reason, status, message, code=None, **extra):
+    """Answer a refusal and audit it once. `reason` is a fixed word from
+    this module, never caller text."""
+    add_audit_event(
+        'create', resource_type='ProposedAction',
+        agent_id=request.headers.get('X-Agent-Id'), tenant_id=tenant.id,
+        outcome='failure', detail='call plan refused; reason=%s' % reason)
+    db.session.commit()
+    body = {'error': message}
+    if code is not None:
+        body['error_code'] = code
+    return jsonify(dict(body, **extra)), status
 
 
 def _parsed_body():
-    """(body, None) for a well-formed request, else (None, refusal)."""
+    """The body if it is well formed, else a fixed message saying why."""
     body, too_deep = json_body_within_depth()
     if too_deep or not isinstance(body, dict):
-        return None, _error(400, 'A JSON object is required')
+        return None, 'A JSON object is required'
     if not set(body) <= _BODY_KEYS:
-        return None, _error(400, 'Only playbook_id, contact_id and stated '
-                                 'are accepted')
+        return None, 'Only playbook_id, contact_id and stated are accepted'
     stated = body.setdefault('stated', {})
     if (not isinstance(body.get('playbook_id'), str)
             or not isinstance(body.get('contact_id'), str)
             or not isinstance(stated, dict)
             or not all(isinstance(v, str) for v in stated.values())):
-        return None, _error(400, 'playbook_id and contact_id are strings; '
-                                 'stated maps slot names to strings')
+        return None, ('playbook_id and contact_id are strings; stated maps '
+                      'slot names to strings')
     return body, None
 
 
@@ -176,6 +190,9 @@ def _plan(playbook, contact, facts, script):
         item = {'slot': d.slot, 'label': d.label, 'value': d.value,
                 'source': d.source}
         if d.source == 'profile':
+            # As the person saved it, so the card shows the stored value
+            # and not the renderer's spoken form (a number in groups).
+            item['value'] = facts[d.slot].value
             item['attested_at'] = facts[d.slot].attested_at.isoformat()
         disclosures.append(item)
     return {
@@ -206,46 +223,58 @@ def propose_call():
     require_open_tenant(tenant)
     # Fails closed: unset means no tenant may stage a call.
     if tenant.id not in _env_set('DELEGATED_CALLS_TENANTS'):
-        return _refusal(503, errors.CALLS_NOT_ENABLED,
-                        'Calls are not turned on for this account.')
+        return _refused(tenant, 'calls_not_enabled', 503,
+                        'Calls are not turned on for this account.',
+                        errors.CALLS_NOT_ENABLED)
 
-    body, refusal = _parsed_body()
-    if refusal is not None:
-        return refusal
+    body, problem = _parsed_body()
+    if problem is not None:
+        return _refused(tenant, 'bad_request', 400, problem)
     playbook = PLAYBOOKS.get(body['playbook_id'])
     if playbook is None:
-        return _error(404, 'Unknown playbook')
+        return _refused(tenant, 'unknown_playbook', 404, 'Unknown playbook')
     stated = body['stated']
     identity = _identity_from_assistant(playbook, stated)
     if identity:
-        return _refusal(422, errors.PAYLOAD_INVALID,
+        return _refused(tenant, 'identity_from_assistant', 422,
                         'These details come only from what the person saved '
-                        'on their details page.', errors=identity)
+                        'on their details page.', errors.PAYLOAD_INVALID,
+                        errors=identity)
 
     contact = DelegationContact.query.filter_by(
         id=body['contact_id'], tenant_id=tenant.id).first()
     if contact is None:
-        return _error(404, 'Unknown contact')
+        return _refused(tenant, 'unknown_contact', 404, 'Unknown contact')
     if contact.status != 'active':
-        return _refusal(422, errors.PAYLOAD_INVALID,
+        return _refused(tenant, 'contact_suspended', 422,
                         'This contact is paused. The person must save it '
-                        'again before it can be called.')
+                        'again before it can be called.',
+                        errors.PAYLOAD_INVALID)
     numbers = _env_set('DELEGATED_CALLS_NUMBERS')
     if numbers and contact.phone_e164 not in numbers:
-        return _refusal(422, errors.CONTACT_NOT_ALLOWLISTED,
-                        'This number is not one this server may call.')
-    opens = next_window_opens(_now(), contact.tz)
+        return _refused(tenant, 'contact_not_allowlisted', 422,
+                        'This number is not one this server may call.',
+                        errors.CONTACT_NOT_ALLOWLISTED)
+    try:
+        opens = next_window_opens(_now(), contact.tz)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        # The store checks the zone on save; this row outlived its zone.
+        return _refused(tenant, 'contact_time_zone_unknown', 422,
+                        "This contact's time zone is not recognized. The "
+                        'person must save it again.', errors.PAYLOAD_INVALID)
     if opens is not None:
-        return _refusal(422, errors.OUTSIDE_CALLING_HOURS,
-                        _hours_message(opens), next_window=opens.isoformat())
+        return _refused(tenant, 'outside_calling_hours', 422,
+                        _hours_message(opens), errors.OUTSIDE_CALLING_HOURS,
+                        next_window=opens.isoformat())
 
     facts = {f.key: f for f in
              DelegationFact.query.filter_by(tenant_id=tenant.id).all()}
     missing = [k for k in PREAMBLE_FACTS if k not in facts]
     if missing:
-        return _refusal(422, errors.PAYLOAD_INVALID,
+        return _refused(tenant, 'facts_missing', 422,
                         'The person has not saved the name to use on calls '
-                        'and a callback number.', errors=missing)
+                        'and a callback number.', errors.PAYLOAD_INVALID,
+                        errors=missing)
     try:
         script = render_call_script(
             playbook, contact_label=contact.label,
@@ -253,8 +282,9 @@ def propose_call():
             facts={k: f.value for k, f in facts.items()}, stated=stated)
     except RenderError:
         # The message names caller-supplied keys; it stays off the wire.
-        return _refusal(422, errors.PAYLOAD_INVALID,
-                        'A call plan could not be built from these choices.')
+        return _refused(tenant, 'not_renderable', 422,
+                        'A call plan could not be built from these choices.',
+                        errors.PAYLOAD_INVALID)
 
     # The red-flag floor, over every value the agent would speak. Numbers
     # are left out: they passed a digits-only rule, and '911' inside one is
@@ -294,36 +324,37 @@ def _contact_calls_today(action, contact_id):
 
 
 def _confirm_check(action, sealed):
-    """(status, code, message, extra) for the first re-check that fails,
-    or None when the call may go ahead."""
+    """(status, code, reason, message, extra) for the first re-check that
+    fails, or None when the call may go ahead. `reason` is a fixed word for
+    the audit row, as at propose."""
     if action.tenant_id not in _env_set('DELEGATED_CALLS_TENANTS'):
-        return (503, errors.CALLS_NOT_ENABLED,
+        return (503, errors.CALLS_NOT_ENABLED, 'calls_not_enabled',
                 'Calls are not turned on for this account.', {})
     contact = DelegationContact.query.filter_by(
         id=sealed.get('id'), tenant_id=action.tenant_id).first()
     # The row, not the plan: the plan cannot disagree with itself.
     if (contact is None or contact.status != 'active'
             or contact.phone_e164 != sealed.get('phone_e164')):
-        return (409, errors.STALE_SOURCE_DATA,
+        return (409, errors.STALE_SOURCE_DATA, 'contact_changed',
                 'The saved contact changed after this call was planned. '
                 'Nothing was dialled; ask for the call again.', {})
     opens = next_window_opens(_now(), contact.tz)
     if opens is not None:
-        return (422, errors.OUTSIDE_CALLING_HOURS, _hours_message(opens),
-                {'next_window': opens.isoformat()})
+        return (422, errors.OUTSIDE_CALLING_HOURS, 'outside_calling_hours',
+                _hours_message(opens), {'next_window': opens.isoformat()})
     in_flight = ProposedAction.query.filter(
         ProposedAction.tenant_id == action.tenant_id,
         ProposedAction.kind == KIND,
         ProposedAction.status.in_(('executing', 'unknown')),
         ProposedAction.id != action.id).count()
     if in_flight:
-        return (409, errors.CALL_IN_PROGRESS,
+        return (409, errors.CALL_IN_PROGRESS, 'call_in_progress',
                 'Another call is still in progress or unresolved. Nothing '
                 'was dialled; ask again once it has ended.', {})
     cap = cap_from_env('DELEGATED_CALLS_CONTACT_DAILY_CAP',
                        DEFAULT_CONTACT_DAILY_CAP)
     if _contact_calls_today(action, contact.id) > cap:
-        return (429, errors.DAILY_CAP_REACHED,
+        return (429, errors.DAILY_CAP_REACHED, 'contact_daily_cap',
                 'This contact has had as many calls today as are allowed. '
                 'Nothing was dialled; try again tomorrow (UTC).', {})
     return None
@@ -338,7 +369,7 @@ def refuse_at_confirm(action):
     refused = _confirm_check(action, sealed)
     if refused is None:
         return None
-    status, code, message, extra = refused
+    status, code, reason, message, extra = refused
     failed = transition_action(
         action.id, from_states=('executing',), to_state='failed',
         actor='confirm', outcome_summary=code)
@@ -348,7 +379,8 @@ def refuse_at_confirm(action):
             'update', resource_type='ProposedAction', resource_id=action.id,
             agent_id=request.headers.get('X-Agent-Id'),
             tenant_id=action.tenant_id, outcome='failure',
-            detail='%s; kind=%s contact=%s' % (code, KIND, sealed.get('id')))
+            detail='call plan refused; reason=%s; at=confirm contact=%s'
+            % (reason, sealed.get('id')))
         db.session.commit()
     body = dict({'id': action.id, 'status': action.status,
                  'error_code': code, 'error': message}, **extra)

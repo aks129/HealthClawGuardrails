@@ -19,6 +19,7 @@ MUTATIONS, each caught by the test named beside it:
   the per-contact cap dropped                    -> ..._a_third_call_to_one_contact_...
   the tenant re-check dropped                    -> ..._a_tenant_turned_off_...
   the disclosure loop omitted from the card      -> ..._the_card_shows_every_disclosure_...
+  a disclosure value reformatted on the card     -> ..._exactly_as_stored
 """
 
 import html
@@ -133,12 +134,18 @@ def _row(app, action_id):
         return row
 
 
-def _refused(resp, app, action_id, stub, code):
+def _refused(resp, app, action_id, stub, code, reason=None):
     assert resp.get_json()['error_code'] == code, resp.get_data(as_text=True)
     row = _row(app, action_id)
     assert row.status == 'failed' and row.outcome_summary == code
     assert row.provider_request_at is None
     assert action_id not in stub.placed
+    if reason is not None:
+        with app.app_context():
+            details = [r.detail for r in AuditEventRecord.query.filter_by(
+                resource_id=action_id, outcome='failure').all()]
+        assert details == ['call plan refused; reason=%s; at=confirm '
+                           'contact=%s' % (reason, row.payload['contact']['id'])]
 
 
 # -- completed is unreachable -----------------------------------------------
@@ -227,6 +234,23 @@ def test_the_card_shows_every_disclosure_and_the_prompt(
         assert value not in detail
 
 
+def test_the_card_shows_saved_details_exactly_as_stored(
+        client, app, tenant_id, auth_headers, stub):
+    # The spoken prompt says the callback number in groups; the disclosure
+    # row must show the stored value itself, not a reformatted one.
+    action_id = _staged(client, auth_headers, _seed(app, tenant_id))
+    plan = _row(app, action_id).payload
+    stored = {d['slot']: d['value'] for d in plan['disclosures']}
+    assert stored['callback_phone'] == CALLBACK
+    assert stored['preferred_name'] == NAME
+    resp = client.get('/r6/actions/%s/review' % action_id,
+                      headers=dict(auth_headers,
+                                   **{'X-Internal-Secret': SECRET}))
+    page = resp.get_data(as_text=True)
+    assert '<td>%s</td>' % CALLBACK in page
+    assert '<td>%s</td>' % NAME in page
+
+
 # -- re-checks at confirm ---------------------------------------------------
 
 def test_an_edited_number_is_stale(client, app, tenant_id, auth_headers,
@@ -239,7 +263,8 @@ def test_an_edited_number_is_stale(client, app, tenant_id, auth_headers,
         db.session.commit()
     resp = _confirm(client, auth_headers, action_id)
     assert resp.status_code == 409
-    _refused(resp, app, action_id, stub, errors.STALE_SOURCE_DATA)
+    _refused(resp, app, action_id, stub, errors.STALE_SOURCE_DATA,
+             'contact_changed')
 
 
 def test_a_paused_contact_is_stale(client, app, tenant_id, auth_headers,
@@ -269,7 +294,8 @@ def test_outside_hours_at_confirm_is_refused(client, app, tenant_id,
     _clock(monkeypatch, at)
     resp = _confirm(client, auth_headers, action_id)
     assert resp.status_code == 422
-    _refused(resp, app, action_id, stub, errors.OUTSIDE_CALLING_HOURS)
+    _refused(resp, app, action_id, stub, errors.OUTSIDE_CALLING_HOURS,
+             'outside_calling_hours')
 
 
 def test_a_second_call_in_flight_is_refused(client, app, tenant_id,
@@ -281,7 +307,8 @@ def test_a_second_call_in_flight_is_refused(client, app, tenant_id,
                         _seed(app, tenant_id, number=OTHER_NUMBER))
     resp = _confirm(client, auth_headers, action_id)
     assert resp.status_code == 409
-    _refused(resp, app, action_id, stub, errors.CALL_IN_PROGRESS)
+    _refused(resp, app, action_id, stub, errors.CALL_IN_PROGRESS,
+             'call_in_progress')
 
 
 def test_the_fourth_call_today_is_refused(client, app, tenant_id,
@@ -306,7 +333,8 @@ def test_a_third_call_to_one_contact_is_refused(client, app, tenant_id,
     action_id = _staged(client, auth_headers, contact_id)
     resp = _confirm(client, auth_headers, action_id)
     assert resp.status_code == 429
-    _refused(resp, app, action_id, stub, errors.DAILY_CAP_REACHED)
+    _refused(resp, app, action_id, stub, errors.DAILY_CAP_REACHED,
+             'contact_daily_cap')
 
 
 def test_the_caps_are_configuration(client, app, tenant_id, auth_headers,
@@ -326,7 +354,8 @@ def test_a_tenant_turned_off_after_the_proposal_is_refused(
     monkeypatch.setenv('DELEGATED_CALLS_TENANTS', '')
     resp = _confirm(client, auth_headers, action_id)
     assert resp.status_code == 503
-    _refused(resp, app, action_id, stub, errors.CALLS_NOT_ENABLED)
+    _refused(resp, app, action_id, stub, errors.CALLS_NOT_ENABLED,
+             'calls_not_enabled')
 
 
 @pytest.mark.parametrize('raw,window', [
