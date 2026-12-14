@@ -36,6 +36,7 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop the tenant filter in the reads   -> ..._both_reads_are_scoped_to_the_tenant
   read stored JSON without checking it  -> ..._unreadable_stored_record_fails_closed
   evaluate despite a playbook mismatch  -> ..._outcome_says_which_case_applies
+  report no fields as evaluated         -> ..._outcome_says_which_case_applies
   drop the refusal audit on /call-record -> ..._refused_call_record_read_...
   put the action id in the refusal detail -> ..._refused_call_record_read_...
 """
