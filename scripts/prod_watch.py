@@ -341,7 +341,10 @@ def _declared_mcp_version() -> str | None:
 
 
 def _mcp_version_verdict(r, declared: str | None):
-    """(asserted, ok, detail) for one MCP service's version check.
+    """(asserted, ok, detail, deployed) for one MCP service's version check.
+
+    `deployed` is the version the server named, or "" when none was read; the
+    stale alarm fingerprints on it, so it must not be the prose in `detail`.
 
     Returns the verdict rather than recording it: `_declared_checks` can only
     read a `check(...)` whose name is a literal or module constant, so each
@@ -365,17 +368,17 @@ def _mcp_version_verdict(r, declared: str | None):
             "not asserted — /health "
             + (f"answered {code if code is not None else r}" if code != 200
                else "named no version")
-            + ", so no version was read")
+            + ", so no version was read"), ""
     if declared is None:
         return False, None, (
             f"{deployed} deployed; not asserted — could not read the version "
-            "from services/agent-orchestrator/package.json")
+            "from services/agent-orchestrator/package.json"), deployed
     if deployed == declared:
-        return True, True, deployed
+        return True, True, deployed, deployed
     return True, False, (
         f"deployed version {deployed} is not the {declared} this checkout "
         "declares. The MCP server does not auto-deploy — redeploy per "
-        "RELEASING.md §4.")
+        "RELEASING.md §4."), deployed
 
 
 def check(name: str, ok: bool, detail: str = "") -> bool:
@@ -803,11 +806,11 @@ def _run_checks(timeout: float, expect_sha: list[str],
     # Same body, no second request. "alive" is satisfied just as well by a
     # server releases behind main, which is #155: the MCP server deploys by
     # hand, and nothing said when nobody had.
-    asserted, ok, detail = _mcp_version_verdict(r, declared_mcp)
+    asserted, ok, detail, version = _mcp_version_verdict(r, declared_mcp)
     if asserted:
         stale = not _build_verdict(
             MCP_LOCKED_VERSION_CHECK,
-            check(MCP_LOCKED_VERSION_CHECK, ok, detail), detail) or stale
+            check(MCP_LOCKED_VERSION_CHECK, ok, detail), version) or stale
     else:
         report(MCP_LOCKED_VERSION_CHECK, detail)
 
@@ -825,11 +828,11 @@ def _run_checks(timeout: float, expect_sha: list[str],
     r = get(f"{MCP_DEMO}/health", timeout)
     check("mcp (public demo): alive", getattr(r, "status_code", None) == 200,
           str(getattr(r, "status_code", r)))
-    asserted, ok, detail = _mcp_version_verdict(r, declared_mcp)
+    asserted, ok, detail, version = _mcp_version_verdict(r, declared_mcp)
     if asserted:
         stale = not _build_verdict(
             MCP_DEMO_VERSION_CHECK,
-            check(MCP_DEMO_VERSION_CHECK, ok, detail), detail) or stale
+            check(MCP_DEMO_VERSION_CHECK, ok, detail), version) or stale
     else:
         report(MCP_DEMO_VERSION_CHECK, detail)
 
