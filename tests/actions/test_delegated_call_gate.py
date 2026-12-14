@@ -10,6 +10,7 @@ executor is a stub registered by each test.
 MUTATIONS, each caught by the test named beside it:
   verdict_state bypassed at the confirm resolver -> ..._completed_at_confirm_...
   verdict_state bypassed at the reaper           -> ..._completed_at_reconcile_...
+                                                    and ..._whatever_the_rail_says
   the NEVER_COMPLETES guard deleted              -> ..._a_direct_completed_raises
   the review GET accepts a write token           -> ..._review_get_needs_the_relay_secret
   contact compared against the payload           -> ..._an_edited_number_is_stale
@@ -370,3 +371,72 @@ def test_calling_hours_are_configuration(monkeypatch, raw, window):
     monkeypatch.setenv('DELEGATED_CALLS_HOURS', raw)
     opens, closes = calls.calling_hours()
     assert (opens.strftime('%H:%M'), closes.strftime('%H:%M')) == window
+
+
+# -- the real rail, end to end ----------------------------------------------
+
+@pytest.fixture
+def real_rail(monkeypatch):
+    """The voice rail as deployed, over the fake adapter (it places no
+    call)."""
+    from r6.actions import voice
+    from r6.actions.rails import delegated_call
+    from r6.actions.voice.fake import FakeVoiceProvider
+    provider = FakeVoiceProvider()
+    monkeypatch.setenv('VOICE_PROVIDER', 'fake')
+    monkeypatch.setenv('PUBLIC_BASE_URL', 'https://staging.example.test')
+    monkeypatch.setenv(provider.signing_secret_env, 'fake-signing-secret')
+    monkeypatch.setitem(voice.ADAPTERS, 'fake', lambda: provider)
+    monkeypatch.delitem(registry._REGISTRY, 'delegated-call', raising=False)
+    delegated_call.register()
+    yield provider
+    registry._REGISTRY.pop('delegated-call', None)
+
+
+def _ended_on_the_provider(app, action_id, provider, disposition):
+    """The call ended on the provider's side and its webhook never came:
+    age the row past the limit and grace, and give the fake the event."""
+    from datetime import timedelta
+    from r6.actions.models import _utcnow
+    from r6.actions.voice import CallEvent
+    row = _row(app, action_id)
+    provider.calls[row.external_ref] = CallEvent(
+        provider_ref=row.external_ref, metadata_action_id=action_id,
+        terminal=True, disposition=disposition, turns=(), extracted={})
+    then = _utcnow() - timedelta(minutes=30)
+    with app.app_context():
+        ProposedAction.query.filter_by(id=action_id).update(
+            {'claimed_at': then, 'provider_request_at': then,
+             'updated_at': then}, synchronize_session=False)
+        db.session.commit()
+
+
+def _reap(client):
+    resp = client.post('/r6/ops/reap', headers={'X-Internal-Secret': SECRET})
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+
+
+def test_the_real_rail_dials_after_the_rechecks_and_ends_needs_review(
+        client, app, tenant_id, auth_headers, real_rail):
+    action_id = _staged(client, auth_headers, _seed(app, tenant_id))
+    resp = _confirm(client, auth_headers, action_id)
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    assert _row(app, action_id).status == 'executing'
+    assert [c['to_e164'] for c in real_rail.placed] == [NUMBER]
+    _ended_on_the_provider(app, action_id, real_rail, 'human')
+    _reap(client)
+    assert _row(app, action_id).status == 'needs_review'
+
+
+def test_the_reaper_never_completes_a_call_whatever_the_rail_says(
+        client, app, tenant_id, auth_headers, real_rail, monkeypatch):
+    # If the rail's disposition table ever mapped a call to completed, the
+    # reaper still lands it as needs_review.
+    from r6.actions import voice
+    monkeypatch.setitem(voice.DISPOSITIONS, 'human',
+                        ('completed', 'call_ended:human'))
+    action_id = _staged(client, auth_headers, _seed(app, tenant_id))
+    assert _confirm(client, auth_headers, action_id).status_code == 200
+    _ended_on_the_provider(app, action_id, real_rail, 'human')
+    _reap(client)
+    assert _row(app, action_id).status == 'needs_review'

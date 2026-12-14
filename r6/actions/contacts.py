@@ -38,7 +38,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import jsonify, request
 
 from models import db
-from r6.access import Scope, audit, require_grant
+from r6.access import Scope, audit, audit_refusal, require_grant
 from r6.actions.models import _utcnow
 from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 from r6.body_guard import json_body_within_depth
@@ -49,6 +49,10 @@ STATUSES = ('active', 'suspended')
 
 #: Audit agent for a write made on the person's behalf by a signed-in page.
 ACCOUNT_HOLDER = 'account-holder'
+
+#: Audit detail for a write refused for lacking the secret. Fixed: a refusal
+#: row carries nothing the caller sent.
+WRITE_REFUSED = 'contact write refused; reason=no-secret'
 
 # The label is spoken on a call, so it is letters, digits, spaces and the
 # punctuation a business name carries. No angle brackets, quotes or line
@@ -161,18 +165,23 @@ def _fields_or_errors(body):
             'callee_kind': body['callee_kind'], 'tz': body['tz']}, []
 
 
-def internal_only_preamble():
+def internal_only_preamble(refused_detail):
     """(tenant, None) for a caller holding the internal secret, else
     (None, refusal). The gate for a route only a signed-in page's server
     may call.
 
-    The secret is checked before anything is read, stored or audited, so a
-    caller without it leaves no trace of what it tried to save.
+    The secret is checked before anything is read or stored. A refusal
+    writes one audit row, `refused_detail`, through the kernel's bounded
+    refusal audit (#1131): the caller is unproven, so the rows are capped
+    per client, and the detail is a fixed string, so the row records that
+    a call was refused and nothing of what it tried to save. A missing or
+    malformed tenant id is refused before this and gets no row.
     """
     tenant = _tenant_or_none()
     if tenant is None:
         return None, _error(400, 'X-Tenant-Id header is required')
     if not internal_secret_presented():
+        audit_refusal(tenant=tenant, detail=refused_detail)
         return None, _error(403, 'Forbidden')
     return tenant, None
 
@@ -200,7 +209,7 @@ def _audit_saved(contact, event_type):
 @actions_blueprint.route('/contacts', methods=['POST'])
 def save_contact():
     """Save a contact the person typed and attested on a signed-in page."""
-    tenant, refusal = internal_only_preamble()
+    tenant, refusal = internal_only_preamble(WRITE_REFUSED)
     if refusal is not None:
         return refusal
     fields, refusal = _validated_fields()
@@ -217,7 +226,7 @@ def save_contact():
 @actions_blueprint.route('/contacts/<contact_id>', methods=['PUT'])
 def resave_contact(contact_id):
     """Save a contact again. A fresh attestation, so it is active again."""
-    tenant, refusal = internal_only_preamble()
+    tenant, refusal = internal_only_preamble(WRITE_REFUSED)
     if refusal is not None:
         return refusal
     contact = DelegationContact.query.filter_by(
