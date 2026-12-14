@@ -72,10 +72,10 @@ curl -sS -X POST https://api.retellai.com/create-agent \
 `contact_memory_config` must be sent: an agent created by API reads contact
 memory unless told not to, and preflight refuses one that does.
 
-Leave the number with no outbound agent; calls name the agent per call. For
-inbound, attach no agent and set a fixed message in the dashboard that names
-no one ("This line only places calls. Please contact your customer
-directly.").
+Leave the number with no outbound agent; calls name the agent per call.
+Inbound calls should hear a fixed message that names no one ("This line only
+places calls. Please contact your customer directly."). How to set that up
+on a Retell number with no agent is not yet checked against Retell's docs.
 
 ## What preflight refuses
 
@@ -98,5 +98,8 @@ The docs do not settle these. Check each on a call to a number you control:
   says the first message word for word.
 - Voicemail gets the fixed message and nothing else. Ring out to voicemail
   and listen to what was left.
+- The call ran the per-call LLM, not the placeholder: get-call shows the
+  agent's response engine as the new `llm_id`, and the agent followed the
+  sealed prompt.
 - The transcript shows speaker roles (`agent`, `user`).
 - `call_analyzed` arrives, verifies, and carries the extraction fields.

@@ -35,7 +35,8 @@ from r6.constant_time import equal
 API = 'https://api.retellai.com'
 SIGNATURE_HEADER = 'x-retell-signature'
 TOLERANCE_MS = 5 * 60 * 1000
-_SIGNATURE = re.compile(r'v=(\d+),d=([0-9a-f]{64})')
+# Bounded: an unbounded digit run would make int() raise past 4300 digits.
+_SIGNATURE = re.compile(r'v=([0-9]{1,16}),d=([0-9a-f]{64})')
 
 #: The tools a call may use: hanging up, and keypad tones for phone menus.
 CALL_TOOLS = (

@@ -22,6 +22,7 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   map a mid-call error to failed_to_connect   -> ..._disconnection_reasons_map_...
   compare the digest with ==                  -> ..._compares_in_constant_time
   webhook prefix without the trailing slash   -> ..._webhook_off_public_base_url
+  an unbounded timestamp in the header        -> ..._refuses_a_malformed_header
 """
 import copy
 import hashlib
@@ -322,7 +323,8 @@ def test_verify_webhook_compares_in_constant_time(monkeypatch):
 @pytest.mark.parametrize('header', [
     '', 'v=%d' % SDK_TIMESTAMP, 'd=%s,v=%d' % (SDK_DIGEST, SDK_TIMESTAMP),
     'v=%d,d=%s,x=1' % (SDK_TIMESTAMP, SDK_DIGEST),
-    'v=%d,d=%s' % (SDK_TIMESTAMP, SDK_DIGEST.upper())])
+    'v=%d,d=%s' % (SDK_TIMESTAMP, SDK_DIGEST.upper()),
+    'v=%s,d=%s' % ('1' * 5000, SDK_DIGEST)])
 def test_verify_webhook_refuses_a_malformed_header(monkeypatch, header):
     monkeypatch.setenv('RETELL_API_KEY', SDK_KEY)
     monkeypatch.setattr(retell, '_now_ms', lambda: SDK_TIMESTAMP)
