@@ -21,6 +21,7 @@ from datetime import timedelta
 from r6.actions import errors, voice
 from r6.actions.call_records import record_terminal_event
 from r6.actions.models import _utcnow
+from r6.actions.playbooks import outcome_field_names
 from r6.actions.rails import _ProviderTransportError, reconcile_needs_review
 from r6.actions.registry import ExecutionResult, register_executor
 
@@ -35,13 +36,26 @@ def _text(value):
     return isinstance(value, str) and bool(value)
 
 
-def _outcome_schema_ok(schema):
+def _field_ok(field):
+    if not (isinstance(field, dict) and _text(field.get('name'))
+            and _text(field.get('type'))):
+        return False
+    if field['type'] == 'enum':
+        values = field.get('values')
+        return (isinstance(values, list) and bool(values)
+                and all(_text(v) for v in values))
+    return True
+
+
+def _outcome_schema_ok(schema, outcome_fields):
     """The sealed extraction schema: a non-empty list of named, typed
-    fields. Adapters read it as given; nothing here fills it in."""
+    fields, every enum with its values, naming the same outcome fields as
+    the plan, in order. Adapters read it as given; nothing here fills it
+    in."""
     fields = schema.get('fields') if isinstance(schema, dict) else None
     return (isinstance(fields, list) and bool(fields)
-            and all(isinstance(f, dict) and _text(f.get('name'))
-                    and _text(f.get('type')) for f in fields))
+            and all(_field_ok(f) for f in fields)
+            and outcome_field_names(schema) == outcome_fields)
 
 
 def _not_configured(action, reason):
@@ -69,7 +83,8 @@ class DelegatedCallExecutor:
                 or not _text(payload.get('voicemail_message'))
                 or not isinstance(fields, list)
                 or not all(_text(f) for f in fields)
-                or not _outcome_schema_ok(payload.get('outcome_schema'))
+                or not _outcome_schema_ok(payload.get('outcome_schema'),
+                                          fields)
                 or type(limit) is not int or limit <= 0):
             return [errors.PAYLOAD_INVALID]
         return []

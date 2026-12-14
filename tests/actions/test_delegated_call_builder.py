@@ -164,7 +164,9 @@ def test_every_playbook_has_one_outcome_list():
     """The plan's outcome_fields and its schema come from one function, for
     every shipped playbook: the names, in order, each followed by its quote
     sibling, none repeated."""
-    for playbook in load_all().values():
+    books = load_all()
+    assert 'office-info' in books   # an empty loop would prove nothing
+    for playbook in books.values():
         fields = outcome_schema(playbook)['fields']
         names = [f['name'] for f in fields]
         assert len(names) == len(set(names))

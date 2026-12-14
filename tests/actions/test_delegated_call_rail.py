@@ -40,6 +40,9 @@ PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
   30 auto-name the unique constraint in the model  -> ..._constraint_matches_the_migration
   31 rebuild the schema from field names           -> ..._exactly_the_sealed_fields
   32 drop the outcome_schema check from validate    -> ..._validate_rejects[no_schema]
+  33 drop the type clause                          -> ..._validate_rejects[schema_field_untyped]
+  34 drop the enum-values clause                   -> ..._validate_rejects[schema_enum_no_values]
+  35 drop the names-agree check                    -> ..._validate_rejects[schema_names_disagree]
 """
 import json
 import logging
@@ -345,6 +348,26 @@ def _setting(path, value):
     return edit
 
 
+def _schema_field(name, change):
+    """Change one field of the sealed schema, found by name, leaving every
+    other check passing."""
+    def edit(payload):
+        field = next(f for f in payload['outcome_schema']['fields']
+                     if f['name'] == name)
+        change(field)
+    return edit
+
+
+def _drop_schema_pair(name):
+    """Remove a field and its quote from the schema only, so the schema's
+    names disagree with outcome_fields while every field stays well typed."""
+    def edit(payload):
+        schema = payload['outcome_schema']
+        schema['fields'] = [f for f in schema['fields']
+                            if f['name'] not in (name, name + '_quote')]
+    return edit
+
+
 @pytest.mark.parametrize('edit', [
     _setting(('plan_version',), 2),
     _without(('contact',)),
@@ -356,6 +379,12 @@ def _setting(path, value):
     _setting(('outcome_fields',), ['reached', 3]),
     _without(('outcome_schema',)),
     _setting(('outcome_schema', 'fields'), ['reached']),
+    _schema_field('answer_given', lambda f: f.pop('type')),
+    _schema_field('answer_given', lambda f: f.update(name='')),
+    _schema_field('reached', lambda f: f.pop('values')),
+    _schema_field('reached', lambda f: f.update(values=[])),
+    _schema_field('reached', lambda f: f.update(values=['human', ''])),
+    _drop_schema_pair('answer_time'),
     _setting(('outcome_schema', 'fields'), []),
     _setting(('limits', 'max_duration_s'), True),
     _setting(('limits', 'max_duration_s'), 0),
@@ -363,7 +392,10 @@ def _setting(path, value):
     _without(('limits',)),
 ], ids=['plan_version', 'no_contact', 'no_number', 'no_first_message',
         'no_prompt', 'no_voicemail', 'fields_not_list', 'field_not_text',
-        'no_schema', 'schema_field_untyped', 'schema_empty',
+        'no_schema', 'schema_field_not_object', 'schema_field_untyped',
+        'schema_field_unnamed', 'schema_enum_no_values',
+        'schema_enum_empty_values', 'schema_enum_blank_value',
+        'schema_names_disagree', 'schema_empty',
         'limit_bool', 'limit_zero', 'limit_text', 'no_limits'])
 def test_validate_rejects(rail, fake, edit):
     payload = _sealed_payload()

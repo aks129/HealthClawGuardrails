@@ -188,7 +188,8 @@ def _plan(playbook, contact, facts, script):
         'disclosures': disclosures,
         'commitments': [{'id': c.id, 'label': c.label}
                         for c in playbook.commitments],
-        # Both from the one schema, so the two lists cannot disagree.
+        # Both from the one schema. The rail's validate refuses a plan
+        # whose two lists disagree, so a hand-edited payload cannot dial.
         'outcome_fields': outcome_field_names(schema),
         'outcome_schema': schema,
         'first_message': script.first_message,
