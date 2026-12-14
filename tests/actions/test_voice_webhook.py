@@ -49,19 +49,13 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop the success-path audit row       -> ..._terminal_event_leaves_a_phi_free_audit_event
   audit the 404 miss                    -> ..._a_miss_is_unaudited_and_names_nothing
   echo the action id in the 404         -> ..._a_miss_is_unaudited_and_names_nothing
-  land COMMON_OUTCOME beside the copy   -> ..._common_types_copy_does_not_outlive_its_owner
-  define the common types again elsewhere -> ..._common_types_copy_does_not_outlive_its_owner
-  point the scan at an empty directory  -> ..._common_types_copy_does_not_outlive_its_owner
-  drop the issue number from the copy   -> ..._the_copy_names_the_issue_that_folds_it
-  drop a field from the copied types    -> ..._common_types_name_the_playbook_fields
   check times and days in the quote only -> ..._datetime_quote_must_carry_the_value
   write the provider's disposition as is -> ..._disposition_reaches_audit_only_as_a_fixed_word
+  type only the playbook's own fields   -> ..._engine_fields_are_typed_by_the_one_owner
 """
-import ast
 import json
 import time
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
 from flask import request as flask_request
@@ -423,6 +417,18 @@ def test_bool_quote_must_carry_the_value(client, fake, value, quote, turn,
         assert body['confirmed']['answer_given'] is value
 
 
+def test_engine_fields_are_typed_by_the_one_owner(client, fake):
+    """The engine's own fields take their types from the playbook module's
+    outcome_schema, as the playbook's do: business_confirmed is a bool and
+    can be confirmed; reached is an enum and never is."""
+    body = _outcome(client, fake, {
+        'business_confirmed': True, 'business_confirmed_quote': 'yes',
+        'reached': 'human', 'reached_quote': 'yes'},
+        ['Yes, this is the clinic.'])
+    assert body['confirmed'] == {'business_confirmed': True}
+    assert 'reached' in body['unconfirmed']
+
+
 PM = '2026-12-15T15:00:00'
 AM = '2026-12-15T03:00:00'
 T10 = '2026-12-15T10:00:00'
@@ -680,61 +686,3 @@ def test_aware_value_is_read_in_the_callee_zone(client, fake):
                                    'answer_time_quote': 'Tuesday at 3 pm'},
                     ['Sure, Tuesday at 3 pm, see you then.'])
     assert body['confirmed'] == {'answer_time': '2026-12-15T15:00:00-05:00'}
-
-
-#: The scan below reads every module under r6/. Fewer than this many parsed
-#: means it read the wrong place, and a scan of nothing finds no owner.
-SCAN_FLOOR = 100
-R6 = Path(__file__).resolve().parents[2] / 'r6'
-
-
-def _defining(root, match):
-    """(paths parsed, paths with a node `match` accepts), by an ast walk."""
-    parsed, found = [], set()
-    for path in sorted(root.rglob('*.py')):
-        tree = ast.parse(path.read_text())
-        parsed.append(path.resolve())
-        if any(match(node) for node in ast.walk(tree)):
-            found.add(path.resolve())
-    return parsed, found
-
-
-def _common_types_dict(node):
-    return isinstance(node, ast.Dict) and any(
-        isinstance(k, ast.Constant) and k.value == 'callee_advised_urgent_care'
-        for k in node.keys)
-
-
-# The copy below is temporary. Its guard is a ratchet, not a clock: it
-# passes while the copy is the only definition in r6/, and fails as soon as
-# the owner lands, under its expected name or any other, so the copy is
-# folded in rather than left beside it.
-
-def test_the_copy_names_the_issue_that_folds_it():
-    from r6.actions import call_routes
-    lines = Path(call_routes.__file__).read_text().splitlines()
-    at = next(i for i, line in enumerate(lines)
-              if line.startswith('_COMMON_TYPES = '))
-    assert '#1258' in lines[at - 1]
-
-
-def test_copied_common_types_name_the_playbook_fields():
-    """Live today: the copy's field names are the playbook module's."""
-    from r6.actions import playbooks
-    from r6.actions.call_routes import _COMMON_TYPES
-    assert tuple(_COMMON_TYPES) == playbooks.COMMON_OUTCOME_FIELDS
-
-
-def test_the_common_types_copy_does_not_outlive_its_owner():
-    """#1258: once the playbook module owns the types, fold this copy in."""
-    from r6.actions import call_routes, playbooks
-    assert not hasattr(playbooks, 'COMMON_OUTCOME'), (
-        '#1258 landed: replace _COMMON_TYPES with playbooks.COMMON_OUTCOME '
-        'and delete this guard')
-    copy = Path(call_routes.__file__).resolve()
-    parsed, found = _defining(R6, _common_types_dict)
-    assert len(parsed) > SCAN_FLOOR and copy in found, (len(parsed), found)
-    assert found == {copy}, (
-        'the common outcome types are defined again; fold the copy into '
-        'the owner (#1258): %s' % sorted(map(str, found - {copy})))
-

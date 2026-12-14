@@ -45,18 +45,12 @@ from r6.access import (Scope, audit, audit_unattributed_refusal,
 from r6.actions import voice
 from r6.actions.call_records import CallRecord, record_terminal_event
 from r6.actions.models import ProposedAction
-from r6.actions.playbooks import load_all
+from r6.actions.playbooks import QUOTE_SUFFIX, load_all, outcome_schema
 from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 from r6.actions.state import transition_action, verdict_state
 from r6.audit import add_audit_event
 
 KIND = 'delegated-call'
-
-#: Types of the outcome fields the engine adds to every call. The enum
-#: values are not declared in code, so those fields are never confirmed.
-#: A copy of the playbook module's types; #1258 folds it into one owner.
-_COMMON_TYPES = {'reached': 'enum', 'business_confirmed': 'bool',
-                 'callee_advised_urgent_care': 'bool', 'follow_up': 'enum'}
 
 #: The disclosure monitor's flags. Only these keys, with boolean values,
 #: are ever read back from a record.
@@ -332,8 +326,10 @@ def typed_outcome(action, extracted, turns):
     loaded = load_all().get(playbook.get('id'))
     if loaded is None or loaded.version != playbook.get('version'):
         return {}, names, 'playbook_version_mismatch'
-    types = dict(_COMMON_TYPES)
-    types.update(loaded.outcome)
+    # Every field's type from the one owner, the playbook's and the
+    # engine's alike. Enum fields are never confirmed (_typed has no enum).
+    types = {f['name']: f['type'] for f in outcome_schema(loaded)['fields']
+             if not f['name'].endswith(QUOTE_SUFFIX)}
     callee = [_norm(text) for role, text in turns if role == 'callee']
     zone = _contact_zone(action)
     confirmed, unconfirmed = {}, []
