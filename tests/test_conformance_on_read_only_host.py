@@ -36,8 +36,18 @@ def test_the_redirect_keeps_the_format(client, monkeypatch):
 
 
 def test_the_stateful_host_still_grades_itself(client, monkeypatch):
+    """The stateful host runs the harness here and does not redirect.
+
+    The JSON report is used, not `format=shields`: the badge answers 200
+    with the same label at every grade, so it cannot show the harness ran.
+    The JSON carries the measured properties, and its status follows
+    `passed` (200 at Grade A, 503 otherwise).
+    """
     monkeypatch.delenv("READ_ONLY_DEPLOYMENT", raising=False)
     monkeypatch.delenv("VERCEL", raising=False)
-    response = client.get(PATH + "?format=shields")
-    assert response.status_code == 200
-    assert response.get_json()["label"] == "guardrail conformance"
+    response = client.get(PATH)
+    assert response.headers.get("Location") is None
+    body = response.get_json()
+    assert body["grade"] in {"A", "B", "C", "D", "F"}
+    assert body["properties"], "no measured properties: the harness did not run"
+    assert response.status_code == (200 if body["passed"] else 503)
