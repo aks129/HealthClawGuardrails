@@ -5,16 +5,29 @@ Rows of the delegated-call kind are made by widening VALID_KINDS for the
 test, as in test_delegated_call_rail.
 
 Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
-  skip verify_webhook                         -> ..._bad_signature_..., ..._stale_...
-  drop the fake's timestamp tolerance         -> ..._stale_timestamp_is_refused
-  parse the body before verifying it          -> ..._bad_signature_..., ..._consumes_the_stream_...
-  restore the legacy skip-when-empty ref check -> ..._empty_external_ref_..., ..._empty_provider_ref_...
-  drop the ref comparison                     -> ..._mismatched_action_id_...
-  map voicemail to failed                     -> ..._disposition_sets_the_end_state
-  bypass verdict_state                        -> ..._provider_completed_needs_review
-  drop the unique constraint on action_id     -> ..._duplicate_terminal_webhook_...
-  include extracted values or quotes in /outcome -> ..._outcome_carries_no_callee_string
-  accept a tenant token on /call-record       -> ..._call_record_needs_the_internal_secret
+  skip verify_webhook                  -> ..._bad_signature_..., ..._stale_...
+  drop the fake's timestamp tolerance  -> ..._stale_timestamp_is_refused
+  drop the fake's empty-secret refusal -> ..._unset_signing_secret_fails_closed
+  accept the secret as a query param   -> ..._secret_in_the_query_string_...
+  parse the body before verifying it   -> ..._bad_signature_..., ..._consumes_the_stream_...
+  verify re-serialized JSON            -> ..._checked_over_the_bytes_received
+  refuse an empty body before verify   -> ..._consumes_the_stream_...
+  put the body in the refusal audit    -> ..._bad_signature_...
+  catch AttributeError as malformed    -> ..._adapter_bug_is_not_a_client_error
+  drop the audit row on a 409          -> ..._empty_external_ref_changes_nothing
+  legacy skip-when-empty ref check     -> ..._empty_external_ref_..., ..._empty_provider_ref_...
+  drop the ref comparison              -> ..._mismatched_action_id_...
+  map voicemail to failed              -> ..._disposition_sets_the_end_state
+  bypass verdict_state                 -> ..._provider_completed_needs_review
+  drop the unique constraint           -> ..._duplicate_terminal_webhook_...
+  include extracted values in /outcome -> ..._outcome_carries_no_callee_string
+  let an agent-turn quote confirm      -> ..._outcome_carries_no_callee_string
+  drop the bool polarity check         -> ..._bool_quote_must_carry_the_value
+  ignore the other polarity in the turn -> ..._bool_quote_must_carry_the_value
+  drop the datetime day/time check     -> ..._datetime_quote_must_carry_the_value
+  pass flags_json keys through         -> ..._flags_are_a_fixed_set
+  drop the audit on either read        -> ..._outcome_carries_..., ..._call_record_needs_...
+  accept a tenant token on /call-record -> ..._call_record_needs_the_internal_secret
 """
 import json
 import time
@@ -128,9 +141,15 @@ def test_signature_is_checked_over_the_bytes_received(client, monkeypatch,
 
 
 def test_a_hook_that_consumes_the_stream_fails_verification(app, client,
-                                                            fake):
+                                                            fake, monkeypatch):
     """If anything above the handler ever reads the stream, the webhook
-    must refuse rather than verify or parse what is left."""
+    must refuse rather than verify or parse what is left: the adapter is
+    handed the empty remainder, and the refusal is the signature's."""
+    seen = []
+    real_verify = fake.verify_webhook
+    monkeypatch.setattr(fake, 'verify_webhook', lambda headers, raw: (
+        seen.append(raw) or real_verify(headers, raw)))
+
     def consume():
         flask_request.stream.read()
     hooks = app.before_request_funcs.setdefault(None, [])
@@ -141,7 +160,39 @@ def test_a_hook_that_consumes_the_stream_fails_verification(app, client,
     finally:
         hooks.remove(consume)
     assert resp.status_code == 401
+    assert seen == [b'']
+    assert any(d.startswith('voice webhook rejected: bad signature')
+               for d in _details())
     _unchanged(action_id)
+
+
+def test_unset_signing_secret_fails_closed(client, fake, monkeypatch):
+    monkeypatch.setenv(fake.signing_secret_env, '')
+    action_id = _row(age=timedelta(minutes=1))
+    raw = _body(action_id)
+    resp = _post(client, fake, raw)   # signed with the empty secret
+    assert resp.status_code == 401
+    _unchanged(action_id)
+
+
+def test_secret_in_the_query_string_is_not_a_signature(client, fake):
+    action_id = _row(age=timedelta(minutes=1))
+    resp = client.post(URL + '?secret=fake-signing-secret',
+                       data=_body(action_id),
+                       headers={'Content-Type': 'application/json'})
+    assert resp.status_code == 401
+    _unchanged(action_id)
+
+
+def test_adapter_bug_is_not_a_client_error(client, fake, monkeypatch):
+    """parse_event raises ValueError for a malformed body. Anything else
+    is a bug in the adapter, and is not reported as the provider's."""
+    def broken(raw):
+        raise AttributeError('adapter bug')
+    monkeypatch.setattr(fake, 'parse_event', broken)
+    action_id = _row(age=timedelta(minutes=1))
+    with pytest.raises(AttributeError):
+        _post(client, fake, _body(action_id))
 
 
 def test_signed_but_malformed_body_is_a_client_error(client, fake):
@@ -176,6 +227,11 @@ def test_empty_external_ref_changes_nothing(client, fake):
     resp = _post(client, fake, _body(action_id, ref='fake_ref_1'))
     assert resp.status_code == 409
     _unchanged(action_id)
+    # A provider retrying forever leaves a trace on the action.
+    deferred = AuditEventRecord.query.filter_by(
+        detail='voice webhook deferred: ref not stored').all()
+    assert [(a.tenant_id, a.resource_id) for a in deferred] == [
+        (TENANT, action_id)]
 
 
 def test_empty_provider_ref_changes_nothing(client, fake):
@@ -249,14 +305,15 @@ def _tenant_token():
 def test_outcome_carries_no_callee_string(client, fake):
     action_id = _recorded(client, fake, extracted={
         'answer_given': True, 'answer_given_quote': 'yes we are open',
-        'answer_time': '2026-12-14T15:00:00',
-        'answer_time_quote': 'come by at three',
+        'answer_time': '2026-12-15T15:00:00',
+        'answer_time_quote': 'Tuesday at 3pm',
         'business_confirmed': True,
         'business_confirmed_quote': 'Open at 3pm',   # the agent said it
         'reached': SENTINEL, 'reached_quote': SENTINEL,
         'notes': SENTINEL, SENTINEL: True,
     }, turns=[['agent', 'Hi, this is an AI assistant. Open at 3pm?'],
-              ['callee', 'Yes, we are open! Come by at three. ' + SENTINEL]])
+              ['callee', 'Yes, we are open! Come by Tuesday at 3pm. '
+               + SENTINEL]])
     resp = client.get('/r6/actions/%s/outcome' % action_id,
                       headers=_tenant_token())
     assert resp.status_code == 200
@@ -264,11 +321,61 @@ def test_outcome_carries_no_callee_string(client, fake):
     body = resp.get_json()
     assert body['disposition'] == 'human'
     assert body['confirmed'] == {'answer_given': True,
-                                 'answer_time': '2026-12-14T15:00:00'}
+                                 'answer_time': '2026-12-15T15:00:00'}
     assert set(body['unconfirmed']) == {
         'business_confirmed', 'reached', 'callee_advised_urgent_care',
         'follow_up'}
     assert any(d == 'call outcome read' for d in _details())
+
+
+def _outcome(client, fake, extracted, callee):
+    action_id = _recorded(client, fake, extracted=extracted,
+                          turns=[['callee', text] for text in callee])
+    return client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token()).get_json()
+
+
+@pytest.mark.parametrize('value,quote,turn,confirmed', [
+    (True, 'yes', 'Yes, we are open today.', True),
+    (False, 'no', 'No, we are closed today.', True),
+    (True, 'we', 'No, we are closed today.', False),       # no polarity
+    (True, 'we', 'We are open today.', False),             # no polarity
+    (True, 'no', 'No, we are closed today.', False),       # contradicts
+    (True, 'yes', 'Yes. Actually no, we are closed.', False),  # both said
+])
+def test_bool_quote_must_carry_the_value(client, fake, value, quote, turn,
+                                         confirmed):
+    body = _outcome(client, fake, {'answer_given': value,
+                                   'answer_given_quote': quote}, [turn])
+    assert ('answer_given' in body['confirmed']) is confirmed
+    if confirmed:
+        assert body['confirmed']['answer_given'] is value
+
+
+@pytest.mark.parametrize('quote,confirmed', [
+    ('Tuesday at 3pm', True),
+    ('the 15th at 3:00', True),
+    ('come by at three', False),      # no number the value can be read in
+    ('Wednesday at 3pm', False),      # another day
+    ('Tuesday at 4pm', False),        # another hour
+    ('at 3pm', False),                # no day at all
+])
+def test_datetime_quote_must_carry_the_value(client, fake, quote, confirmed):
+    body = _outcome(client, fake, {'answer_time': '2026-12-15T15:00:00',
+                                   'answer_time_quote': quote},
+                    ['Sure, ' + quote + ', see you then.'])
+    assert ('answer_time' in body['confirmed']) is confirmed
+
+
+def test_flags_are_a_fixed_set(client, fake):
+    action_id = _recorded(client, fake, extracted={}, turns=[])
+    CallRecord.query.filter_by(action_id=action_id).update({'flags_json': json.dumps(
+        {'disclosed_on_voicemail': True, 'injected_key': True,
+         'keypad_matches_disclosure': 'yes'})})
+    db.session.commit()
+    body = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token()).get_json()
+    assert body['flags'] == {'disclosed_on_voicemail': True}
 
 
 def test_outcome_needs_a_tenant_token(client, fake):

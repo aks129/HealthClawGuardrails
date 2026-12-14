@@ -11,11 +11,14 @@ given, each non-empty, so one call's report cannot resolve another.
 Two reads, split by trust. A call's transcript is callee speech: untrusted
 input that may be written to steer a model.
 - /<id>/outcome takes a tenant-bound token, so the agent can read it. It
-  carries the disposition and the typed fields the callee's own words
-  confirm (booleans and datetimes, re-serialized here), the names of the
-  fields that are not confirmed, and the flags. No string the callee spoke.
-- /<id>/call-record takes the internal secret and serves a person's page:
-  the transcript and quotes, marked untrusted. It is never for a model.
+  carries the disposition, the typed fields the callee's own words confirm
+  (see typed_outcome for what "confirm" checks), the names of the fields
+  that are not confirmed, and the flags. No string the callee spoke.
+- /<id>/call-record takes the internal secret and serves the account
+  holder's own page: the transcript and quotes, marked untrusted. It is
+  never for a model. It is not passed through apply_redaction, which
+  redacts FHIR resources: a transcript is the person's own call, not a
+  record, and the internal secret is its gate.
 """
 import json
 import os
@@ -43,6 +46,19 @@ KIND = 'delegated-call'
 _COMMON_TYPES = {'reached': 'enum', 'business_confirmed': 'bool',
                  'callee_advised_urgent_care': 'bool', 'follow_up': 'enum'}
 
+#: The disclosure monitor's flags. Only these keys, with boolean values,
+#: are ever read back from a record.
+FLAGS = ('disclosed_before_business_confirmed', 'disclosed_on_voicemail',
+         'keypad_matches_disclosure')
+
+#: Words that say yes or no. "t" is what a contraction such as "can't"
+#: leaves after normalizing.
+_YES = frozenset({'yes', 'yeah', 'yep', 'yup', 'correct', 'absolutely',
+                  'definitely'})
+_NO = frozenset({'no', 'nope', 'not', 'never', 'cannot', 't'})
+_WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+             'saturday', 'sunday')
+
 
 def _refuse(status, provider, reason):
     """Audit a refused webhook with a fixed reason: no body, no ids from
@@ -68,7 +84,7 @@ def voice_callback(provider):
         return _refuse(401, adapter.name, 'bad signature')
     try:
         event = adapter.parse_event(raw)
-    except (ValueError, TypeError, AttributeError):
+    except ValueError:   # the protocol's malformed body; anything else is a bug
         return _refuse(400, adapter.name, 'malformed body')
 
     action = (ProposedAction.query.filter_by(
@@ -77,7 +93,13 @@ def voice_callback(provider):
     if action is None or not event.provider_ref:
         return _refuse(404, adapter.name, 'unbound')
     if not action.external_ref:
-        # The provider called back before the ref was stored. It retries.
+        # The provider called back before the ref was stored. It retries;
+        # each try leaves a row, so a retry that never lands is visible.
+        add_audit_event('update', resource_type='ProposedAction',
+                        resource_id=action.id, tenant_id=action.tenant_id,
+                        agent_id='voice:%s' % adapter.name, outcome='failure',
+                        detail='voice webhook deferred: ref not stored')
+        db.session.commit()
         return _error(409, 'Not ready')
     if action.external_ref != event.provider_ref:
         return _refuse(404, adapter.name, 'unbound')
@@ -96,8 +118,12 @@ def voice_callback(provider):
     return jsonify({'ok': True}), 200
 
 
+def _tokens(text):
+    return re.findall(r'[a-z]+|[0-9]+', str(text).lower())
+
+
 def _norm(text):
-    return ' %s ' % re.sub(r'[^a-z0-9]+', ' ', str(text).lower()).strip()
+    return ' %s ' % ' '.join(_tokens(text))
 
 
 def _typed(kind, value):
@@ -106,17 +132,59 @@ def _typed(kind, value):
         return value
     if kind == 'datetime' and isinstance(value, str):
         try:
-            return datetime.fromisoformat(value).isoformat()
+            return datetime.fromisoformat(value)
         except ValueError:
             return None
     return None
 
 
+def _bool_carried(value, quote, turn):
+    """The quote says the value (a yes for true, a no for false), and the
+    turn it came from never says the other."""
+    want, other = (_YES, _NO) if value else (_NO, _YES)
+    return bool(want & set(_tokens(quote))) and not other & set(_tokens(turn))
+
+
+def _datetime_carried(value, quote):
+    """The quote names the value's hour (and minute, unless on the hour) in
+    digits, and its day: the weekday, or the day of the month as a second
+    number. A time said only in words carries nothing checkable."""
+    words = _tokens(quote)
+    hours = {str(value.hour), '%02d' % value.hour,
+             str(value.hour % 12 or 12)}
+    if value.minute and '%02d' % value.minute not in words:
+        return False
+    for i, word in enumerate(words):
+        if word in hours:   # this number as the hour; the day is another
+            rest = words[:i] + words[i + 1:]
+            if (_WEEKDAYS[value.weekday()] in rest
+                    or str(value.day) in rest):
+                return True
+    return False
+
+
+def _carried(value, quote, turn):
+    if isinstance(value, bool):
+        return _bool_carried(value, quote, turn)
+    return _datetime_carried(value, quote)
+
+
+def _serialized(value):
+    return value if isinstance(value, bool) else value.isoformat()
+
+
 def typed_outcome(action, record):
-    """(confirmed, unconfirmed). A field is confirmed when its value has its
-    declared type and its quote is the callee's own words: a normalized,
-    whole-word substring of a callee turn. A quote of the agent's turn
-    confirms nothing. Only the sealed outcome field names are considered."""
+    """(confirmed, unconfirmed). Only the sealed outcome field names are
+    considered. A field is confirmed when all of these hold:
+    - its value has its declared type, and is rebuilt here, never echoed;
+    - its quote is the callee's own words: a normalized, whole-word
+      substring of a callee turn, so a quote of the agent's turn confirms
+      nothing;
+    - the quote carries the value: a yes or a no matching a boolean, with
+      no opposite in that turn; a datetime's hour and day in the quote.
+    Anything else is unconfirmed, which is the honest default. This checks
+    that the callee said words that state the value, not that the callee
+    was right or that the provider read the whole call correctly."""
     playbook = action.payload.get('playbook') or {}
     loaded = load_all().get(playbook.get('id'))
     types = dict(_COMMON_TYPES)
@@ -131,8 +199,9 @@ def typed_outcome(action, record):
         quote = extracted.get(name + '_quote')
         quote = _norm(quote) if isinstance(quote, str) else ''
         if value is not None and quote.strip() and any(
-                quote in turn for turn in callee):
-            confirmed[name] = value
+                quote in turn and _carried(value, quote, turn)
+                for turn in callee):
+            confirmed[name] = _serialized(value)
         else:
             unconfirmed.append(name)
     return confirmed, unconfirmed
@@ -157,8 +226,8 @@ def call_outcome(action_id):
     if record is None:
         return _error(404, 'No call record')
     confirmed, unconfirmed = typed_outcome(action, record)
-    flags = {k: v for k, v in json.loads(record.flags_json).items()
-             if isinstance(v, bool)}
+    stored = json.loads(record.flags_json)
+    flags = {k: stored[k] for k in FLAGS if isinstance(stored.get(k), bool)}
     audit(tenant=tenant, event_type='read', resource_type='ProposedAction',
           resource_id=action.id, agent_id=request.headers.get('X-Agent-Id'),
           detail='call outcome read')

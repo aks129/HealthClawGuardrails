@@ -92,7 +92,16 @@ class FakeVoiceProvider:
         return equal(given, expected[SIGNATURE_HEADER])
 
     def parse_event(self, raw_body):
+        """A CallEvent, or ValueError for a body of the wrong shape."""
         data = json.loads(raw_body)
+        if not isinstance(data, dict):
+            raise ValueError('a webhook body is a JSON object')
+        try:
+            return self._event(data)
+        except (TypeError, AttributeError) as exc:
+            raise ValueError('malformed webhook body') from exc
+
+    def _event(self, data):
 
         def when(key):
             value = data.get(key)
