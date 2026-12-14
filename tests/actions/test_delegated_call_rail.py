@@ -15,6 +15,9 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   register without checking VOICE_PROVIDER       -> ..._unregistered_without_a_provider
   drop the production refusal in fake preflight  -> ..._fake_refuses_in_production
   drop the unique constraint on action_id        -> ..._terminal_event_is_recorded_once
+  drop the action-id binding in reconcile        -> ..._another_action_is_not_recorded
+  report a transport error as never sent         -> ..._is_outcome_unknown
+  hmac.compare_digest on the given signature     -> ..._its_own_signature_...
 """
 import json
 import time
@@ -258,6 +261,8 @@ def test_fake_verifies_its_own_signature_and_nothing_else(mode, monkeypatch):
     headers = provider.sign(body)
     assert provider.verify_webhook(headers, body)
     assert not provider.verify_webhook(headers, body + b' ')
+    forged = dict(headers, **{'x-fake-signature': '\u00e9' * 64})
+    assert not provider.verify_webhook(forged, body)   # refused, not raised
     monkeypatch.setenv(provider.signing_secret_env, '')
     assert not provider.verify_webhook(headers, body)
 

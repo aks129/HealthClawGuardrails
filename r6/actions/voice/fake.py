@@ -20,6 +20,7 @@ import uuid
 from datetime import datetime
 
 from r6.actions.voice import CallEvent, PlacedCall
+from r6.constant_time import equal
 
 SIGNATURE_HEADER = 'x-fake-signature'
 TIMESTAMP_HEADER = 'x-fake-timestamp'
@@ -85,7 +86,7 @@ class FakeVoiceProvider:
             if not ts.isdigit() or abs(time.time() - int(ts)) > TOLERANCE_S:
                 return False
         expected = self.sign(raw_body, timestamp=lowered.get(TIMESTAMP_HEADER))
-        return hmac.compare_digest(given, expected[SIGNATURE_HEADER])
+        return equal(given, expected[SIGNATURE_HEADER])
 
     def parse_event(self, raw_body):
         data = json.loads(raw_body)
