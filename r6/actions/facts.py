@@ -9,8 +9,9 @@ person's identity off a call.
 
 Written and read with the server-to-server secret and a tenant, nothing
 else. A tenant token of any scope is refused on both, before anything is
-read, stored or audited: an agent never sees these values, and never sets
-them.
+read or stored: an agent never sees these values, and never sets them. The
+refusal itself is audited, under the kernel's per-client budget, with a
+fixed detail that names no key and no value (#1131).
 
 What the engine knows is what the secret's holder tells it. It does not
 see the person type or tick anything: `attested_at` records when the
@@ -40,6 +41,10 @@ _ID = re.compile(r'[A-Za-z0-9-]{1,30}')
 # An insurer's name as printed on a card.
 _PAYER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,'&()/-]{0,79}")
 _EARLIEST_BIRTH_YEAR = 1900
+
+#: Audit details for a call refused for lacking the secret. Fixed.
+WRITE_REFUSED = 'facts write refused; reason=no-secret'
+READ_REFUSED = 'facts read refused; reason=no-secret'
 
 
 def _is_name(value):
@@ -144,7 +149,7 @@ def _facts_or_errors(body, stored_keys):
 @actions_blueprint.route('/facts', methods=['PUT'])
 def attest_facts():
     """Store the facts a person typed and attested on a signed-in page."""
-    tenant, refusal = internal_only_preamble()
+    tenant, refusal = internal_only_preamble(WRITE_REFUSED)
     if refusal is not None:
         return refusal
     body, too_deep = json_body_within_depth()
@@ -182,7 +187,7 @@ def attest_facts():
 @actions_blueprint.route('/facts', methods=['GET'])
 def read_facts():
     """The person's facts, to prefill their own form. Secret only."""
-    tenant, refusal = internal_only_preamble()
+    tenant, refusal = internal_only_preamble(READ_REFUSED)
     if refusal is not None:
         return refusal
     stored = _tenant_facts(tenant.id)

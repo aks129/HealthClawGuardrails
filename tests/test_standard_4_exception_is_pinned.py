@@ -12,7 +12,9 @@ What this file checks, and all it checks:
   - the labels are (a) to (e), in order, and no others
   - each condition's own bullet still holds the phrases in `PHRASES`
   - the sentences around the list that limit it are still there
-  - standard 21, the development guide and CONTRIBUTING.md still point at it
+  - condition (e) names a refusal-audit test that exists
+  - standard 21 says the exception carries no carve-out from it
+  - the development guide and CONTRIBUTING.md still point at it
 
 It does not check any other wording in a condition, and it does not check
 that any PR meets a condition. The standard says the second itself, and that
@@ -49,14 +51,19 @@ PHRASES = [
     ("c", "names the model and table it claims under the exception"),
     ("c", "never an approval"),
     ("d", "without truncation or normalisation"),
-    ("e", "before the first real call"),
-    ("e", "is not deployed, or does not exist yet"),
-    ("e", "fails when a caller of its write appears in shipped code in this "
-          "repository"),
-    ("e", "callers outside it are unobserved"),
-    ("e", "asserts that it scanned a non-empty set of files"),
-    ("e", "is REQUEST_CHANGES until #1131 has merged"),
+    ("e", "leaves one AuditEvent"),
+    ("e", "a fixed detail with nothing from the request in it"),
+    ("e", "rows per client"),
+    ("e", "whatever tenant ids it names"),
+    ("e", "A malformed tenant id gets no row"),
+    ("e", "naming the test that fails when a refused call leaves no "
+          "AuditEvent"),
+    ("e", "refuses without writing that row is REQUEST_CHANGES"),
 ]
+
+# The test condition (e) names, which must exist where (e) says it is.
+REFUSAL_TEST = ("tests/actions/test_internal_secret_refusals_are_audited.py",
+                "test_a_refused_call_leaves_one_audit_event")
 
 
 def _fold(text: str) -> str:
@@ -131,12 +138,13 @@ def test_each_condition_keeps_its_phrase(label, phrase):
           -> red
       (c) "never an approval" -> "rarely an approval" -> red
       (d) drop "without truncation or normalisation" -> red
-      (e) "before the first real call" -> "soon" -> red
-      (e) "is not deployed, or does not exist yet" -> "is known" -> red
-      (e) "fails when a caller" -> "notes when a caller" -> red
-      (e) "are unobserved" -> "are rare" -> red
-      (e) "a non-empty set of files" -> "the files" -> red
-      (e) "REQUEST_CHANGES until #1131 has merged" -> "... is planned" -> red
+      (e) "leaves one AuditEvent" -> "may leave an AuditEvent" -> red
+      (e) drop "with nothing from the request in it" -> red
+      (e) "rows per client" -> "rows per tenant" -> red
+      (e) drop ", whatever tenant ids it names" -> red
+      (e) "gets no row" -> "gets a row" -> red
+      (e) "naming the test" -> "describing a test" -> red
+      (e) "is REQUEST_CHANGES" -> "is worth a comment" -> red
     """
     assert phrase in _fold(_condition(label)), (
         "condition (%s) of standard 4's exception no longer says %r"
@@ -153,6 +161,20 @@ def test_the_refusal_audit_condition_names_its_issue():
     title = re.match(r"   - \(e\) \*\*(.*?)\*\*", _condition("e"), re.DOTALL)
     assert title, "condition (e) has no bold title"
     assert "(#1131)" in title.group(1)
+
+
+def test_the_refusal_audit_condition_names_a_test_that_exists():
+    """MUTATION: rename the named test function, or name a file that does
+    not exist -> red.
+
+    A PR claims (e) by naming this test, so the standard must not name one
+    that has been renamed or deleted (catalogue §3).
+    """
+    path, name = REFUSAL_TEST
+    condition = _fold(_condition("e"))
+    assert "`%s` in `%s`" % (name, path) in condition
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert re.search(r"^def %s\(" % name, source, re.MULTILINE)
 
 
 def test_the_exception_names_the_stores_it_covers():
@@ -186,16 +208,18 @@ def test_the_standard_says_no_condition_is_checked_mechanically():
     assert "None of the five is checked mechanically" in _fold(_standard_4())
 
 
-def test_standard_21_points_at_the_exception():
-    """MUTATION: delete the carve-out sentence from standard 21 -> red.
+def test_standard_21_says_the_exception_has_no_carve_out():
+    """MUTATION: delete the sentence from standard 21, or restore "may merge
+    before its refusal audit" -> red.
 
-    Condition (e) lets a store merge before its refusal audit. Standard 21
-    says feature and hardening ship together, so it has to say where the one
-    carve-out lives or the two standards disagree.
+    Condition (e) once let a store merge before its refusal audit, and
+    standard 21 carried that carve-out. The audit exists now (#1131), so 21
+    has to say the carve-out is gone or the two standards disagree.
     """
     block = _fold(_item(21))
     assert "standard 4's exception" in block
-    assert "#1131" in block
+    assert "exists now (#1131)" in block
+    assert "may merge before its refusal audit" not in block
 
 
 def test_the_development_guide_points_at_the_exception():
