@@ -1,4 +1,4 @@
-"""The voice webhook and the two reads of a delegated call's record.
+"""The voice webhook and the outcome read of a delegated call.
 
 POST /r6/actions/voice-callback/<provider> is how a voice provider reports a
 call. It is signed: the adapter verifies the raw bytes and headers with a
@@ -8,21 +8,16 @@ reason and no body, since an unverified body is anyone's text. The event is
 bound to its action by both the provider's ref and the action id it was
 given, each non-empty, so one call's report cannot resolve another.
 
-Two reads, split by trust. A call's transcript is callee speech: untrusted
-input that may be written to steer a model.
-- /<id>/outcome takes a tenant-bound token, so the agent can read it. It
-  carries the disposition, the typed fields the callee's own words confirm
-  (see typed_outcome for what "confirm" checks), the names of the fields
-  that are not confirmed, and the flags. No string the callee spoke.
-- /<id>/call-record takes the internal secret: the transcript and quotes,
-  marked untrusted, meant for a page the person reads, never for a model.
-  No such page or relay exists in this repository yet, so nothing here
-  can show who holds the secret; the secret is the control until one
-  does. It is not passed through apply_redaction, which redacts FHIR
-  resources: a transcript is a call, not a record.
+A call's transcript is callee speech: untrusted input that may be written
+to steer a model. /<id>/outcome takes a tenant-bound token, so the agent
+can read it. It carries the disposition, the typed fields the callee's own
+words confirm (see typed_outcome for what "confirm" checks), the names of
+the fields that are not confirmed, and the flags. No string the callee
+spoke. Nothing here serves the transcript itself: a read of it waits for
+its caller and a redaction decision.
 
 Refusals go through the kernel's bounded refusal audit with no tenant:
-rows are capped per client. Both reads filter by the tenant on the
+rows are capped per client. The outcome read filters by the tenant on the
 request. The webhook takes its tenant from the stored action, as the
 sibling callback/<provider> route does.
 
@@ -49,7 +44,6 @@ from r6.access import (Scope, audit, audit_unattributed_refusal,
                        require_grant)
 from r6.actions import voice
 from r6.actions.call_records import CallRecord, record_terminal_event
-from r6.actions.contacts import internal_only_preamble
 from r6.actions.models import ProposedAction
 from r6.actions.playbooks import load_all
 from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
@@ -374,7 +368,8 @@ def call_outcome(action_id):
     action, record = _record_or_404(tenant, action_id)
     if record is None:
         # Deliberately unaudited, like the other tenant-token reads here: a
-        # miss returns nothing, carries no PHI, and the id is not stored.
+        # miss writes no row and its body names nothing stored
+        # (test_a_miss_is_unaudited_and_names_nothing).
         return _error(404, 'No call record')
     stored = _stored(record)
     if stored is None:
@@ -395,31 +390,3 @@ def call_outcome(action_id):
                     'confirmed': confirmed, 'unconfirmed': unconfirmed,
                     'flags': flags})
 
-
-@actions_blueprint.route('/<action_id>/call-record', methods=['GET'])
-def call_record(action_id):
-    # A refusal writes one bounded row with a fixed detail (#1131).
-    tenant, refusal = internal_only_preamble(
-        'call record read refused; reason=no-secret')
-    if refusal is not None:
-        return refusal
-    action, record = _record_or_404(tenant, action_id)
-    if record is None:
-        # Deliberately unaudited, like the other tenant-token reads here: a
-        # miss returns nothing, carries no PHI, and the id is not stored.
-        return _error(404, 'No call record')
-    stored = _stored(record)
-    if stored is None:
-        return _unreadable(tenant, action, 'call record')
-    extracted, turns, _flags = stored
-    audit(tenant=tenant, event_type='read', resource_type='ProposedAction',
-          resource_id=action.id, agent_id='internal-secret',
-          detail='call record read')
-    db.session.commit()
-    return jsonify({
-        'action_id': action.id, 'disposition': record.disposition,
-        'untrusted': True,
-        'transcript': [{'role': role, 'text': text} for role, text in turns],
-        'quotes': {k[:-len('_quote')]: v for k, v in extracted.items()
-                   if k.endswith('_quote')},
-    })

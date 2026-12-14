@@ -28,15 +28,13 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop the datetime hour check         -> ..._datetime_quote_must_carry_the_value
   pass flags_json keys through         -> ..._flags_are_a_fixed_set
   drop the audit on /outcome           -> ..._outcome_carries_no_callee_string
-  drop the audit on /call-record       -> ..._call_record_needs_the_internal_secret
-  accept a tenant token on /call-record -> ..._call_record_needs_the_internal_secret
   write refusals unbounded              -> ..._audited_under_the_client_budget
   ignore transition_action's result     -> ..._settled_action_is_not_advanced, ..._duplicate_...
   accept a 12-hour hour without am/pm   -> ..._datetime_quote_must_carry_the_value
   treat 10 to 12 as 24-hour forms       -> ..._datetime_quote_must_carry_the_value
   drop the minute-token consumption     -> ..._datetime_quote_must_carry_the_value
   drop the minute comparison (on the hour and off it) -> ..._datetime_quote_must_carry_the_value
-  drop the tenant filter in the reads   -> ..._both_reads_are_scoped_to_the_tenant
+  drop the tenant filter in the reads   -> ..._outcome_read_is_scoped_to_the_tenant
   read stored JSON without checking it  -> ..._unreadable_stored_record_fails_closed
   evaluate despite a playbook mismatch  -> ..._outcome_says_which_case_applies
   report no fields as evaluated         -> ..._outcome_says_which_case_applies
@@ -45,25 +43,25 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   take the tenant from the body, not the row -> ..._another_tenant_..., ..._no_tenant_...
   drop the tenant cross-check           -> ..._another_tenant_..., ..._no_tenant_..., ..._before_the_deferral
   cross-check the tenant after the deferral -> ..._mismatched_tenant_is_refused_before_the_deferral
-  label the call-record read account-holder -> ..._call_record_needs_the_internal_secret
   leave the tenant out of place_call    -> test_delegated_call_rail ..._exactly_the_sealed_fields
-  drop the refusal audit on /call-record -> ..._refused_call_record_read_...
   accept a negation as a no             -> ..._bool_quote_must_carry_the_value
   drop negations from the turn check    -> ..._bool_quote_must_carry_the_value
   drop the success-path audit row       -> ..._terminal_event_leaves_a_phi_free_audit_event
-  stub COMMON_OUTCOME, change a copied type -> ..._common_types_agree_with_their_owner
-  stub verdict_state, change NEVER_COMPLETES -> ..._verdict_state_agrees_with_its_owner
-  define verdict_state in another module (the ast branch) -> ..._verdict_state_agrees_with_its_owner
-Controls that must stay green: COMMON_OUTCOME or verdict_state stubbed in
-with the copy unchanged, and "def verdict_state" only in a comment.
-  move OWNERS_DUE into the past         -> both ..._agree_with_their_owner / its_owner
+  audit the 404 miss                    -> ..._a_miss_is_unaudited_and_names_nothing
+  echo the action id in the 404         -> ..._a_miss_is_unaudited_and_names_nothing
+  land COMMON_OUTCOME beside the copy   -> ..._common_types_copy_does_not_outlive_its_owner
+  define the common types again elsewhere -> ..._common_types_copy_does_not_outlive_its_owner
+  land state.verdict_state beside the copy -> ..._verdict_state_copy_does_not_outlive_its_owner
+  define verdict_state in another module -> ..._verdict_state_copy_does_not_outlive_its_owner
+  point the scan at an empty directory  -> both ..._does_not_outlive_its_owner
+  drop the issue number from a copy     -> ..._each_copy_names_the_issue_that_folds_it
   drop a field from the copied types    -> ..._common_types_name_the_playbook_fields
-  put the action id in the refusal detail -> ..._refused_call_record_read_...
+Control that must stay green: "def verdict_state" only in a comment.
 """
 import ast
 import json
 import time
-from datetime import date, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -80,7 +78,6 @@ from r6.stepup import generate_step_up_token
 from tests.actions.test_delegated_call_rail import SENTINEL, TENANT, _row
 
 URL = '/r6/actions/voice-callback/fake'
-INTERNAL = 'voice-webhook-internal-secret'
 MODES = ['timestamped-hmac', 'shared-secret']
 
 
@@ -501,49 +498,6 @@ def test_outcome_needs_a_tenant_token(client, fake):
     assert resp.status_code == 401
 
 
-def test_call_record_needs_the_internal_secret(client, fake, monkeypatch):
-    monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', INTERNAL)
-    action_id = _recorded(client, fake, extracted={'notes': SENTINEL},
-                          turns=[['callee', SENTINEL]])
-    path = '/r6/actions/%s/call-record' % action_id
-    assert client.get(path, headers=_tenant_token()).status_code == 403
-    resp = client.get(path, headers={'X-Tenant-Id': TENANT,
-                                     'X-Internal-Secret': INTERNAL})
-    assert resp.status_code == 200
-    body = resp.get_json()
-    assert body['untrusted'] is True
-    assert body['transcript'] == [{'role': 'callee', 'text': SENTINEL}]
-    assert any(d == 'call record read' for d in _details())
-    assert not any(SENTINEL in d for d in _details())
-    # What was observed is the internal secret, not who presented it.
-    read = AuditEventRecord.query.filter_by(detail='call record read').one()
-    assert read.agent_id == 'internal-secret'
-
-
-def test_a_refused_call_record_read_leaves_one_audit_event(client, fake,
-                                                           monkeypatch):
-    """A tenant token sent to the secret-only read is refused and leaves
-    one row: outcome failure, a fixed detail, nothing from the request."""
-    monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', INTERNAL)
-    action_id = _recorded(client, fake, extracted={}, turns=[])
-    token = generate_step_up_token(TENANT)
-    agent = 'agent-sentinel-5150'
-    before = {r.id for r in AuditEventRecord.query.all()}
-    resp = client.get('/r6/actions/%s/call-record' % action_id, headers={
-        'X-Tenant-Id': TENANT, 'X-Step-Up-Token': token,
-        'Authorization': 'Bearer ' + token, 'X-Agent-Id': agent})
-    assert resp.status_code == 403
-    db.session.expire_all()
-    new = [r for r in AuditEventRecord.query.all() if r.id not in before]
-    assert len(new) == 1, [r.detail for r in new]
-    row = new[0]
-    assert (row.tenant_id, row.event_type, row.outcome, row.detail) == (
-        TENANT, 'read', 'failure', 'call record read refused; reason=no-secret')
-    assert row.resource_id is None
-    stored = ' '.join(str(value) for value in vars(row).values())
-    assert not [s for s in (action_id, token, agent) if s in stored]
-
-
 # --- refusals are bounded; a settled action is not moved -------------------
 
 def test_refused_webhooks_are_audited_under_the_client_budget(client, fake,
@@ -587,31 +541,44 @@ def test_terminal_event_for_a_settled_action_is_not_advanced(client, fake):
 OTHER = 'voice-other-tenant'
 
 
-def test_both_reads_are_scoped_to_the_tenant(client, fake, monkeypatch):
-    monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', INTERNAL)
+def test_the_outcome_read_is_scoped_to_the_tenant(client, fake):
     action_id = _recorded(client, fake, extracted={}, turns=[])
     outcome = client.get('/r6/actions/%s/outcome' % action_id, headers={
         'X-Tenant-Id': OTHER,
         'X-Step-Up-Token': generate_step_up_token(OTHER)})
-    record = client.get('/r6/actions/%s/call-record' % action_id, headers={
-        'X-Tenant-Id': OTHER, 'X-Internal-Secret': INTERNAL})
-    assert (outcome.status_code, record.status_code) == (404, 404)
+    assert outcome.status_code == 404
 
 
-def test_unreadable_stored_record_fails_closed(client, fake, monkeypatch):
-    monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', INTERNAL)
+@pytest.mark.parametrize('which', ['other-tenant', 'no-such-action'])
+def test_a_miss_is_unaudited_and_names_nothing(client, fake, which):
+    """The 404 is deliberately unaudited: it writes no row, and its body
+    carries nothing stored, neither the action id nor any call text."""
+    action_id = _recorded(client, fake,
+                          extracted={'notes': SENTINEL},
+                          turns=[['callee', SENTINEL]])
+    tenant, path_id = ((OTHER, action_id) if which == 'other-tenant'
+                       else (TENANT, 'act-missing'))
+    before = AuditEventRecord.query.count()
+    resp = client.get('/r6/actions/%s/outcome' % path_id, headers={
+        'X-Tenant-Id': tenant,
+        'X-Step-Up-Token': generate_step_up_token(tenant)})
+    assert resp.status_code == 404
+    db.session.expire_all()
+    assert AuditEventRecord.query.count() == before
+    text = resp.get_data(as_text=True)
+    assert SENTINEL not in text and action_id not in text
+
+
+def test_unreadable_stored_record_fails_closed(client, fake):
     action_id = _recorded(client, fake, extracted={}, turns=[])
     CallRecord.query.filter_by(action_id=action_id).update(
         {'transcript_json': '[["callee"]]', 'outcome_json': '[1]'})
     db.session.commit()
-    outcome = client.get('/r6/actions/%s/outcome' % action_id,
-                         headers=_tenant_token())
-    record = client.get('/r6/actions/%s/call-record' % action_id, headers={
-        'X-Tenant-Id': TENANT, 'X-Internal-Secret': INTERNAL})
-    for resp in (outcome, record):
-        assert resp.status_code == 422
-        assert resp.get_json() == {
-            'error': 'The call record could not be read'}
+    resp = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token())
+    assert resp.status_code == 422
+    assert resp.get_json() == {'error': 'The call record could not be read'}
+    assert 'call outcome read refused; reason=unreadable' in _details()
 
 
 def _row_with(payload):
@@ -690,17 +657,45 @@ def test_aware_value_is_read_in_the_callee_zone(client, fake):
     assert body['confirmed'] == {'answer_time': '2026-12-15T15:00:00-05:00'}
 
 
-#: The owners of the two copies below are due by this day. Past it, a guard
-#: whose owner is still missing fails rather than skips, so a copy cannot
-#: outlive its owner landing under another name.
-OWNERS_DUE = date(2027, 2, 15)
+#: The scan below reads every module under r6/. Fewer than this many parsed
+#: means it read the wrong place, and a scan of nothing finds no owner.
+SCAN_FLOOR = 100
+R6 = Path(__file__).resolve().parents[2] / 'r6'
 
 
-def _owner_missing(issue):
-    if date.today() > OWNERS_DUE:
-        pytest.fail('%s: the owner has not landed by %s. Point this guard at '
-                    'it, or move OWNERS_DUE with a reason.' % (issue, OWNERS_DUE))
-    pytest.skip('owner has not landed (%s)' % issue)
+def _defining(root, match):
+    """(paths parsed, paths with a node `match` accepts), by an ast walk."""
+    parsed, found = [], set()
+    for path in sorted(root.rglob('*.py')):
+        tree = ast.parse(path.read_text())
+        parsed.append(path.resolve())
+        if any(match(node) for node in ast.walk(tree)):
+            found.add(path.resolve())
+    return parsed, found
+
+
+def _common_types_dict(node):
+    return isinstance(node, ast.Dict) and any(
+        isinstance(k, ast.Constant) and k.value == 'callee_advised_urgent_care'
+        for k in node.keys)
+
+
+def _verdict_state_def(node):
+    return isinstance(node, ast.FunctionDef) and node.name == 'verdict_state'
+
+
+# The copies below are temporary. These guards are a ratchet, not a clock:
+# each passes while its copy is the only definition in r6/, and fails as
+# soon as the owner lands, under its expected name or any other, so the
+# copy is folded in rather than left beside it.
+
+def test_each_copy_names_the_issue_that_folds_it():
+    from r6.actions import call_routes, verdicts
+    lines = Path(call_routes.__file__).read_text().splitlines()
+    at = next(i for i, line in enumerate(lines)
+              if line.startswith('_COMMON_TYPES = '))
+    assert '#1258' in lines[at - 1]
+    assert '#1251' in verdicts.__doc__ and '#1256' in verdicts.__doc__
 
 
 def test_copied_common_types_name_the_playbook_fields():
@@ -710,33 +705,29 @@ def test_copied_common_types_name_the_playbook_fields():
     assert tuple(_COMMON_TYPES) == playbooks.COMMON_OUTCOME_FIELDS
 
 
-def test_copied_common_types_agree_with_their_owner():
-    """#1258: the playbook module will own these types."""
-    from r6.actions import playbooks
-    from r6.actions.call_routes import _COMMON_TYPES
-    owner = getattr(playbooks, 'COMMON_OUTCOME', None)
-    if owner is None:
-        _owner_missing('#1258')
-    assert _COMMON_TYPES == {name: kind for name, (kind, _values)
-                             in owner.items()}
+def test_the_common_types_copy_does_not_outlive_its_owner():
+    """#1258: once the playbook module owns the types, fold this copy in."""
+    from r6.actions import call_routes, playbooks
+    assert not hasattr(playbooks, 'COMMON_OUTCOME'), (
+        '#1258 landed: replace _COMMON_TYPES with playbooks.COMMON_OUTCOME '
+        'and delete this guard')
+    copy = Path(call_routes.__file__).resolve()
+    parsed, found = _defining(R6, _common_types_dict)
+    assert len(parsed) > SCAN_FLOOR and copy in found, (len(parsed), found)
+    assert found == {copy}, (
+        'the common outcome types are defined again; fold the copy into '
+        'the owner (#1258): %s' % sorted(map(str, found - {copy})))
 
 
-def test_copied_verdict_state_agrees_with_its_owner():
-    """#1256: the state module will own verdict_state. A definition anywhere
-    else in r6/ means it landed under another name, which fails at once."""
+def test_the_verdict_state_copy_does_not_outlive_its_owner():
+    """#1256: once r6.actions.state owns verdict_state, fold this copy in."""
     from r6.actions import state, verdicts
-    if not hasattr(state, 'verdict_state'):
-        root = Path(verdicts.__file__).resolve().parents[1]
-        elsewhere = [str(p) for p in root.rglob('*.py')
-                     if p.name != 'verdicts.py' and any(
-                         isinstance(node, ast.FunctionDef)
-                         and node.name == 'verdict_state'
-                         for node in ast.walk(ast.parse(p.read_text())))]
-        assert not elsewhere, ('verdict_state landed outside r6.actions.state;'
-                               ' point this guard at it: %s' % elsewhere)
-        _owner_missing('#1256')
-    assert state.NEVER_COMPLETES == verdicts.NEVER_COMPLETES
-    for kind in ('delegated-call', 'sms'):
-        for status in ('completed', 'needs_review', 'failed'):
-            assert (state.verdict_state(kind, status)
-                    == verdicts.verdict_state(kind, status))
+    assert not hasattr(state, 'verdict_state'), (
+        '#1251 landed: use state.verdict_state, delete r6/actions/verdicts.py '
+        'and this guard (#1256)')
+    copy = Path(verdicts.__file__).resolve()
+    parsed, found = _defining(R6, _verdict_state_def)
+    assert len(parsed) > SCAN_FLOOR and copy in found, (len(parsed), found)
+    assert found == {copy}, (
+        'verdict_state is defined again; fold the copy into it (#1256): %s'
+        % sorted(map(str, found - {copy})))

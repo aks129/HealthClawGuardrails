@@ -746,7 +746,6 @@ KNOWN_GET_MUTATORS = {
     "actions.list_contacts": "audits the read in its own commit; writes nothing else",
     "actions.read_facts": "audits the read in its own commit; writes nothing else",
     "actions.call_outcome": "audits the read in its own commit; writes nothing else",
-    "actions.call_record": "audits the read in its own commit; writes nothing else",
 }
 
 
