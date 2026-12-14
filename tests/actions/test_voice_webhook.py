@@ -308,10 +308,11 @@ def test_outcome_carries_no_callee_string(client, fake):
         'answer_time': '2026-12-15T15:00:00',
         'answer_time_quote': 'Tuesday at 3pm',
         'business_confirmed': True,
-        'business_confirmed_quote': 'Open at 3pm',   # the agent said it
+        'business_confirmed_quote': 'the clinic, yes',   # the agent said it
         'reached': SENTINEL, 'reached_quote': SENTINEL,
         'notes': SENTINEL, SENTINEL: True,
-    }, turns=[['agent', 'Hi, this is an AI assistant. Open at 3pm?'],
+    }, turns=[['agent', 'Hi, this is an AI assistant. Am I speaking with '
+                        'the clinic, yes?'],
               ['callee', 'Yes, we are open! Come by Tuesday at 3pm. '
                + SENTINEL]])
     resp = client.get('/r6/actions/%s/outcome' % action_id,
