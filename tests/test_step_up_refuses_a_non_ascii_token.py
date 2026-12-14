@@ -143,6 +143,8 @@ ROWS = [
         'POST', '/r6/actions/no-such-action/review', 401, body={}),
     Row('actions-contacts-list', 'r6/actions/contacts.py:list_contacts',
         'GET', '/r6/actions/contacts', 401),
+    Row('actions-call-outcome', 'r6/actions/call_routes.py:call_outcome',
+        'GET', '/r6/actions/no-such-action/outcome', 401),
     # #1217. The grant is checked before the body is parsed.
     Row('smbp-enroll', 'r6/smbp/routes.py:enroll',
         'POST', '/r6/smbp/enroll', 401,

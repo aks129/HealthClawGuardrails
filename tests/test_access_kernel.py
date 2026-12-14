@@ -1824,6 +1824,11 @@ _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      # Its gate is the internal secret, so it has no step-up
                      # site.
                      'r6/actions/facts.py',
+                     # The voice webhook and a call record's two reads:
+                     # the outcome read asks require_grant, and both
+                     # reads audit through the kernel. A new module,
+                     # written against the kernel from the start.
+                     'r6/actions/call_routes.py',
                      # slice 10a: the four FHIR resource handlers (create,
                      # read, update, search) read the tenant through the
                      # kernel. This is the god module's FIRST kernel import

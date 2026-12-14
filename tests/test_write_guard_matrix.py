@@ -163,6 +163,7 @@ def _setup_fasten_connection(app):
 # PUT  /r6/actions/facts                   |  x  | x |    |    |    |  x   |  x   |  x
 # POST /r6/actions/<id>/review             |  x  | x |    | x  | x  |      |  x   |  x
 # POST /r6/actions/callback/<provider>     |     |   |    |    |    |  x   |  x   |  x
+# POST /r6/actions/voice-callback/<prov>   |     |   |    |    |    |  x   |  x   |  x
 # POST /fasten/webhook                     |     |   |    |    |    |  x   |  x   |  x
 # POST /fasten/connections                 |  x  | x |    |    |    |      |  x   |  x
 # POST /fasten/jobs/<id>/retry             |  x  | x |    | x  |    |      |  x   |  x  <- #912
@@ -489,6 +490,18 @@ MATRIX: tuple = (
              "(tests/actions/test_free_text_calls_cannot_dial.py).",
     ),
     Row(
+        id="actions-voice-callback",
+        method="POST", path="/r6/actions/voice-callback/fake",
+        endpoint="actions.voice_callback",
+        guards=frozenset({INTERNAL_SECRET, TENANT_FILTER, AUDIT}),
+        anon_refusal=(401,), internal_secret_status=401,
+        note="The secret is the adapter's webhook signature over the raw "
+             "body, read before anything parses it; never a query "
+             "parameter. Fail-closed when the signing secret is unset. "
+             "The action is bound by the provider's ref and the action id "
+             "together, and its tenant comes from the row.",
+    ),
+    Row(
         id="fasten-webhook",
         method="POST", path="/fasten/webhook", endpoint="fasten.webhook",
         guards=frozenset({INTERNAL_SECRET, TENANT_FILTER, AUDIT}),
@@ -711,6 +724,8 @@ KNOWN_GET_MUTATORS = {
     "shl.fetch_file": "SMART Health Link U flag: a GET by spec; spends one use, drops the ciphertext on the last, audits the read",
     "actions.list_contacts": "audits the read in its own commit; writes nothing else",
     "actions.read_facts": "audits the read in its own commit; writes nothing else",
+    "actions.call_outcome": "audits the read in its own commit; writes nothing else",
+    "actions.call_record": "audits the read in its own commit; writes nothing else",
 }
 
 
@@ -730,6 +745,8 @@ def secrets(monkeypatch):
     monkeypatch.setenv("ACTIONS_WEBHOOK_SECRET", MINT_SECRET)
     monkeypatch.setenv("SHC_WEBHOOK_SECRET", MINT_SECRET)
     monkeypatch.setenv("FASTEN_WEBHOOK_SECRET", MINT_SECRET)
+    monkeypatch.setenv("VOICE_PROVIDER", "fake")
+    monkeypatch.setenv("FAKE_VOICE_SIGNING_SECRET", MINT_SECRET)
     monkeypatch.delenv("FASTEN_ALLOW_UNSIGNED_WEBHOOKS", raising=False)
     return MINT_SECRET
 
