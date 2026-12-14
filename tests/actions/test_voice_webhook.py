@@ -56,6 +56,8 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   point the scan at an empty directory  -> both ..._does_not_outlive_its_owner
   drop the issue number from a copy     -> ..._each_copy_names_the_issue_that_folds_it
   drop a field from the copied types    -> ..._common_types_name_the_playbook_fields
+  check times and days in the quote only -> ..._datetime_quote_must_carry_the_value
+  write the provider's disposition as is -> ..._disposition_reaches_audit_only_as_a_fixed_word
 Control that must stay green: "def verdict_state" only in a comment.
 """
 import ast
@@ -336,6 +338,19 @@ def test_terminal_event_leaves_a_phi_free_audit_event(client, fake):
     assert not any(SENTINEL in d for d in _details())
 
 
+def test_a_provider_disposition_reaches_audit_only_as_a_fixed_word(client,
+                                                                     fake):
+    """The disposition in the audit detail is one of the fixed set. Free
+    text from the provider is written as the fallback word, never as is."""
+    action_id = _row(age=timedelta(minutes=1))
+    raw = _body(action_id, disposition='Spoke to Jane Roe; ' + SENTINEL)
+    assert _post(client, fake, raw).status_code == 200
+    row = AuditEventRecord.query.filter_by(resource_id=action_id,
+                                           outcome='success').one()
+    assert row.detail == 'call ended; disposition=unknown; duration_s=unknown'
+    assert not any(SENTINEL in d or 'Jane' in d for d in _details())
+
+
 # --- the two reads ---------------------------------------------------------
 
 def _recorded(client, fake, extracted, turns):
@@ -420,7 +435,7 @@ M15 = '2026-12-15T15:15:00'
 T3 = '2026-12-03T15:00:00'
 
 
-@pytest.mark.parametrize('value,quote,confirmed', [
+DATETIME_ROWS = [
     (PM, 'Tuesday at 3pm', True),
     (PM, 'Tuesday at 3 p.m.', True),
     (PM, 'Tuesday at 3 in the afternoon', True),
@@ -470,12 +485,25 @@ T3 = '2026-12-03T15:00:00'
     # day of the month reads as the day, whatever it counts.
     (PM, '3 pm, we have 15 people', True),
     (T3, '3 pm, 3 pm', True),             # the repeated 3 reads as the 3rd
-])
+    # The turn, not only the quote: an extractor that quotes the first half
+    # of a correction does not get it confirmed.
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, actually 4 pm.'),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm. Sorry, 3:30 pm.'),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, no wait, Wednesday.'),
+    (PM, '3 pm on the 15th', False, 'Wednesday, 3 pm on the 15th.'),
+    (PM, 'Tuesday at 3 pm', True, 'Yes, Tuesday at 3 pm works, see you.'),
+]
+
+
+@pytest.mark.parametrize('value,quote,confirmed,turn', [
+    row if len(row) == 4 else row + (None,) for row in DATETIME_ROWS])
 def test_datetime_quote_must_carry_the_value(client, fake, value, quote,
-                                             confirmed):
+                                             confirmed, turn):
+    """turn None wraps the quote in words that state no time or day."""
+    if turn is None:
+        turn = 'Sure, ' + quote + ', see you then.'
     body = _outcome(client, fake, {'answer_time': value,
-                                   'answer_time_quote': quote},
-                    ['Sure, ' + quote + ', see you then.'])
+                                   'answer_time_quote': quote}, [turn])
     assert ('answer_time' in body['confirmed']) is confirmed
     assert body['evaluation'] == 'evaluated'
 

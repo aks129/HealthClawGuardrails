@@ -230,7 +230,7 @@ def _meridiem_ok(value, words):
         said_am and not said_pm)
 
 
-def _datetime_carried(value, quote):
+def _datetime_carried(value, quote, turn):
     """The quote states the value's time and day, each token used once:
     - the hour in digits. 13 and up, or a zero-padded hour with a leading
       0 (03), stands alone as a 24-hour form. 1 to 12 are 12-hour forms
@@ -241,21 +241,27 @@ def _datetime_carried(value, quote):
       On the hour, a quote that names another minute (3:30) is refused;
     - the day: the weekday, or the day of the month as a number other than
       the hour and minute tokens;
-    - no other time: a quote that states two different times ("3 pm,
-      actually 4 pm") states neither.
+    - no other time and no other day in the whole callee turn, not only
+      the quote: a turn that states two different times ("3 pm, actually
+      4 pm") or names another weekday states neither, whichever half the
+      extractor quoted. This fails closed: a turn that also mentions an
+      unrelated time ("we open at 9 am") leaves the field unconfirmed.
     A time said only in words carries nothing checkable. The month and
     year are not checked: a quote of "Tuesday" or "the 15th" confirms the
     value's own day, whatever month the provider put on it."""
     words = _tokens(quote)
+    turn_words = _tokens(turn)
     hour = value.hour
     unambiguous = ({str(hour)} if hour >= 13
                    else {'%02d' % hour} if hour < 10 else set())
     hours = unambiguous | {str(hour % 12 or 12)}
-    for hour_word, minute_word in _times(words):
+    for hour_word, minute_word in _times(turn_words):
         if hour_word not in hours:
             return False   # another hour named, as in "3 pm, actually 4"
         if minute_word not in (None, '%02d' % value.minute):
             return False   # another minute, including 3:30 for 3:00
+    if (set(_WEEKDAYS) - {_WEEKDAYS[value.weekday()]}) & set(turn_words):
+        return False       # another day named, as in "no, Wednesday"
     for i, word in enumerate(words):
         if word not in hours or not (word in unambiguous
                                      or _meridiem_ok(value, words)):
@@ -275,7 +281,7 @@ def _datetime_carried(value, quote):
 def _carried(value, quote, turn):
     if isinstance(value, bool):
         return _bool_carried(value, quote, turn)
-    return _datetime_carried(value, quote)
+    return _datetime_carried(value, quote, turn)
 
 
 def _serialized(value):
