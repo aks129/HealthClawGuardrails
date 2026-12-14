@@ -14,7 +14,9 @@ harness — and its synthetic writes — on every hit; `?fresh=1` forces a new r
 
 import logging
 
-from flask import Response, jsonify, request
+from flask import Response, current_app, jsonify, redirect, request
+
+from deployment import STATEFUL_HOST, is_read_only
 
 from r6.conformance.snapshot import HarnessUnavailable, local_report
 
@@ -48,6 +50,19 @@ def _shields(report_dict):
 def register_conformance_routes(blueprint, deps):
     @blueprint.route("/$conformance", methods=["GET"])
     def conformance_selftest():
+        # The read-only host (healthclaw.io) refuses the harness's synthetic
+        # writes and has no audit table, so a run there grades F and answers
+        # 503 on every check: a measurement of the wrong deployment. The
+        # grade belongs to the stateful host, so send the caller there with
+        # the query string intact, the way the dashboard already reads its
+        # snapshot from STATEFUL_HOST (r6/conformance/snapshot.py).
+        if is_read_only(current_app.config):
+            query = request.query_string.decode()
+            target = STATEFUL_HOST + request.path + (f"?{query}" if query else "")
+            response = redirect(target, code=307)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
         fresh = request.args.get("fresh") in ("1", "true", "yes")
 
         # The run and its cache moved to r6/conformance/snapshot.py so the
