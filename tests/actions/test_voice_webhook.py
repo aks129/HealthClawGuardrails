@@ -42,8 +42,10 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   report no fields as evaluated         -> ..._outcome_says_which_case_applies
   drop the other-times check            -> ..._datetime_quote_must_carry_the_value
   skip the callee-zone normalisation    -> ..._aware_value_is_read_in_the_callee_zone
-  drop the signed tenant filter         -> ..._event_naming_another_tenant_changes_nothing
-  drop the tenant filter and its check  -> ..._event_naming_no_tenant_changes_nothing, ...another_tenant...
+  take the tenant from the body, not the row -> ..._another_tenant_..., ..._no_tenant_...
+  drop the tenant cross-check           -> ..._another_tenant_..., ..._no_tenant_..., ..._before_the_deferral
+  cross-check the tenant after the deferral -> ..._mismatched_tenant_is_refused_before_the_deferral
+  label the call-record read account-holder -> ..._call_record_needs_the_internal_secret
   leave the tenant out of place_call    -> test_delegated_call_rail ..._exactly_the_sealed_fields
   drop the refusal audit on /call-record -> ..._refused_call_record_read_...
   accept a negation as a no             -> ..._bool_quote_must_carry_the_value
@@ -51,11 +53,14 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop the success-path audit row       -> ..._terminal_event_leaves_a_phi_free_audit_event
   stub COMMON_OUTCOME, change a copied type -> ..._common_types_agree_with_their_owner
   stub verdict_state, change NEVER_COMPLETES -> ..._verdict_state_agrees_with_its_owner
-  define verdict_state in another module -> ..._verdict_state_agrees_with_its_owner
+  define verdict_state in another module (the ast branch) -> ..._verdict_state_agrees_with_its_owner
+Controls that must stay green: COMMON_OUTCOME or verdict_state stubbed in
+with the copy unchanged, and "def verdict_state" only in a comment.
   move OWNERS_DUE into the past         -> both ..._agree_with_their_owner / its_owner
   drop a field from the copied types    -> ..._common_types_name_the_playbook_fields
   put the action id in the refusal detail -> ..._refused_call_record_read_...
 """
+import ast
 import json
 import time
 from datetime import date, timedelta
@@ -415,6 +420,7 @@ T10 = '2026-12-15T10:00:00'
 T11 = '2026-12-15T11:00:00'
 T12 = '2026-12-15T12:00:00'
 M15 = '2026-12-15T15:15:00'
+T3 = '2026-12-03T15:00:00'
 
 
 @pytest.mark.parametrize('value,quote,confirmed', [
@@ -466,6 +472,7 @@ M15 = '2026-12-15T15:15:00'
     # Known limit, pinned so it stays visible: any number that equals the
     # day of the month reads as the day, whatever it counts.
     (PM, '3 pm, we have 15 people', True),
+    (T3, '3 pm, 3 pm', True),             # the repeated 3 reads as the 3rd
 ])
 def test_datetime_quote_must_carry_the_value(client, fake, value, quote,
                                              confirmed):
@@ -508,6 +515,9 @@ def test_call_record_needs_the_internal_secret(client, fake, monkeypatch):
     assert body['transcript'] == [{'role': 'callee', 'text': SENTINEL}]
     assert any(d == 'call record read' for d in _details())
     assert not any(SENTINEL in d for d in _details())
+    # What was observed is the internal secret, not who presented it.
+    read = AuditEventRecord.query.filter_by(detail='call record read').one()
+    assert read.agent_id == 'internal-secret'
 
 
 def test_a_refused_call_record_read_leaves_one_audit_event(client, fake,
@@ -642,13 +652,15 @@ def test_outcome_says_which_case_applies(client, fake, change, evaluation):
 # --- the signed tenant binds; the callee's zone; copies agree with owners --
 
 def test_event_naming_another_tenant_changes_nothing(client, fake):
-    """The tenant travels in the signed metadata; an event that names
-    another tenant for this action binds to nothing."""
+    """The action is found by id and ref, and its tenant is the stored row's.
+    The tenant in the signed body is only a cross-check: one that names
+    another tenant is refused with a fixed detail, and nothing changes."""
     action_id = _row(age=timedelta(minutes=1))
     resp = _post(client, fake, _body(action_id, tenant='voice-tenant-b'))
     assert resp.status_code == 404
     _unchanged(action_id)
-    assert any(d == 'voice webhook rejected: unbound' for d in _details())
+    assert _details().count('voice webhook rejected: tenant mismatch') == 1
+    assert not any('voice-tenant-b' in d for d in _details())
 
 
 def test_event_naming_no_tenant_changes_nothing(client, fake):
@@ -656,6 +668,17 @@ def test_event_naming_no_tenant_changes_nothing(client, fake):
     resp = _post(client, fake, _body(action_id, tenant=''))
     assert resp.status_code == 404
     _unchanged(action_id)
+    assert _details().count('voice webhook rejected: tenant mismatch') == 1
+
+
+def test_a_mismatched_tenant_is_refused_before_the_deferral(client, fake):
+    """A row whose ref is not stored yet answers 409 and audits on the row.
+    An event naming another tenant must not reach that branch, or it could
+    write rows onto someone else's action."""
+    action_id = _row(age=timedelta(minutes=1), ref='')
+    resp = _post(client, fake, _body(action_id, tenant='voice-tenant-b'))
+    assert resp.status_code == 404
+    assert not AuditEventRecord.query.filter_by(resource_id=action_id).count()
 
 
 def test_aware_value_is_read_in_the_callee_zone(client, fake):
@@ -705,8 +728,10 @@ def test_copied_verdict_state_agrees_with_its_owner():
     if not hasattr(state, 'verdict_state'):
         root = Path(verdicts.__file__).resolve().parents[1]
         elsewhere = [str(p) for p in root.rglob('*.py')
-                     if p.name != 'verdicts.py'
-                     and 'def verdict_state' in p.read_text()]
+                     if p.name != 'verdicts.py' and any(
+                         isinstance(node, ast.FunctionDef)
+                         and node.name == 'verdict_state'
+                         for node in ast.walk(ast.parse(p.read_text())))]
         assert not elsewhere, ('verdict_state landed outside r6.actions.state;'
                                ' point this guard at it: %s' % elsewhere)
         _owner_missing('#1256')

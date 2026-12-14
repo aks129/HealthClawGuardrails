@@ -22,17 +22,19 @@ input that may be written to steer a model.
   resources: a transcript is a call, not a record.
 
 Refusals go through the kernel's bounded refusal audit with no tenant:
-rows are capped per client. Every lookup filters by tenant. Both reads take
-it from the request. The webhook takes it from the signed body.
+rows are capped per client. Both reads filter by the tenant on the
+request. The webhook takes its tenant from the stored action, as the
+sibling callback/<provider> route does.
 
 The webhook's trust assumption: one signing secret serves every tenant,
 so the signature proves the provider sent the body, not whose call it
 was. The call was placed with {action_id, attempt_id, tenant_id} as
 metadata, and the provider returns that inside the signed body. The
-webhook finds the action by id, kind and that tenant, then cross-checks
-the provider's ref against the ref stored when the call was placed. A
-missing or mismatched tenant, id or ref binds to nothing and is refused
-as unbound.
+webhook finds the action by that id and its kind, requires the provider's
+ref to equal the ref stored when the call was placed, and from then on
+uses the row's tenant for every read and write. The tenant in the body is
+only a cross-check: empty or different from the row's, the event is
+refused with a fixed detail before anything is written.
 """
 import json
 import os
@@ -111,14 +113,17 @@ def voice_callback(provider):
     # One signing secret serves every tenant, so the signature says the
     # provider sent this, not for whom. A leaked secret therefore lets
     # anyone forge an event for any tenant whose action id and provider ref
-    # they know; the tenant, id and ref checks below bind an honest event,
+    # they know; the id, ref and tenant checks below bind an honest event,
     # they do not stop a holder of the secret. Rotate it on any suspicion.
+    # The tenant is the stored row's; the body's is only a cross-check, made
+    # before anything is written on the row.
     action = (ProposedAction.query.filter_by(
-        id=event.metadata_action_id, kind=KIND,
-        tenant_id=event.metadata_tenant_id).first()
-        if event.metadata_action_id and event.metadata_tenant_id else None)
+        id=event.metadata_action_id, kind=KIND).first()
+        if event.metadata_action_id else None)
     if action is None or not event.provider_ref:
         return _refuse(404, 'unbound')
+    if event.metadata_tenant_id != action.tenant_id:
+        return _refuse(404, 'tenant mismatch')
     if not action.external_ref:
         # The provider called back before the ref was stored. It retries;
         # each try leaves a row, so a retry that never lands is visible.
@@ -408,7 +413,7 @@ def call_record(action_id):
         return _unreadable(tenant, action, 'call record')
     extracted, turns, _flags = stored
     audit(tenant=tenant, event_type='read', resource_type='ProposedAction',
-          resource_id=action.id, agent_id='account-holder',
+          resource_id=action.id, agent_id='internal-secret',
           detail='call record read')
     db.session.commit()
     return jsonify({
