@@ -822,10 +822,9 @@ def test_the_scheduled_run_pins_the_flask_build_and_not_careagents():
     # `--expect-flask-sha` and a stale engine passes silently.
     assert 'EXPECT="--expect-flask-sha $TIP"' in WORKFLOW
     assert 'EXPECT="$EXPECT --expect-flask-sha $sha"' in WORKFLOW
-    # CareAgents is not built from this repository any more (#1111), so no
-    # commit of this main can match its build: pinning it here made the stale
-    # alarm fire on every run, current deploy or not, from 2026-11-05 on. Its
-    # release is tracked where it is built. Re-adding `--expect-sha` here would
+    # CareAgents is released on its own schedule (#1111): pinning its build to
+    # this main's last 24h made the stale alarm fire on every run, current
+    # deploy or not, from 2026-11-05 on. Re-adding `--expect-sha` here would
     # bring the permanent false alarm back.
     assert "--expect-sha" not in WORKFLOW.split("Check production", 1)[1] \
         .split("Strip ANSI", 1)[0]

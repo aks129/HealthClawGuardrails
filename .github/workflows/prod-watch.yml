@@ -71,11 +71,11 @@ jobs:
           # or anything merged in the last 24h still rolling out.
           #
           # CareAgents' build is deliberately NOT pinned here (#1111). It is
-          # no longer built from this repository, so no commit of this main
-          # can ever match it, and pinning it fired the stale alarm on every
-          # run from 2026-11-05 on, current deploy or not. Its release is tracked where it is
-          # built. The build marker still prints, informational, and every
-          # CareAgents liveness, readiness and worker check still runs.
+          # released on its own schedule, and pinning it to this main's last
+          # 24h fired the stale alarm on every run from 2026-11-05 on,
+          # current deploy or not. The build marker still prints,
+          # informational, and every CareAgents liveness, readiness and
+          # worker check still runs.
           EXPECT="--expect-flask-sha $TIP"
           for sha in $(git log --since=24.hours --format=%H origin/main); do
             EXPECT="$EXPECT --expect-flask-sha $sha"
