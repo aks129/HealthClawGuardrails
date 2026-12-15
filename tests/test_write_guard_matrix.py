@@ -36,6 +36,7 @@ import json
 import logging
 import pathlib
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -1229,7 +1230,8 @@ def test_internal_secret_row_refuses_a_wrong_secret(client, app, row, secrets):
 
     MUTATION: replace hmac.compare_digest with `provided == expected or not
     provided` in _internal_ingest_authorized / _internal_mint_authorized, or
-    delete the verify_webhook call in fasten.webhook.
+    delete the verify_webhook call in fasten.webhook, or have the fake voice
+    adapter return True in place of its signature comparison.
 
     A wrong secret is the sharper probe: a gate that only checks presence
     passes the anonymous test above and fails here.
@@ -1240,6 +1242,11 @@ def test_internal_secret_row_refuses_a_wrong_secret(client, app, row, secrets):
     path = concrete(row)
     if row.id == "actions-callback":
         path = f"{path}?secret=not-the-secret&action_id=guard-matrix-action"
+    if row.id == "actions-voice-callback":
+        # A wrong signature, not a missing one. The timestamp is fresh, so
+        # the signature comparison is what has to refuse it.
+        headers["x-fake-timestamp"] = str(int(time.time()))
+        headers["x-fake-signature"] = "0" * 64
     resp = call(client, row, headers=headers, path=path, app=app)
     assert resp.status_code == row.internal_secret_status, (
         f"{row.method} {row.path} answered {resp.status_code} to a wrong "

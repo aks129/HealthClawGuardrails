@@ -22,7 +22,8 @@ sentence is one of the ones checked here.
 
 The second exception, signed provider webhooks, is pinned the same way at
 the end of this file: its heading, conditions 1 to 5 and no others, each
-condition's phrases, the test condition 2 names, and standard 6's note.
+condition's phrases, the test condition 2 names, standard 6's note, and the
+pointers in the development guide and CONTRIBUTING.md.
 """
 
 from __future__ import annotations
@@ -351,3 +352,22 @@ def test_standard_6_carries_the_webhook_note():
     assert ("the row's tenant is used for every record and audit row "
             "written") in block
 
+
+def test_the_development_guide_points_at_the_webhook_exception():
+    """MUTATION: delete the second exception's bullet from
+    docs/development.md, or drop its limit on end states -> red."""
+    guide = DEVELOPMENT.read_text(encoding="utf-8")
+    start = guide.index("- A second written exception")
+    bullet = _fold(guide[start:guide.index("\n- **", start)])
+    assert "for signed provider webhooks" in bullet
+    assert "may move it to `needs_review` or `failed`" in bullet
+    assert "five conditions in standard 4 (and standard 6's note)" in bullet
+
+
+def test_contributing_points_at_the_webhook_exception():
+    """MUTATION: restore CONTRIBUTING.md's "One written exception" -> red."""
+    text = CONTRIBUTING.read_text(encoding="utf-8")
+    start = text.index("- **Writes require a step-up token.**")
+    bullet = _fold(text[start:text.index("\n- **", start + 1)])
+    assert "Two written exceptions to step-up" in bullet
+    assert "for signed provider webhooks" in bullet

@@ -3,10 +3,12 @@ adapter named by VOICE_PROVIDER (r6/actions/voice).
 
 The payload is the sealed call plan the person approved. execute() sends its
 number, first message, prompt, voicemail message, sealed outcome_schema (as
-given, never rebuilt) and duration limit, plus the opaque action and attempt
-ids, and nothing else: no tenant data, no re-rendered text. A call never
-ends completed. One that connected to anything ends needs_review; one that
-never connected ends failed.
+given, never rebuilt) and duration limit, plus the opaque action, attempt
+and tenant ids, and nothing else: no re-rendered text. So the provider does
+receive the tenant id. It returns it in the signed webhook, which refuses an
+event whose tenant is not the action's. A call never ends completed. One
+that connected to anything ends needs_review; one that never connected ends
+failed.
 
 Registered only when VOICE_PROVIDER is set, which it is not by default, so a
 server that has not chosen a provider has no rail for this kind and a

@@ -8,7 +8,11 @@ proposes them is a separate change.
 Every test names the mutation that turns it red; the harness that ran them
 asserts each replacement applies exactly once. Run with
 PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
-  1  add a tenant field to place_call's metadata  -> ..._exactly_the_sealed_fields
+  1  leave the tenant out of place_call's metadata -> ..._exactly_the_sealed_fields
+     (This row was "add a tenant field": the pin once kept the tenant id from
+     the provider. It moved on purpose when the webhook was added, which
+     refuses a signed event whose tenant is not the action's. The tenant id
+     is now sent, beside the sealed texts.)
   2  send '' instead of the voicemail message      -> ..._exactly_the_sealed_fields
   3  outcome = event.extracted in reconcile        -> ..._fixed_code_not_provider_text
   4  delete the call-ended audit write             -> ..._fixed_code_not_provider_text
