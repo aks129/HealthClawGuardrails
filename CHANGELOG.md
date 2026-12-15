@@ -7,6 +7,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Privacy policy: section 5 lists the two public provider directories a
+  search can be sent to, the NPPES NPI Registry and AINPI, and what is sent.
 - Engine: the run queue's routes (`/command-center/api/runs`) and tables,
   and the conversation tables, are registered by the core, not by
   `bundled_extensions.py`. An out-of-tree extension that still registers
