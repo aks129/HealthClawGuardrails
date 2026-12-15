@@ -16,7 +16,7 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   check the quote only, or the turn only -> ..._datetime_quote_must_carry_the_value
   leave astimezone outside the try       -> ..._value_no_zone_can_hold_is_not_quoted
   catch ValueError only                  -> ..._value_no_zone_can_hold_is_not_quoted
-  drop OSError from the zone lookup      -> ..._zone_name_that_is_a_directory_is_no_zone
+  drop OSError from the zone lookup      -> ..._zone_file_that_cannot_be_opened_...
   skip the callee-zone conversion        -> ..._aware_value_is_read_in_the_callee_zone
   drop the kind filter                   -> ..._another_kind_has_no_outcome
   drop the tenant filter                 -> ..._outcome_read_is_scoped_to_the_tenant
@@ -34,6 +34,7 @@ from datetime import timedelta
 import pytest
 
 from models import db
+from r6.actions import call_outcome
 from r6.actions.call_records import CallRecord
 from r6.actions.models import ProposedAction
 from r6.models import AuditEventRecord
@@ -102,6 +103,7 @@ def _outcome(client, fake, extracted, callee):
     (False, 'no', 'No, we are closed today.', True),
     (True, 'we', 'No, we are closed today.', False),       # no polarity
     (True, 'we', 'We are open today.', False),             # no polarity
+    (True, 'we are open', 'Yes, we are open today.', False),  # turn only
     (True, 'no', 'No, we are closed today.', False),       # contradicts
     (True, 'yes', 'Yes. Actually no, we are closed.', False),  # both said
     (False, 'nope', 'Nope, we are closed today.', True),
@@ -377,20 +379,18 @@ def test_a_value_no_zone_can_hold_is_not_quoted(client, fake, value):
     assert 'answer_time' in resp.get_json()['not_quoted']
 
 
-def test_a_zone_name_that_is_a_directory_is_no_zone(client, fake):
-    """ZoneInfo('America') opens a directory: an OSError, not a ValueError."""
-    from tests.actions.test_delegated_call_rail import _sealed_payload
-    payload = _sealed_payload()
-    payload['contact']['tz'] = 'America'
-    action_id = _row_with(payload)
-    raw = json.dumps({'provider_ref': 'fake_ref_1', 'action_id': action_id,
-                      'tenant_id': TENANT,
-                      'terminal': True, 'disposition': 'human',
-                      'turns': [], 'extracted': {}}).encode()
-    assert _post(client, fake, raw).status_code == 200
-    resp = client.get('/r6/actions/%s/outcome' % action_id,
-                      headers=_tenant_token())
-    assert resp.status_code == 200
+def test_a_zone_file_that_cannot_be_opened_is_no_zone(client, fake,
+                                                      monkeypatch):
+    """Some zone data answers a bad name such as "America", a directory,
+    with an OSError. Patched, because whether it does depends on the zone
+    data installed. The read still answers, with the value's own offset."""
+    def unreadable(name):
+        raise IsADirectoryError(name)
+    monkeypatch.setattr(call_outcome, 'ZoneInfo', unreadable)
+    body = _outcome(client, fake, {'answer_time': '2026-12-15T15:00:00-05:00',
+                                   'answer_time_quote': 'Tuesday at 3 pm'},
+                    ['Tuesday at 3 pm.'])
+    assert body['quoted'] == {'answer_time': '2026-12-15T15:00:00-05:00'}
 
 
 def test_an_action_of_another_kind_has_no_outcome(client, fake):
