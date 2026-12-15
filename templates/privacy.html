@@ -12,7 +12,11 @@
       <h1 class="legal__title">Privacy Policy</h1>
       <p class="legal__meta">
         <strong>HealthClaw Guardrails</strong> &middot; healthclaw.io &middot;
-        Effective: March 29, 2026 &middot; Last updated: November 26, 2026
+        Effective: March 29, 2026 &middot; Last updated: December 15, 2026
+      </p>
+      <p class="legal__meta">
+        Changes on December 15, 2026: section 5 now lists the NPPES NPI Registry, the federal directory used
+        to look up pharmacies, doctors and other providers, and says what a search sends to it.
       </p>
       <p class="legal__meta">
         Changes on November 26, 2026: sections 1, 5 and 7 now describe Vercel Web Analytics, which counts
@@ -186,6 +190,7 @@
         <li><strong>NLM Clinical Tables API</strong> — used by Curatr for ICD-10-CM code validation. No PHI is sent; only code values.</li>
         <li><strong>HL7 tx.fhir.org</strong> — used by Curatr for SNOMED CT / LOINC validation. No PHI is sent; only code values.</li>
         <li><strong>NLM RxNav API</strong> — used by Curatr for RxNorm drug code validation. No PHI is sent; only code values.</li>
+        <li><strong>NPPES NPI Registry</strong> — the federal government's public directory of health care providers, run by the Centers for Medicare &amp; Medicaid Services (CMS). When a pharmacy, doctor or other provider is looked up there, our server sends only the search: the name, state or ZIP code being searched, and the type of provider. It does not say who is searching, and nothing from your health records is added to it.</li>
         <li><strong>Vercel</strong> — hosts this site, and counts page views on the public information pages through Vercel Web Analytics. See <a href="#cookies">section 7</a>.</li>
         <li><strong>Fasten Health</strong> — if the Fasten Connect integration is enabled, patient-authorized FHIR exports flow through Fasten's infrastructure. Subject to <a href="https://www.fastenhealth.com/privacy" target="_blank" rel="noopener noreferrer">Fasten's Privacy Policy</a>.</li>
         <li><strong>Redis</strong> — used for session management and rate limiting when configured. Data remains within your infrastructure.</li>

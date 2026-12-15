@@ -19,8 +19,8 @@ from pathlib import Path
 PRIVACY = Path(__file__).resolve().parent.parent / "templates" / "privacy.html"
 DATE_RE = re.compile(r"Last updated: ([A-Z][a-z]+ \d{1,2}, \d{4})")
 
-PINNED_DATE = "November 26, 2026"
-PINNED_BODY_SHA = "bbb8ef6a847c93cb707f525fef00ac9d0a67ce0806a1a3816c6d14307bb81402"
+PINNED_DATE = "December 15, 2026"
+PINNED_BODY_SHA = "fa04dc8233cf9d9f10aa5c74e5bd1be0375a61d68d36d92fad920822a8742fdb"
 
 
 def _date_and_body_sha():
