@@ -2,7 +2,7 @@
 provider that places a phone call, so the rail itself names none.
 
 An adapter places a call with what place_call is given and nothing else: the
-number, the sealed texts, outcome schema and duration limit, and the opaque
+number, the sealed texts, outcome schema and duration limit, and the
 action, attempt and tenant ids. It verifies its provider's webhook over the
 raw bytes and headers, and reads a call back for reconcile. Which adapter
 runs is VOICE_PROVIDER, looked up in ADAPTERS; a name not in the map is no
@@ -81,7 +81,10 @@ class VoiceProvider(Protocol):
         list. Send it as given; never add to it. Raises
         r6.actions.rails._ProviderTransportError on a transport failure.
 
-        `metadata` is {action_id, attempt_id, tenant_id}, all opaque ids.
+        `metadata` is {action_id, attempt_id, tenant_id}. The first two
+        are random. A tenant id may be readable and may identify a person,
+        so only tenants with generated ids belong in
+        DELEGATED_CALLS_TENANTS; nothing here checks that.
         The adapter attaches it to the call and the provider must return
         it, unchanged, inside the signed webhook body; parse_event reads it
         back into metadata_action_id and metadata_tenant_id."""

@@ -719,9 +719,9 @@ _UNAUDITED_REFUSALS = {
 
 #: Refusals one client may have audited per window, before the one budget
 #: row: rendered step-up refusals and the callers of audit_refusal and
-#: audit_unattributed_refusal, one budget between them. A refusal is by definition unauthenticated, so mandatory audit
-#: is a storage write anyone can trigger; without a bound it is also an
-#: unbounded one. Reuses r6/rate_limit.check_rate_limit — Redis when
+#: audit_unattributed_refusal, one budget between them. A refusal is by
+#: definition unauthenticated, so mandatory audit is a storage write anyone
+#: can trigger; without a bound it is also an unbounded one. Reuses r6/rate_limit.check_rate_limit — Redis when
 #: REDIS_URL is set, the bounded in-memory store otherwise — rather than a
 #: second limiter. The request limiter alone does not bound it:
 #: smbp_blueprint and wearables_blueprint do not mount it. When the limiter

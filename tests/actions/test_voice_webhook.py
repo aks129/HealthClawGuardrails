@@ -2,44 +2,8 @@
 
 Every webhook is signed by the fake adapter, in either of its two shapes.
 
-Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
-  skip verify_webhook                  -> ..._bad_signature_..., ..._stale_...
-  drop the fake's timestamp tolerance  -> ..._stale_timestamp_is_refused
-  drop the fake's empty-secret refusal -> ..._unset_signing_secret_fails_closed
-  verify without the fake's preflight  -> ..._fake_webhook_is_refused_in_production, ..._unset_...
-  accept the secret as a query param   -> ..._secret_in_the_query_string_...
-  parse the body before verifying it   -> ..._bad_signature_..., ..._consumes_the_stream_...
-  verify re-serialized JSON            -> ..._checked_over_the_bytes_received
-  refuse an empty body before verify   -> ..._consumes_the_stream_...
-  put the body in the refusal audit    -> ..._bad_signature_...
-  catch AttributeError as malformed    -> ..._adapter_bug_is_not_a_client_error
-  drop the audit row on a 409          -> ..._empty_external_ref_changes_nothing
-  legacy skip-when-empty ref check     -> ..._empty_external_ref_..., ..._empty_provider_ref_...
-  drop the ref comparison              -> ..._ref_that_is_not_the_stored_one_...
-  drop the kind filter on the lookup   -> ..._action_of_another_kind_changes_nothing
-  answer an unknown provider unaudited -> ..._provider_other_than_the_configured_one_...
-  answer a malformed body unaudited    -> ..._malformed_body_is_a_client_error
-  answer a ref mismatch unaudited      -> ..._ref_that_is_not_the_stored_one_...
-  drop the fake's TypeError wrap       -> ..._malformed_body_is_a_client_error
-  drop OverflowError from that wrap    -> ..._malformed_body_is_a_client_error
-  drop the tenant from the UPDATE      -> ..._move_is_scoped_to_the_bound_tenant
-  read the tenant again after a commit -> ..._move_is_scoped_to_the_bound_tenant
-  keep the record of a row that left   -> ..._move_is_scoped_to_the_bound_tenant
-  drop the action from that delete     -> ..._move_is_scoped_to_the_bound_tenant
-  drop the tenant from that delete     -> ..._cleanup_leaves_another_tenants_record
-  drop the closed-tenant check         -> ..._no_call_text_in_a_closed_tenant[True]
-  drop the fake's timestamp length bound -> ..._oversized_timestamp_is_refused
-  map voicemail to failed              -> ..._disposition_sets_the_end_state
-  bypass verdict_state                 -> ..._provider_completed_needs_review
-  drop the unique constraint           -> ..._duplicate_terminal_webhook_...
-  write refusals unbounded             -> ..._audited_under_the_client_budget
-  ignore transition_action's result     -> ..._settled_action_is_not_advanced, ..._duplicate_...
-  take the tenant from the body, not the row -> ..._another_tenant_..., ..._no_tenant_...
-  drop the tenant cross-check           -> ..._another_tenant_..., ..._no_tenant_..., ..._before_the_deferral
-  cross-check the tenant after the deferral -> ..._mismatched_tenant_is_refused_before_the_deferral
-  leave the tenant out of place_call    -> test_delegated_call_rail ..._exactly_the_sealed_fields
-  drop the success-path audit row       -> ..._terminal_event_leaves_a_phi_free_audit_event
-  write the provider's disposition as is -> ..._disposition_reaches_audit_only_as_a_fixed_word
+The mutations each test catches are the table in the description of #1249,
+which added this file. They are not listed again here, so there is one list.
 """
 import json
 import time
