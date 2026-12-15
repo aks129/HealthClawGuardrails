@@ -31,7 +31,7 @@ from flask import jsonify, request
 from models import db
 from r6.access import audit_unattributed_refusal
 from r6.actions import voice
-from r6.actions.call_records import record_terminal_event
+from r6.actions.call_records import CallRecord, record_terminal_event
 from r6.actions.models import ProposedAction
 from r6.actions.routes import _error, actions_blueprint
 from r6.actions.state import transition_action, verdict_state
@@ -118,7 +118,12 @@ def voice_callback(provider):
     # is not a 409.
     settled = ProposedAction.query.filter_by(
         id=action_id, tenant_id=tenant_id).first()
-    if settled is None:   # no longer this tenant's row, purged for example
+    if settled is None:
+        # No longer this tenant's row, purged for example. The record stored
+        # above would outlive the purge, so it goes too.
+        CallRecord.query.filter_by(
+            action_id=action_id, tenant_id=tenant_id).delete()
+        db.session.commit()
         return _refuse(404, 'unbound')
     status = settled.status
     add_audit_event('update', resource_type='ProposedAction',

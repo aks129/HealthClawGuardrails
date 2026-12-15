@@ -26,6 +26,7 @@ from r6.constant_time import equal
 SIGNATURE_HEADER = 'x-fake-signature'
 TIMESTAMP_HEADER = 'x-fake-timestamp'
 TOLERANCE_S = 300
+MAX_TIMESTAMP_DIGITS = 12
 
 
 class FakeVoiceProvider:
@@ -86,7 +87,10 @@ class FakeVoiceProvider:
         given = lowered.get(SIGNATURE_HEADER, '')
         if self.signature_mode == 'timestamped-hmac':
             ts = lowered.get(TIMESTAMP_HEADER, '')
-            if not (ts.isascii() and ts.isdigit()) or abs(time.time() - int(ts)) > TOLERANCE_S:
+            # The length first: int() and the subtraction raise on a huge one.
+            if (len(ts) > MAX_TIMESTAMP_DIGITS
+                    or not (ts.isascii() and ts.isdigit())
+                    or abs(time.time() - int(ts)) > TOLERANCE_S):
                 return False
         expected = self.sign(raw_body, timestamp=lowered.get(TIMESTAMP_HEADER))
         return equal(given, expected[SIGNATURE_HEADER])
@@ -98,7 +102,7 @@ class FakeVoiceProvider:
             raise ValueError('a webhook body is a JSON object')
         try:
             return self._event(data)
-        except (TypeError, AttributeError, OverflowError) as exc:
+        except (TypeError, OverflowError) as exc:
             raise ValueError('malformed webhook body') from exc
 
     def _event(self, data):

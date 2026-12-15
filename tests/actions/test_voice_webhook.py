@@ -24,6 +24,11 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop OverflowError from that wrap    -> ..._malformed_body_is_a_client_error
   drop the tenant from the UPDATE      -> ..._move_is_scoped_to_the_bound_tenant
   read the tenant again after a commit -> ..._move_is_scoped_to_the_bound_tenant
+  keep the record of a row that left   -> ..._move_is_scoped_to_the_bound_tenant
+  drop the action from that delete     -> ..._move_is_scoped_to_the_bound_tenant
+  drop the tenant from that delete     -> ..._cleanup_leaves_another_tenants_record
+  drop the closed-tenant check         -> ..._no_call_text_in_a_closed_tenant[True]
+  drop the fake's timestamp length bound -> ..._oversized_timestamp_is_refused
   map voicemail to failed              -> ..._disposition_sets_the_end_state
   bypass verdict_state                 -> ..._provider_completed_needs_review
   drop the unique constraint           -> ..._duplicate_terminal_webhook_...
@@ -50,7 +55,9 @@ from r6.actions.events import ActionEvent
 from r6.actions.models import ProposedAction
 from r6.actions.voice.fake import FakeVoiceProvider
 from r6.models import AuditEventRecord
-from tests.actions.test_delegated_call_rail import SENTINEL, TENANT, _row
+from tests.actions.test_delegated_call_rail import (SENTINEL, TENANT,
+                                                    _assert_call_text_stored,
+                                                    _close_tenant, _row)
 
 URL = '/r6/actions/voice-callback/fake'
 MODES = ['timestamped-hmac', 'shared-secret']
@@ -130,6 +137,18 @@ def test_stale_timestamp_is_refused(client, fake):
     resp = _post(client, fake, raw,
                  headers=fake.sign(raw, timestamp=int(time.time()) - 301))
     assert resp.status_code == 401
+    _unchanged(action_id)
+
+
+def test_an_oversized_timestamp_is_refused(client, fake):
+    """Correctly signed, so only the length can refuse it. Without the
+    bound, the subtraction raises before anything is audited."""
+    action_id = _row(age=timedelta(minutes=1))
+    raw = _body(action_id)
+    resp = _post(client, fake, raw, headers=fake.sign(raw, '9' * 400))
+    assert resp.status_code == 401
+    assert [d for d in _details() if d.startswith('voice webhook')] == [
+        'voice webhook rejected: bad signature']
     _unchanged(action_id)
 
 
@@ -294,22 +313,31 @@ def test_non_terminal_event_is_acknowledged_and_ignored(client, fake):
     _unchanged(action_id)
 
 
+def _after_the_record(monkeypatch, change):
+    """Run `change` once the record is stored, before the UPDATE."""
+    real = call_routes.record_terminal_event
+
+    def wrapped(*args):
+        result = real(*args)
+        change()
+        db.session.commit()
+        return result
+    monkeypatch.setattr(call_routes, 'record_terminal_event', wrapped)
+
+
 def test_the_move_is_scoped_to_the_bound_tenant(client, fake, monkeypatch):
     """The UPDATE carries the bound row's tenant, not only its id. No code
     path moves an action between tenants, so the test does it by hand, after
     the binding checks and before the UPDATE. The row is then another
-    tenant's: it must not move, and the report is refused."""
+    tenant's: it must not move, the report is refused, and the record this
+    request stored is not left behind. Another call's record is."""
     action_id = _row(age=timedelta(minutes=1))
-    real = call_routes.record_terminal_event
-
-    def then_change_tenant(*args):
-        result = real(*args)
-        ProposedAction.query.filter_by(id=action_id).update(
-            {'tenant_id': 'voice-tenant-b'}, synchronize_session=False)
-        db.session.commit()
-        return result
-    monkeypatch.setattr(call_routes, 'record_terminal_event',
-                        then_change_tenant)
+    db.session.add(CallRecord(action_id='other-act', tenant_id=TENANT,
+                              provider='fake', disposition='human'))
+    db.session.commit()
+    _after_the_record(monkeypatch, lambda: ProposedAction.query.filter_by(
+        id=action_id).update({'tenant_id': 'voice-tenant-b'},
+                             synchronize_session=False))
     resp = _post(client, fake, _body(action_id))
     db.session.expire_all()
     assert db.session.get(ProposedAction, action_id).status == 'executing'
@@ -318,6 +346,34 @@ def test_the_move_is_scoped_to_the_bound_tenant(client, fake, monkeypatch):
     assert _details().count('voice webhook rejected: unbound') == 1
     assert not AuditEventRecord.query.filter_by(
         tenant_id='voice-tenant-b').count()
+    assert [r.action_id for r in CallRecord.query.all()] == ['other-act']
+
+
+def test_the_cleanup_leaves_another_tenants_record(client, fake, monkeypatch):
+    """As above, but the record is moved by hand too, so it carries the
+    action id and another tenant. The delete must not reach it."""
+    action_id = _row(age=timedelta(minutes=1))
+
+    def change():
+        for model, key in ((ProposedAction, 'id'), (CallRecord, 'action_id')):
+            model.query.filter_by(**{key: action_id}).update(
+                {'tenant_id': 'voice-tenant-b'}, synchronize_session=False)
+    _after_the_record(monkeypatch, change)
+    assert _post(client, fake, _body(action_id)).status_code == 404
+    assert CallRecord.query.filter_by(
+        action_id=action_id, tenant_id='voice-tenant-b').count() == 1
+
+
+@pytest.mark.parametrize('closed', [True, False])
+def test_webhook_keeps_no_call_text_in_a_closed_tenant(client, fake, closed):
+    """The person disconnects while the call is out (#1264)."""
+    action_id = _row(age=timedelta(minutes=1))
+    if closed:
+        _close_tenant()
+    assert _post(client, fake, _body(action_id)).get_json() == {
+        'ok': True, 'advanced': True}
+    db.session.expire_all()
+    _assert_call_text_stored(action_id, stored=not closed)
 
 
 # --- the verdict -----------------------------------------------------------
