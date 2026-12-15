@@ -12,7 +12,12 @@
       <h1 class="legal__title">Privacy Policy</h1>
       <p class="legal__meta">
         <strong>HealthClaw Guardrails</strong> &middot; healthclaw.io &middot;
-        Effective: March 29, 2026 &middot; Last updated: November 26, 2026
+        Effective: March 29, 2026 &middot; Last updated: December 15, 2026
+      </p>
+      <p class="legal__meta">
+        Changes on December 15, 2026: section 5 now lists the two public directories used, when provider
+        search is enabled, to find pharmacies, doctors and other providers: the NPPES NPI Registry and AINPI. It says
+        what a search sends to them.
       </p>
       <p class="legal__meta">
         Changes on November 26, 2026: sections 1, 5 and 7 now describe Vercel Web Analytics, which counts
@@ -186,10 +191,16 @@
         <li><strong>NLM Clinical Tables API</strong> — used by Curatr for ICD-10-CM code validation. No PHI is sent; only code values.</li>
         <li><strong>HL7 tx.fhir.org</strong> — used by Curatr for SNOMED CT / LOINC validation. No PHI is sent; only code values.</li>
         <li><strong>NLM RxNav API</strong> — used by Curatr for RxNorm drug code validation. No PHI is sent; only code values.</li>
+        <li><strong>NPPES NPI Registry</strong> (npiregistry.cms.hhs.gov) — the federal government's public directory of health care providers, run by the Centers for Medicare &amp; Medicaid Services (CMS). Used, when provider search is enabled, to find a pharmacy, doctor or other provider. Our server sends the type of provider and what is being searched for: a ZIP code, or a provider's name with a state or ZIP code.</li>
+        <li><strong>AINPI</strong> (ainpi.dev) — a public search of the CMS National Provider Directory, run by FHIR IQ, not by CMS. FHIR IQ and HealthClaw share an owner. Used, when provider search is enabled, to find a doctor or practice. Our server sends the provider's name and a state.</li>
         <li><strong>Vercel</strong> — hosts this site, and counts page views on the public information pages through Vercel Web Analytics. See <a href="#cookies">section 7</a>.</li>
         <li><strong>Fasten Health</strong> — if the Fasten Connect integration is enabled, patient-authorized FHIR exports flow through Fasten's infrastructure. Subject to <a href="https://www.fastenhealth.com/privacy" target="_blank" rel="noopener noreferrer">Fasten's Privacy Policy</a>.</li>
         <li><strong>Redis</strong> — used for session management and rate limiting when configured. Data remains within your infrastructure.</li>
       </ul>
+      <p>
+        A provider search does not tell either directory who is searching, and our server adds nothing else to it. The
+        search itself can still say something about you: the ZIP code may be your own, and the name may be your doctor's.
+      </p>
       <p>
         Upstream FHIR server URLs are never exposed to end users (URL rewriting is enforced by the proxy layer).
       </p>

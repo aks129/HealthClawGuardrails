@@ -654,6 +654,7 @@ guard written narrower than its property:
    | `POST /<id>/approval-token` | 403 | none (internal secret unmet) |
    | `GET`/`POST /<id>/review` | 200 | **must be none** — see below |
    | `POST /r6/actions/callback/<provider>` | 403 | none (webhook secret unmet) |
+   | `POST /r6/actions/voice-callback/<provider>` | 401 | none (provider signature unmet) |
 
    Every route the enumeration finds gets a row; a route with no row fails the
    test. **`/review` is the row that matters**: it answers 200 on a

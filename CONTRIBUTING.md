@@ -83,8 +83,9 @@ and keep these invariants:
   write token and is a **known gap**
   ([#214](https://github.com/aks129/HealthClawGuardrails/issues/214)) rather
   than a control to build on. Do not add new write paths that rely on it.
-  Ingest-class bundle operations are documented as exempt. One written
-  exception to step-up, for writes of person-attested configuration, is in
+  Ingest-class bundle operations are documented as exempt. Two written
+  exceptions to step-up, for writes of person-attested configuration and
+  for signed provider webhooks, are in
   [`.github/REVIEW_STANDARDS.md`](.github/REVIEW_STANDARDS.md) standard 4.
 - **Reads of non-public tenants are authenticated**, not just tenant-scoped.
 - **No PHI in logs or audit `detail`** — counts, types, and tenant IDs only.

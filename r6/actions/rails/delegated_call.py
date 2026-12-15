@@ -2,11 +2,14 @@
 adapter named by VOICE_PROVIDER (r6/actions/voice).
 
 The payload is the sealed call plan the person approved. execute() sends its
-number, first message, prompt, voicemail message, outcome field names and
-duration limit, plus
-the opaque action and attempt ids, and nothing else: no tenant data, no
-re-rendered text. A call never ends completed. One that connected to
-anything ends needs_review; one that never connected ends failed.
+number, first message, prompt, voicemail message, sealed outcome_schema (as
+given, never rebuilt) and duration limit, plus the action, attempt and
+tenant ids, and nothing else: no re-rendered text. So the provider does
+receive the tenant id, which may be readable and may identify a person: only
+tenants with generated ids belong in DELEGATED_CALLS_TENANTS. The provider
+returns it in the signed webhook, which refuses an event whose tenant is not
+the action's. A call never ends completed. One that connected to anything
+ends needs_review; one that never connected ends failed.
 
 Registered only when VOICE_PROVIDER is set, which it is not by default, so a
 server that has not chosen a provider has no rail for this kind and a
@@ -21,6 +24,7 @@ from datetime import timedelta
 from r6.actions import errors, voice
 from r6.actions.call_records import record_terminal_event
 from r6.actions.models import _utcnow
+from r6.actions.playbooks import OUTCOME_TYPES, QUOTE_SUFFIX
 from r6.actions.rails import _ProviderTransportError, reconcile_needs_review
 from r6.actions.registry import ExecutionResult, register_executor
 
@@ -35,13 +39,55 @@ def _text(value):
     return isinstance(value, str) and bool(value)
 
 
-def _outcome_schema_ok(schema):
-    """The sealed extraction schema: a non-empty list of named, typed
-    fields. Adapters read it as given; nothing here fills it in."""
-    fields = schema.get('fields') if isinstance(schema, dict) else None
-    return (isinstance(fields, list) and bool(fields)
-            and all(isinstance(f, dict) and _text(f.get('name'))
-                    and _text(f.get('type')) for f in fields))
+def _get(field, key):
+    return field.get(key) if isinstance(field, dict) else None
+
+
+def _keys(field, allowed):
+    return isinstance(field, dict) and set(field) == allowed
+
+
+def _value_ok(field):
+    """An outcome field: an outcome type, never `string`; keys `name` and
+    `type`, plus `values` on an enum and only there, a non-empty list of
+    text."""
+    kind = _get(field, 'type')
+    if kind not in OUTCOME_TYPES:
+        return False
+    if kind != 'enum':
+        return _keys(field, {'name', 'type'})
+    values = _get(field, 'values')
+    return (_keys(field, {'name', 'type', 'values'})
+            and isinstance(values, list) and bool(values)
+            and all(_text(v) for v in values))
+
+
+def _quote_ok(quote, value):
+    """The quote sibling of `value`: named `<name>_quote`, typed string,
+    with no other keys."""
+    name = _get(value, 'name')
+    return (isinstance(name, str)
+            and _get(quote, 'name') == name + QUOTE_SUFFIX
+            and _get(quote, 'type') == 'string'
+            and _keys(quote, {'name', 'type'}))
+
+
+def _outcome_schema_ok(schema, outcome_fields):
+    """The sealed extraction schema: value field, then its `<name>_quote`,
+    pair after pair, the value fields naming the plan's outcome_fields in
+    order. No unpaired, extra or misplaced quote, and no key beyond those
+    named above. Adapters read it as given; nothing here fills it in."""
+    fields = _get(schema, 'fields')
+    if not (isinstance(fields, list) and bool(fields)
+            and len(fields) == 2 * len(outcome_fields)):
+        return False
+    values, quotes = fields[0::2], fields[1::2]
+    # All three run on every schema that has the right length, so each must
+    # be total: none may lean on another having passed first.
+    names_ok = [_get(f, 'name') for f in values] == outcome_fields
+    values_ok = all(_value_ok(f) for f in values)
+    pairs_ok = all(_quote_ok(q, v) for v, q in zip(values, quotes))
+    return names_ok and values_ok and pairs_ok
 
 
 def _not_configured(action, reason):
@@ -69,7 +115,8 @@ class DelegatedCallExecutor:
                 or not _text(payload.get('voicemail_message'))
                 or not isinstance(fields, list)
                 or not all(_text(f) for f in fields)
-                or not _outcome_schema_ok(payload.get('outcome_schema'))
+                or not _outcome_schema_ok(payload.get('outcome_schema'),
+                                          fields)
                 or type(limit) is not int or limit <= 0):
             return [errors.PAYLOAD_INVALID]
         return []
@@ -94,7 +141,8 @@ class DelegatedCallExecutor:
                 outcome_schema=payload['outcome_schema'],
                 max_duration_s=payload['limits']['max_duration_s'],
                 metadata={'action_id': action.id,
-                          'attempt_id': action.attempt_id},
+                          'attempt_id': action.attempt_id,
+                          'tenant_id': action.tenant_id},
                 idempotency_key=action.attempt_id)
         except _ProviderTransportError as exc:
             return ExecutionResult(status='failed', error=errors.PROVIDER_ERROR,

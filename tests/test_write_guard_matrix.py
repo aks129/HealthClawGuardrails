@@ -36,6 +36,7 @@ import json
 import logging
 import pathlib
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -164,6 +165,7 @@ def _setup_fasten_connection(app):
 # PUT  /r6/actions/facts                   |  x  | x |    |    |    |  x   |  x   |  x
 # POST /r6/actions/<id>/review             |  x  | x |    | x  | x  |      |  x   |  x
 # POST /r6/actions/callback/<provider>     |     |   |    |    |    |  x   |  x   |  x
+# POST /r6/actions/voice-callback/<prov>   |     |   |    |    |    |  x   |      |  x
 # POST /fasten/webhook                     |     |   |    |    |    |  x   |  x   |  x
 # POST /fasten/connections                 |  x  | x |    |    |    |      |  x   |  x
 # POST /fasten/jobs/<id>/retry             |  x  | x |    | x  |    |      |  x   |  x  <- #912
@@ -503,6 +505,26 @@ MATRIX: tuple = (
              "(tests/actions/test_free_text_calls_cannot_dial.py).",
     ),
     Row(
+        id="actions-voice-callback",
+        method="POST", path="/r6/actions/voice-callback/fake",
+        endpoint="actions.voice_callback",
+        guards=frozenset({INTERNAL_SECRET, AUDIT}),
+        anon_refusal=(401,), internal_secret_status=401,
+        note="The secret is the adapter's webhook signature over the raw "
+             "body, read before anything parses it; never a query "
+             "parameter. Fail-closed when the signing secret is unset. "
+             "The action is found by the action id the signed body "
+             "returns from the call's metadata and must carry the "
+             "provider's ref; its tenant is the stored row's. The body's "
+             "tenant is only a cross-check, refused when empty or "
+             "different. TENANT_FILTER is absent: the lookup is by signed "
+             "id and kind, and the row supplies the tenant. No step-up: the caller is the "
+             "provider, not a person or an agent, and holds no tenant "
+             "token; the signature is its credential. One signing secret "
+             "serves every tenant, so a leaked secret forges events for "
+             "any tenant whose action id and ref are known.",
+    ),
+    Row(
         id="fasten-webhook",
         method="POST", path="/fasten/webhook", endpoint="fasten.webhook",
         guards=frozenset({INTERNAL_SECRET, TENANT_FILTER, AUDIT}),
@@ -744,6 +766,8 @@ def secrets(monkeypatch):
     monkeypatch.setenv("ACTIONS_WEBHOOK_SECRET", MINT_SECRET)
     monkeypatch.setenv("SHC_WEBHOOK_SECRET", MINT_SECRET)
     monkeypatch.setenv("FASTEN_WEBHOOK_SECRET", MINT_SECRET)
+    monkeypatch.setenv("VOICE_PROVIDER", "fake")
+    monkeypatch.setenv("FAKE_VOICE_SIGNING_SECRET", MINT_SECRET)
     monkeypatch.delenv("FASTEN_ALLOW_UNSIGNED_WEBHOOKS", raising=False)
     return MINT_SECRET
 
@@ -1206,7 +1230,8 @@ def test_internal_secret_row_refuses_a_wrong_secret(client, app, row, secrets):
 
     MUTATION: replace hmac.compare_digest with `provided == expected or not
     provided` in _internal_ingest_authorized / _internal_mint_authorized, or
-    delete the verify_webhook call in fasten.webhook.
+    delete the verify_webhook call in fasten.webhook, or have the fake voice
+    adapter return True in place of its signature comparison.
 
     A wrong secret is the sharper probe: a gate that only checks presence
     passes the anonymous test above and fails here.
@@ -1217,6 +1242,11 @@ def test_internal_secret_row_refuses_a_wrong_secret(client, app, row, secrets):
     path = concrete(row)
     if row.id == "actions-callback":
         path = f"{path}?secret=not-the-secret&action_id=guard-matrix-action"
+    if row.id == "actions-voice-callback":
+        # A wrong signature, not a missing one. The timestamp is fresh, so
+        # the signature comparison is what has to refuse it.
+        headers["x-fake-timestamp"] = str(int(time.time()))
+        headers["x-fake-signature"] = "0" * 64
     resp = call(client, row, headers=headers, path=path, app=app)
     assert resp.status_code == row.internal_secret_status, (
         f"{row.method} {row.path} answered {resp.status_code} to a wrong "

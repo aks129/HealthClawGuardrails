@@ -28,14 +28,16 @@ grant itself is audited by the kernel, under the kernel's budget.
 The payload holds the person's details and the number.
 ProposedAction.to_dict() gives a tenant token the summary, the slot names
 and their sources, nothing more. Pinned for this route's answer, the
-status GET, and the commit and confirm answers. The review page is not
-covered here; it gets its section for this kind with the approval card.
+status GET, and the commit and confirm answers. The review page shows the
+values, through the approval relay only (r6/actions/review.py).
 
 The route refuses every proposal (503 calls_not_enabled) while CARD_READY
 is False. A person must see the plan's values on the approval card before
-anything can approve or dial it, and that card ships separately, with the
-confirm re-checks. CARD_READY is a constant, not a setting, so no
-deployment can open the route before that change lands.
+anything can approve or dial it, and confirm must re-check the plan. Both
+exist now, so it is True. In tests/actions/test_delegated_call_gate.py,
+test_the_card_gate_is_open_with_the_card_and_the_contact_recheck fails if
+it is True without the card or the contact re-check; the other re-checks
+have their own tests there. It is a constant, not a setting.
 
 Nothing here dials. The kind's rail (r6/actions/rails/delegated_call.py)
 registers only when VOICE_PROVIDER is set. Unset, no executor exists and an
@@ -45,10 +47,19 @@ approved plan ends `failed` with provider_not_configured at confirm
 Deployment settings, both listed in README.md and .env.example:
 DELEGATED_CALLS_TENANTS fails closed when unset; DELEGATED_CALLS_NUMBERS,
 when unset, adds no number check beyond the saved-contact rules.
+
+Confirm runs refuse_at_confirm() after its claim and before any provider
+request. A plan is a snapshot, so it re-checks what may have moved since:
+the tenant is still enabled, the contact is still active with the sealed
+number, the office is inside its window now, no other call for the tenant
+is in flight, and the contact's own daily cap. The tenant's cap is the
+shared daily cap, with a per-kind value (routes.KIND_DAILY_CAPS).
 """
 
 import json
+import logging
 import os
+import re
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -59,13 +70,18 @@ from r6.access import Scope, require_grant, require_open_tenant
 from r6.actions import errors
 from r6.actions.contacts import DelegationContact
 from r6.actions.facts import FACT_RULES, DelegationFact
-from r6.actions.models import ProposedAction
-from r6.actions.playbooks import IDENTITY_TYPES, PREAMBLE_FACTS, load_all
+from r6.actions.models import ProposedAction, _utcnow
+from r6.actions.playbooks import (IDENTITY_TYPES, PREAMBLE_FACTS, load_all,
+                                  outcome_field_names, outcome_schema)
 from r6.actions.playbooks.render import RenderError, render_call_script
 from r6.actions.routes import (_emergency_refusal_or_none, _error,
-                               _tenant_or_none, actions_blueprint)
+                               _tenant_or_none, actions_blueprint,
+                               cap_from_env)
+from r6.actions.state import transition_action
 from r6.audit import add_audit_event
 from r6.body_guard import json_body_within_depth
+
+logger = logging.getLogger(__name__)
 
 KIND = 'delegated-call'
 PLAN_VERSION = 1
@@ -74,16 +90,27 @@ MAX_DURATION_S = 600
 #: Loaded once, at import. A file that fails the schema fails boot.
 PLAYBOOKS = load_all()
 
-#: False until the approval card shows this kind's values and confirm
-#: re-checks the contact, the hours and the caps. The change that adds
-#: those sets it True. Deliberately not an environment variable.
-CARD_READY = False
+#: True only while the approval card shows this kind's values and confirm
+#: re-checks the plan (see the module docstring for the tests that pin
+#: it). Deliberately not an environment variable.
+CARD_READY = True
 
 #: The calling window, in the office's own time zone: Monday to Saturday,
-#: from 09:00 up to 17:00.
+#: from 09:00 up to 17:00 unless DELEGATED_CALLS_HOURS sets other hours
+#: ("HH:MM-HH:MM"). Those must sit inside 08:00-21:00, the hours federal
+#: rules allow for calls to a home; anything else falls back to these.
 CALLING_DAYS = frozenset(range(6))
 WINDOW_OPENS = time(9, 0)
 WINDOW_CLOSES = time(17, 0)
+OUTER_OPENS = time(8, 0)
+OUTER_CLOSES = time(21, 0)
+_HOURS = re.compile(r'([01][0-9]|2[0-3]):([0-5][0-9])-'
+                    r'([01][0-9]|2[0-3]):([0-5][0-9])')
+
+_HOURS_WARNED = set()
+
+#: Calls to one contact per UTC day (DELEGATED_CALLS_CONTACT_DAILY_CAP).
+DEFAULT_CONTACT_DAILY_CAP = 2
 
 _BODY_KEYS = frozenset({'playbook_id', 'contact_id', 'stated'})
 
@@ -97,6 +124,24 @@ def _env_set(name):
     return frozenset(v.strip() for v in raw.split(',') if v.strip())
 
 
+def calling_hours():
+    """(opens, closes) for the calling window, from DELEGATED_CALLS_HOURS
+    when it names a forward window inside the outer limits."""
+    raw = os.environ.get('DELEGATED_CALLS_HOURS', '').strip()
+    m = _HOURS.fullmatch(raw)
+    if m:
+        h1, m1, h2, m2 = (int(g) for g in m.groups())
+        opens, closes = time(h1, m1), time(h2, m2)
+        if OUTER_OPENS <= opens < closes <= OUTER_CLOSES:
+            return opens, closes
+    if raw and raw not in _HOURS_WARNED:
+        # Once per value: this runs on every propose and confirm.
+        _HOURS_WARNED.add(raw)
+        logger.warning('DELEGATED_CALLS_HOURS is not a window inside '
+                       '08:00-21:00; using 09:00-17:00')
+    return WINDOW_OPENS, WINDOW_CLOSES
+
+
 def _zone_or_none(name):
     """The ZoneInfo for `name`, or None if it is not a known zone."""
     try:
@@ -108,17 +153,26 @@ def _zone_or_none(name):
 def next_window_opens(now_utc, zone):
     """None if `now_utc` is inside the calling window in `zone`, else the
     local moment the next window opens."""
+    opens, closes = calling_hours()
     local = now_utc.astimezone(zone)
     day = local.date()
     if local.weekday() in CALLING_DAYS:
-        if WINDOW_OPENS <= local.time() < WINDOW_CLOSES:
+        if opens <= local.time() < closes:
             return None
-        if local.time() < WINDOW_OPENS:
-            return datetime.combine(day, WINDOW_OPENS, local.tzinfo)
+        if local.time() < opens:
+            return datetime.combine(day, opens, local.tzinfo)
     day += timedelta(days=1)
     while day.weekday() not in CALLING_DAYS:
         day += timedelta(days=1)
-    return datetime.combine(day, WINDOW_OPENS, local.tzinfo)
+    return datetime.combine(day, opens, local.tzinfo)
+
+
+def _hours_message(opens):
+    start, end = calling_hours()
+    return ("Calls go out Monday to Saturday, %s to %s in the office's time "
+            'zone. Ask again from %s.' % (start.strftime('%H:%M'),
+                                          end.strftime('%H:%M'),
+                                          opens.isoformat()))
 
 
 def _refused(tenant, reason, status, message, code=None, **extra):
@@ -166,6 +220,7 @@ def _is_number(playbook, slot):
 
 
 def _plan(playbook, contact, facts, script):
+    schema = outcome_schema(playbook)
     disclosures = []
     for d in script.disclosures:
         item = {'slot': d.slot, 'label': d.label, 'value': d.value,
@@ -186,7 +241,13 @@ def _plan(playbook, contact, facts, script):
         'disclosures': disclosures,
         'commitments': [{'id': c.id, 'label': c.label}
                         for c in playbook.commitments],
-        'outcome_fields': list(script.outcome_fields),
+        # Both from the one schema. The rail's validate refuses a plan whose
+        # schema is not value field then its string `_quote`, pair after
+        # pair, with value names equal to outcome_fields in order, outcome
+        # types only on value fields, text values on every enum and no
+        # other keys.
+        'outcome_fields': outcome_field_names(schema),
+        'outcome_schema': schema,
         'first_message': script.first_message,
         'agent_prompt': script.agent_prompt,
         'voicemail_message': script.voicemail_message,
@@ -249,9 +310,7 @@ def propose_call():
     opens = next_window_opens(_now(), zone)
     if opens is not None:
         return _refused(tenant, 'outside_calling_hours', 422,
-                        'Calls go out Monday to Saturday, 9 to 5 in the '
-                        "office's time zone. Ask again from %s."
-                        % opens.isoformat(), errors.OUTSIDE_CALLING_HOURS,
+                        _hours_message(opens), errors.OUTSIDE_CALLING_HOURS,
                         next_window=opens.isoformat())
 
     facts = {f.key: f for f in
@@ -295,3 +354,101 @@ def propose_call():
             ','.join(d.slot for d in script.disclosures), contact.id))
     db.session.commit()
     return jsonify(action.to_dict()), 201
+
+
+def _contact_calls_today(action, contact_id):
+    """Calls to `contact_id` dialled today, plus this one, which has not
+    dialled yet. A call refused before its provider request spends nothing.
+    The contact lives in the payload, so the tenant's few dialled calls
+    today are read here. The day is the claim clock's, as for the shared
+    cap."""
+    midnight = _utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = ProposedAction.query.filter(
+        ProposedAction.tenant_id == action.tenant_id,
+        ProposedAction.kind == KIND,
+        ProposedAction.claimed_at >= midnight,
+        ProposedAction.provider_request_at.isnot(None),
+        ProposedAction.id != action.id).all()
+    return 1 + sum(1 for r in rows
+                   if (r.payload.get('contact') or {}).get('id') == contact_id)
+
+
+def _confirm_check(action, sealed):
+    """(status, code, reason, message, extra) for the first re-check that
+    fails, or None when the call may go ahead. `reason` is a fixed word for
+    the audit row, as at propose."""
+    if action.tenant_id not in _env_set('DELEGATED_CALLS_TENANTS'):
+        return (503, errors.CALLS_NOT_ENABLED, 'calls_not_enabled',
+                'Calls are not turned on for this account.', {})
+    contact = DelegationContact.query.filter_by(
+        id=sealed.get('id'), tenant_id=action.tenant_id).first()
+    # The row, not the plan: the plan cannot disagree with itself.
+    if (contact is None or contact.status != 'active'
+            or contact.phone_e164 != sealed.get('phone_e164')):
+        return (409, errors.STALE_SOURCE_DATA, 'contact_changed',
+                'The saved contact changed after this call was planned. '
+                'Nothing was dialled; ask for the call again.', {})
+    zone = _zone_or_none(contact.tz)
+    if zone is None:
+        # The row outlived its zone: the person must save it again.
+        return (409, errors.STALE_SOURCE_DATA, 'contact_time_zone_unknown',
+                "This contact's time zone is not recognized. Nothing was "
+                'dialled; the person must save the contact again.', {})
+    opens = next_window_opens(_now(), zone)
+    if opens is not None:
+        return (422, errors.OUTSIDE_CALLING_HOURS, 'outside_calling_hours',
+                _hours_message(opens), {'next_window': opens.isoformat()})
+    in_flight = ProposedAction.query.filter(
+        ProposedAction.tenant_id == action.tenant_id,
+        ProposedAction.kind == KIND,
+        ProposedAction.status.in_(('executing', 'unknown')),
+        ProposedAction.id != action.id).count()
+    if in_flight:
+        return (409, errors.CALL_IN_PROGRESS, 'call_in_progress',
+                'Another call is still in progress or unresolved. Nothing '
+                'was dialled; ask again once it has ended.', {})
+    cap = cap_from_env('DELEGATED_CALLS_CONTACT_DAILY_CAP',
+                       DEFAULT_CONTACT_DAILY_CAP)
+    if _contact_calls_today(action, contact.id) > cap:
+        return (429, errors.DAILY_CAP_REACHED, 'contact_daily_cap',
+                'This contact has had as many calls today as are allowed. '
+                'Nothing was dialled; try again tomorrow (UTC).', {})
+    return None
+
+
+def refuse_at_confirm(action):
+    """Called by confirm after its claim, before any provider request. None
+    when the call may go ahead; otherwise the action is failed with the
+    code and the response to send. The approval credential is already
+    spent, so `failed` is the honest end, as for the daily cap."""
+    sealed = action.payload.get('contact') or {}
+    refused = _confirm_check(action, sealed)
+    if refused is None:
+        return None
+    status, code, reason, message, extra = refused
+    failed = transition_action(
+        action.id, from_states=('executing',), to_state='failed',
+        actor='confirm', outcome_summary=code)
+    db.session.refresh(action)
+    if failed:
+        add_audit_event(
+            'update', resource_type='ProposedAction', resource_id=action.id,
+            agent_id=request.headers.get('X-Agent-Id'),
+            tenant_id=action.tenant_id, outcome='failure',
+            detail='call plan refused; reason=%s; at=confirm contact=%s'
+            % (reason, sealed.get('id')))
+        db.session.commit()
+    else:
+        # Something else moved the row between the claim and here. Ids and
+        # fixed words only.
+        logger.warning('call refused at confirm but not failed: action=%s '
+                       'reason=%s status=%s', action.id, reason, action.status)
+        if action.provider_request_at is not None:
+            # A provider request is recorded, so "nothing was dialled" is
+            # no longer something this route knows.
+            message = ('This call was refused at confirm, but its state '
+                       'changed at the same moment. Check its status before '
+                       'asking again.')
+    body = dict({'id': action.id, 'status': action.status,
+                 'error_code': code, 'error': message}, **extra)
+    return jsonify(body), status

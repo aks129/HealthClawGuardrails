@@ -1,10 +1,11 @@
 """The voice-provider adapter: what the delegated-call rail needs from any
 provider that places a phone call, so the rail itself names none.
 
-An adapter places a call with the sealed first message, prompt and
-voicemail message and nothing else, verifies its provider's webhook over the raw bytes and
-headers, and reads a call back for reconcile. Which adapter runs is
-VOICE_PROVIDER, looked up in ADAPTERS; a name not in the map is no
+An adapter places a call with what place_call is given and nothing else: the
+number, the sealed texts, outcome schema and duration limit, and the
+action, attempt and tenant ids. It verifies its provider's webhook over the
+raw bytes and headers, and reads a call back for reconcile. Which adapter
+runs is VOICE_PROVIDER, looked up in ADAPTERS; a name not in the map is no
 provider, and the rail fails loud.
 
 Two adapters: `retell` (voice/retell.py), the one real provider, and
@@ -53,6 +54,10 @@ class CallEvent:
     extracted: dict = field(default_factory=dict)
     started_at: Optional[datetime] = None   # naive UTC
     ended_at: Optional[datetime] = None
+    #: The tenant_id the call was placed with, as the signed body returns
+    #: it. Only a cross-check: the webhook binds on the action id, kind and
+    #: ref, and refuses an event whose tenant is not the bound row's.
+    metadata_tenant_id: str = ''
 
 
 @runtime_checkable
@@ -67,13 +72,30 @@ class VoiceProvider(Protocol):
                    agent_prompt: str, voicemail_message: str,
                    outcome_schema: dict,
                    max_duration_s: int, metadata: dict,
-                   idempotency_key: str) -> PlacedCall: ...
-    # raises r6.actions.rails._ProviderTransportError on a transport failure
+                   idempotency_key: str) -> PlacedCall:
+        """Place one call. `outcome_schema` is the sealed plan's
+        `{'fields': [...]}`, pairs in plan order: an outcome field, a dict
+        with `name` and `type` (`enum`, `datetime` or `bool`; an enum also
+        has `values`, a non-empty list of text), then directly after it
+        `{'name': '<name>_quote', 'type': 'string'}` for the callee's exact
+        words. No field has any other key, and nothing else is in the
+        list. Send it as given; never add to it. Raises
+        r6.actions.rails._ProviderTransportError on a transport failure.
+
+        `metadata` is {action_id, attempt_id, tenant_id}. The first two
+        are random. A tenant id may be readable and may identify a person,
+        so only tenants with generated ids belong in
+        DELEGATED_CALLS_TENANTS; nothing here checks that.
+        The adapter attaches it to the call and the provider must return
+        it, unchanged, inside the signed webhook body; parse_event reads it
+        back into metadata_action_id and metadata_tenant_id."""
+        ...
 
     def verify_webhook(self, headers: Mapping[str, str],
                        raw_body: bytes) -> bool: ...
 
     def parse_event(self, raw_body: bytes) -> CallEvent: ...
+    # raises ValueError, and only ValueError, for a malformed body
 
     def fetch_call(self, provider_ref: str) -> Optional[CallEvent]: ...
 

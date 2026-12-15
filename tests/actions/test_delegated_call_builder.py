@@ -24,13 +24,21 @@ MUTATIONS, each caught by the test named beside it:
   drop Saturday from the calling days        -> ..._the_window_edges
   register an executor for the kind          -> ..._an_approved_plan_fails_at_confirm
   make register_all register nothing         -> ..._no_executor_is_registered_for_the_kind
-  open the card gate (CARD_READY = True)     -> ..._the_route_refuses_until_the_card_exists
+  ignore the card gate (CARD_READY = False)  -> ..._the_route_refuses_while_the_card_gate_is_shut
   return the payload from commit or confirm  -> ..._an_approved_plan_fails_at_confirm
 
 One mutation maps to two tests: registering an executor for the kind turns
 both ..._no_executor_is_registered_for_the_kind and
 ..._an_approved_plan_fails_at_confirm red.
   let an unknown time zone raise             -> ..._an_unknown_time_zone_is_refused_not_crashed
+  omit the quote fields from the schema      -> ..._seals_a_typed_outcome_schema,
+                                                ..._enum_outcome_seals_its_values,
+                                                ..._every_playbook_has_one_outcome_list
+  drop enum values from the schema           -> ..._seals_a_typed_outcome_schema,
+                                                ..._enum_outcome_seals_its_values
+  put each quote before its field            -> ..._every_playbook_has_one_outcome_list
+  render's own field list, engine fields dropped -> test_call_playbooks
+                                                ..._add_the_engine_owned_ones
 
 The two time-zone mutations above read the window in the server's zone and
 in UTC. On a host whose zone is UTC they are the same mutation.
@@ -53,7 +61,9 @@ from r6.actions.confirmations import issue_confirmation
 from r6.actions.contacts import DelegationContact
 from r6.actions.facts import DelegationFact
 from r6.actions.models import ProposedAction
-from r6.actions.playbooks import PLAYBOOK_DIR, load_all
+from r6.actions.playbooks import (COMMON_OUTCOME_FIELDS, PLAYBOOK_DIR,
+                                  load_all, outcome_field_names,
+                                  outcome_schema)
 from r6.models import AuditEventRecord
 from r6.stepup import generate_step_up_token
 from tests.approval_helpers import approval_headers
@@ -64,14 +74,12 @@ LABEL = 'Corner Sentinel Pharmacy'
 NUMBER = '+14125550142'
 # Tuesday 15:00 UTC: 10:00 in New York, inside the window both ways.
 TUESDAY = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)
-# The gate as shipped, read before any fixture patches it.
-SHIPPED_CARD_READY = calls.CARD_READY
 
 
 @pytest.fixture(autouse=True)
 def _enabled(monkeypatch, tenant_id):
-    # The route refuses until the approval card exists. These tests are
-    # about the builder behind that gate, so they open it.
+    # The card gate is open as shipped; tests/actions/test_delegated_call_
+    # gate.py pins it to the card and the confirm re-checks.
     monkeypatch.setattr(calls, 'CARD_READY', True)
     monkeypatch.setenv('DELEGATED_CALLS_TENANTS', tenant_id)
     monkeypatch.delenv('DELEGATED_CALLS_NUMBERS', raising=False)
@@ -122,6 +130,48 @@ def test_builds_and_seals_the_plan(client, app, tenant_id, auth_headers):
     assert 'playbook=office-info@1' in detail
     for value in (NAME, LABEL, NUMBER, '412-555-0177'):
         assert value not in detail
+
+
+def test_the_plan_seals_a_typed_outcome_schema(client, app, tenant_id,
+                                               auth_headers):
+    """The extraction schema is sealed with the plan, so the voice adapter
+    reads every type and enum value from the approved payload and nothing
+    else. Each field has a sibling for the callee's exact words."""
+    resp = _propose(client, auth_headers, _seed(app, tenant_id))
+    with app.app_context():
+        plan = db.session.get(ProposedAction, resp.get_json()['id']).payload
+
+    def typed(name, kind, values=None):
+        field = {'name': name, 'type': kind}
+        if values is not None:
+            field['values'] = values
+        return [field, {'name': name + '_quote', 'type': 'string'}]
+
+    assert plan['outcome_schema'] == {'fields': (
+        typed('answer_given', 'bool') + typed('answer_time', 'datetime')
+        + typed('reached', 'enum', ['human', 'voicemail', 'ivr', 'none'])
+        + typed('business_confirmed', 'bool')
+        + typed('callee_advised_urgent_care', 'bool')
+        + typed('follow_up', 'enum',
+                ['none', 'person_to_call', 'office_will_call', 'unknown']))}
+    assert plan['outcome_fields'] == outcome_field_names(
+        plan['outcome_schema'])
+
+
+def test_every_playbook_has_one_outcome_list():
+    """The plan's outcome_fields and its schema come from one function, for
+    every shipped playbook: the names, in order, each followed by its quote
+    sibling, none repeated."""
+    books = load_all()
+    assert 'office-info' in books   # an empty loop would prove nothing
+    for playbook in books.values():
+        fields = outcome_schema(playbook)['fields']
+        names = [f['name'] for f in fields]
+        assert len(names) == len(set(names))
+        expected = list(playbook.outcome) + list(COMMON_OUTCOME_FIELDS)
+        assert outcome_field_names({'fields': fields}) == expected
+        assert names[1::2] == [n + '_quote' for n in expected]
+        assert {f['type'] for f in fields[1::2]} == {'string'}
 
 
 def test_generic_propose_refuses_the_kind(client, app, tenant_id,
@@ -330,11 +380,13 @@ def test_an_approved_plan_fails_at_confirm(client, app, tenant_id,
         assert row.provider_request_at is None
 
 
-def test_the_route_refuses_until_the_card_exists(client, app, tenant_id,
-                                                 auth_headers, monkeypatch):
-    # Every setting an operator could use to turn calls on is set; the
-    # route still stages nothing until the approval card ships.
-    monkeypatch.setattr(calls, 'CARD_READY', SHIPPED_CARD_READY)
+def test_the_route_refuses_while_the_card_gate_is_shut(client, app,
+                                                       tenant_id,
+                                                       auth_headers,
+                                                       monkeypatch):
+    # Every setting an operator could use to turn calls on is set; with
+    # the gate shut the route still stages nothing.
+    monkeypatch.setattr(calls, 'CARD_READY', False)
     monkeypatch.setenv('VOICE_PROVIDER', 'fake')
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://engine.example.test')
     monkeypatch.setenv('DELEGATED_CALLS_NUMBERS', NUMBER)
@@ -491,3 +543,16 @@ def test_a_fresh_process_serves_the_route():
                             timeout=120, check=False)
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.strip().splitlines()[-1] == 'True'
+
+
+def test_a_playbook_enum_outcome_seals_its_values(tmp_path):
+    raw = json.loads((PLAYBOOK_DIR / 'office-info.json').read_text())
+    raw['outcome']['status'] = {'type': 'enum',
+                                'values': ['ready', 'not_ready']}
+    (tmp_path / 'office-info.json').write_text(json.dumps(raw))
+    fields = outcome_schema(load_all(tmp_path)['office-info'])['fields']
+    by_name = {f['name']: f for f in fields}
+    assert by_name['status'] == {'name': 'status', 'type': 'enum',
+                                 'values': ['ready', 'not_ready']}
+    assert by_name['status_quote'] == {'name': 'status_quote',
+                                       'type': 'string'}

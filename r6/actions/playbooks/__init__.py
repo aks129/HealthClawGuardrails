@@ -53,9 +53,18 @@ IDENTITY_FRAGMENTS = ('birth', 'bday', 'dob', 'name', 'mrn', 'ssn',
 PREAMBLE_FACTS = ('preferred_name', 'callback_phone')
 CALLEE_KINDS = ('clinic', 'dentist', 'pharmacy', 'other')
 OUTCOME_TYPES = ('enum', 'datetime', 'bool')
-#: Outcome fields the engine appends to every call.
-COMMON_OUTCOME_FIELDS = ('reached', 'business_confirmed',
-                         'callee_advised_urgent_care', 'follow_up')
+#: Outcome fields the engine appends to every call: name -> (type, enum
+#: values). Kept in this order after the playbook's own fields.
+COMMON_OUTCOME = MappingProxyType({
+    'reached': ('enum', ('human', 'voicemail', 'ivr', 'none')),
+    'business_confirmed': ('bool', ()),
+    'callee_advised_urgent_care': ('bool', ()),
+    'follow_up': ('enum', ('none', 'person_to_call', 'office_will_call',
+                           'unknown')),
+})
+COMMON_OUTCOME_FIELDS = tuple(COMMON_OUTCOME)
+#: Each outcome field `f` has a sibling `f_quote` for the callee's words.
+QUOTE_SUFFIX = '_quote'
 
 _ID = re.compile(r'[a-z][a-z0-9-]{1,39}')
 _NAME = re.compile(r'[a-z][a-z0-9_]{0,31}')
@@ -101,6 +110,7 @@ class Playbook:
     commitments: tuple[Commitment, ...]
     request_template: str
     outcome: Mapping[str, str]  # field -> type, in declared order
+    outcome_values: Mapping[str, tuple[str, ...]]  # enum field -> values
 
 
 def _fail(where, why):
@@ -211,12 +221,15 @@ def _slot(name, raw):
 def _outcome(raw):
     if not isinstance(raw, dict):
         _fail('outcome', 'must be an object')
-    fields = {}
+    fields, values_of = {}, {}
     for name, spec in raw.items():
         where = 'outcome.%s' % name
         _name(name, where)
         if name in COMMON_OUTCOME_FIELDS:
             _fail(where, 'is added by the engine to every call')
+        if name.endswith(QUOTE_SUFFIX):
+            _fail(where, 'the %s suffix is kept for the callee\'s words'
+                  % QUOTE_SUFFIX)
         _keys(spec, where, ('type',), ('values',))
         if spec['type'] not in OUTCOME_TYPES:
             _fail(where, 'type must be one of %s' % ','.join(OUTCOME_TYPES))
@@ -228,8 +241,34 @@ def _outcome(raw):
                 _fail(where, 'values must be a non-empty list')
             for value in values:
                 _name(value, where + '.values')
+            values_of[name] = tuple(values)
         fields[name] = spec['type']
-    return MappingProxyType(fields)
+    return MappingProxyType(fields), MappingProxyType(values_of)
+
+
+def outcome_schema(playbook):
+    """The extraction schema a call plan seals: every outcome field, the
+    playbook's then the engine's, with its type and any enum values, each
+    followed by `<field>_quote`, a string for the callee's exact words. The
+    one owner of the outcome field list: the plan's `outcome_fields` and
+    the script's are both read from it."""
+    typed = [(name, kind, playbook.outcome_values.get(name, ()))
+             for name, kind in playbook.outcome.items()]
+    typed += [(name, kind, values)
+              for name, (kind, values) in COMMON_OUTCOME.items()]
+    fields = []
+    for name, kind, values in typed:
+        field = {'name': name, 'type': kind}
+        if kind == 'enum':
+            field['values'] = list(values)
+        fields += [field, {'name': name + QUOTE_SUFFIX, 'type': 'string'}]
+    return {'fields': fields}
+
+
+def outcome_field_names(schema):
+    """The outcome field names in a schema, without their quote siblings."""
+    return [f['name'] for f in schema['fields']
+            if not f['name'].endswith(QUOTE_SUFFIX)]
 
 
 def parse_playbook(raw, expected_id):
@@ -270,7 +309,7 @@ def parse_playbook(raw, expected_id):
                   '{%s} is not a declared, required slot' % name)
     return Playbook(raw['id'], version, _text(raw['title'], 'title', 80),
                     kinds, MappingProxyType(slots), tuple(groups),
-                    tuple(commitments), template, _outcome(raw['outcome']))
+                    tuple(commitments), template, *_outcome(raw['outcome']))
 
 
 def _no_duplicates(pairs):

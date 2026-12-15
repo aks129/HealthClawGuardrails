@@ -1,4 +1,4 @@
-"""Standard 4's one exception must keep its heading, labels and key phrases.
+"""Standard 4's exceptions must keep their headings, labels and key phrases.
 
 The exception lets a write of person-attested configuration take the
 internal secret without step-up. It is safe only as a closed list: a reviewer
@@ -19,6 +19,11 @@ What this file checks, and all it checks:
 It does not check any other wording in a condition, and it does not check
 that any PR meets a condition. The standard says the second itself, and that
 sentence is one of the ones checked here.
+
+The second exception, signed provider webhooks, is pinned the same way at
+the end of this file: its heading, conditions 1 to 5 and no others, each
+condition's phrases, the test condition 2 names, standard 6's note, and the
+pointers in the development guide and CONTRIBUTING.md.
 """
 
 from __future__ import annotations
@@ -247,3 +252,122 @@ def test_contributing_points_at_the_exception():
     bullet = _fold(text[start:end])
     assert "person-attested configuration" in bullet
     assert "REVIEW_STANDARDS.md" in bullet
+
+
+# ---------------------------------------------------------------------------
+# The second exception: signed provider webhooks
+# ---------------------------------------------------------------------------
+
+WEBHOOK_HEADING = "**Second exception: signed provider webhooks.**"
+WEBHOOK_PHRASES = [
+    (1, "Verified before parsed"),
+    (1, "over the raw request bytes"),
+    (1, "never one from the query string"),
+    (1, "before any part of the body is parsed"),
+    (2, "action id inside the signed body together with its kind"),
+    (2, "must be non-empty and equal to the `external_ref`"),
+    (2, "names the test that fails when that comparison is removed"),
+    (3, "The tenant comes from the stored action"),
+    (3, "only a cross-check"),
+    (3, "refused before anything is written on the row"),
+    (4, "`needs_review` or `failed` only"),
+    (4, "never approves, commits or completes an action"),
+    (5, "bounded refusal audit"),
+    (5, "a fixed detail and nothing from the body in it"),
+]
+# The test condition 2 names, which must exist where condition 2 says it is.
+REF_TEST = ("tests/actions/test_voice_webhook.py",
+            "test_a_ref_that_is_not_the_stored_one_changes_nothing")
+
+
+def _webhook_exception() -> str:
+    block = _standard_4()
+    start = block.index(WEBHOOK_HEADING)
+    return block[start:]
+
+
+def _numbered(number: int) -> str:
+    """One numbered condition, from its number to the next one or a blank."""
+    found = re.search(
+        r"^   %d\. \*\*.*?(?=^   \d\. |^\s*$)" % number,
+        _webhook_exception(), re.MULTILINE | re.DOTALL)
+    assert found, "the webhook exception has no condition %d" % number
+    return found.group(0)
+
+
+def test_the_webhook_exception_is_inside_standard_4():
+    """MUTATION: delete or reword the bold heading -> red."""
+    assert WEBHOOK_HEADING in _standard_4()
+
+
+def test_the_webhook_exception_has_exactly_five_conditions():
+    """MUTATION: add a condition 6, or delete condition 3 -> red."""
+    found = re.findall(r"^   (\d)\. \*\*", _webhook_exception(),
+                       re.MULTILINE)
+    assert found == ["1", "2", "3", "4", "5"]
+    assert "all five of these hold" in _fold(_webhook_exception())
+
+
+@pytest.mark.parametrize("number, phrase", WEBHOOK_PHRASES)
+def test_each_webhook_condition_keeps_its_phrase(number, phrase):
+    """A number that survives a rewrite is not the condition surviving.
+
+    MUTATION, for example, each keeping the number:
+      (1) "raw request bytes" -> "parsed request" -> red
+      (2) "must be non-empty and equal to" -> "should match" -> red
+      (3) "only a cross-check" -> "the source" -> red
+      (4) "never approves, commits or completes" -> "rarely completes" -> red
+      (5) drop "nothing from the body in it" -> red
+    """
+    assert phrase in _fold(_numbered(number)), (
+        "condition %d of the webhook exception no longer says %r"
+        % (number, phrase))
+
+
+def test_the_ref_condition_names_a_test_that_exists():
+    """MUTATION: rename the named test function, or name a file that does
+    not exist -> red."""
+    path, name = REF_TEST
+    assert "`%s` in `%s`" % (name, path) in _fold(_numbered(2))
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert re.search(r"^def %s\(" % name, source, re.MULTILINE)
+
+
+def test_the_webhook_exception_is_not_a_human_gate_and_is_reviewed():
+    """MUTATION: delete either sentence -> red."""
+    block = _fold(_webhook_exception())
+    assert "It is not a human gate" in block
+    assert "none is checked mechanically" in block
+    assert "what a leaked signing secret would allow" in block
+
+
+def test_standard_6_carries_the_webhook_note():
+    """MUTATION: delete standard 6's exception note, or restore "Every query
+    still filters by that tenant", which the lookup does not do -> red."""
+    block = _fold(_item(6))
+    assert "**Exception: signed provider webhooks**" in block
+    assert "take the tenant from the stored action row" in block
+    assert "only as a cross-check" in block
+    assert "The lookup is by signed id and kind." in block
+    assert ("the row's tenant is used for every record and audit row "
+            "written") in block
+
+
+def test_the_development_guide_points_at_the_webhook_exception():
+    """MUTATION: delete the second exception's bullet from
+    docs/development.md, or drop its limit on end states -> red."""
+    guide = DEVELOPMENT.read_text(encoding="utf-8")
+    start = guide.index("- A second written exception")
+    bullet = _fold(guide[start:guide.index("\n- **", start)])
+    assert "for signed provider webhooks" in bullet
+    assert "may move it to `needs_review` or `failed`" in bullet
+    assert "five conditions in standard 4 (and standard 6's note)" in bullet
+
+
+def test_contributing_points_at_the_webhook_exception():
+    """MUTATION: restore CONTRIBUTING.md's "One written exception" -> red."""
+    text = CONTRIBUTING.read_text(encoding="utf-8")
+    start = text.index("- **Writes require a step-up token.**")
+    bullet = _fold(text[start:text.index("\n- **", start + 1)])
+    assert "Two written exceptions to step-up" in bullet
+    assert "for signed provider webhooks" in bullet

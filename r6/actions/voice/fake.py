@@ -9,7 +9,8 @@ tested against both before one provider is chosen:
   timestamp in its own header and a five-minute tolerance;
 - 'shared-secret': HMAC-SHA256 over the body alone.
 
-Its preflight refuses in production, and without a signing secret.
+Its preflight refuses in production, and without a signing secret. While it
+refuses, no webhook verifies either.
 """
 import hashlib
 import hmac
@@ -25,6 +26,7 @@ from r6.constant_time import equal
 SIGNATURE_HEADER = 'x-fake-signature'
 TIMESTAMP_HEADER = 'x-fake-timestamp'
 TOLERANCE_S = 300
+MAX_TIMESTAMP_DIGITS = 12
 
 
 class FakeVoiceProvider:
@@ -79,20 +81,31 @@ class FakeVoiceProvider:
             secret, ts.encode() + b'.' + raw_body, hashlib.sha256).hexdigest()}
 
     def verify_webhook(self, headers, raw_body):
-        secret = self._secret()
-        if not secret:
+        if self.preflight():   # no call it could have placed: refuse all
             return False
         lowered = {k.lower(): v for k, v in headers.items()}
         given = lowered.get(SIGNATURE_HEADER, '')
         if self.signature_mode == 'timestamped-hmac':
             ts = lowered.get(TIMESTAMP_HEADER, '')
-            if not (ts.isascii() and ts.isdigit()) or abs(time.time() - int(ts)) > TOLERANCE_S:
+            # The length first: int() and the subtraction raise on a huge one.
+            if (len(ts) > MAX_TIMESTAMP_DIGITS
+                    or not (ts.isascii() and ts.isdigit())
+                    or abs(time.time() - int(ts)) > TOLERANCE_S):
                 return False
         expected = self.sign(raw_body, timestamp=lowered.get(TIMESTAMP_HEADER))
         return equal(given, expected[SIGNATURE_HEADER])
 
     def parse_event(self, raw_body):
+        """A CallEvent, or ValueError for a body of the wrong shape."""
         data = json.loads(raw_body)
+        if not isinstance(data, dict):
+            raise ValueError('a webhook body is a JSON object')
+        try:
+            return self._event(data)
+        except (TypeError, OverflowError) as exc:
+            raise ValueError('malformed webhook body') from exc
+
+    def _event(self, data):
 
         def when(key):
             value = data.get(key)
@@ -106,6 +119,7 @@ class FakeVoiceProvider:
         return CallEvent(
             provider_ref=str(data.get('provider_ref') or ''),
             metadata_action_id=str(data.get('action_id') or ''),
+            metadata_tenant_id=str(data.get('tenant_id') or ''),
             terminal=data.get('terminal') is True,
             disposition=str(data.get('disposition') or 'unknown'),
             turns=tuple((str(r), str(t)) for r, t in data.get('turns') or ()),

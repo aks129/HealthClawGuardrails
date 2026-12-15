@@ -718,10 +718,10 @@ _UNAUDITED_REFUSALS = {
 }
 
 #: Refusals one client may have audited per window, before the one budget
-#: row: rendered step-up refusals and audit_refusal's callers, one budget
-#: between them. A refusal is by definition unauthenticated, so mandatory audit
-#: is a storage write anyone can trigger; without a bound it is also an
-#: unbounded one. Reuses r6/rate_limit.check_rate_limit — Redis when
+#: row: rendered step-up refusals and the callers of audit_refusal and
+#: audit_unattributed_refusal, one budget between them. A refusal is by
+#: definition unauthenticated, so mandatory audit is a storage write anyone
+#: can trigger; without a bound it is also an unbounded one. Reuses r6/rate_limit.check_rate_limit — Redis when
 #: REDIS_URL is set, the bounded in-memory store otherwise — rather than a
 #: second limiter. The request limiter alone does not bound it:
 #: smbp_blueprint and wearables_blueprint do not mount it. When the limiter
@@ -815,7 +815,17 @@ def audit_refusal(*, tenant: Tenant, detail: str) -> None:
     _bounded_refusal_audit(tenant.id, detail, kind='route')
 
 
-def _bounded_refusal_audit(tenant_id: str, detail: str, *, kind: str) -> None:
+def audit_unattributed_refusal(*, detail: str) -> None:
+    """audit_refusal for a refusal no tenant can be named for, such as a
+    provider webhook whose signature failed: nothing in it is trusted, so
+    nothing in it may say whose row this is. The same per-client budget,
+    shared with every other refusal; the row has no tenant. ``detail`` is a
+    fixed, code-owned string, as for audit_refusal."""
+    _bounded_refusal_audit(None, detail, kind='unattributed')
+
+
+def _bounded_refusal_audit(tenant_id: str | None, detail: str, *,
+                           kind: str) -> None:
     """Write one refusal row under the per-client budget. ``kind`` labels
     the log lines only.
 
@@ -989,7 +999,7 @@ class AuditAssertionError(AssertionError):
 
 def audit(
     *,
-    tenant: Tenant | str,
+    tenant: Tenant | str | None,
     event_type: str,
     resource_type: str | None = None,
     resource_id: str | None = None,
@@ -1014,6 +1024,12 @@ def audit(
     ``detail`` stays PHI-free. The kernel does not sanitize it, because a
     sanitizer that silently drops PHI is worse than a reviewer who sees the
     string. Composition of the detail line stays where the facts are.
+
+    ``tenant`` is None only for a refusal no tenant can be named for
+    (audit_unattributed_refusal, through _bounded_refusal_audit). The row
+    then has no tenant: the column is nullable, and the tenant-scoped audit
+    reads (search and export filter by tenant_id) never return it. Every
+    other caller passes the tenant whose data the event is about.
 
     Records that an audit was emitted on ``g`` for
     install_read_audit_assertion. The PENDING marker install_audit_assertions
