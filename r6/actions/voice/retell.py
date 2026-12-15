@@ -4,18 +4,26 @@ Retell cannot take a whole prompt in the call request: a per-call override
 reaches the first message but not the prompt. So each call gets its own
 Retell LLM, created with the sealed prompt and first message verbatim, and
 the call runs the configured agent with that LLM as its response engine.
-The prompt therefore stays inside what the person approved. No dynamic
-variable is sent at all; the opaque action, attempt and tenant ids travel
-as metadata, which Retell stores and returns in the signed webhook body but
-never puts in a prompt. Retell holds each call's prompt, transcript and
-metadata under a signed Business Associate Agreement; the runbook says what
-an environment must check before real details go over the line.
+No dynamic variable is sent at all; the action, attempt and tenant ids
+travel as metadata, which Retell stores and returns in the signed webhook
+body but never puts in a prompt. Retell holds each call's prompt, transcript
+and metadata under a signed Business Associate Agreement; the runbook says
+what an environment must check before real details go over the line.
+
+Two limits on "the approved prompt is the prompt". Retell documents that the
+per-call response engine replaces the agent's, but its call object does not
+say which one ran, so nothing here can check it after the call: the runbook
+checks it by hand on a supervised call first. And two texts the person does
+not see also reach the model, both fixed here: the tool descriptions and the
+extraction-field descriptions.
 
 The per-call LLM has only end_call and press_digit, no knowledge base and
 no MCP server. The agent it runs under is the operator's, so preflight
 reads it, and its stored LLM, and refuses to run if a tool, knowledge base,
-MCP server or contact memory is attached, or if its webhook does not point
-at PUBLIC_BASE_URL.
+MCP server, contact memory, handbook or rewriting mode is attached, or if
+its webhook does not point at PUBLIC_BASE_URL. Retell's schema makes those
+fields optional, so an absent one reads as unset, except contact memory,
+which must be there and off.
 
 Webhooks are signed with X-Retell-Signature, "v=<ms>,d=<hex>", an
 HMAC-SHA256 of the raw body followed by the timestamp, keyed by the API key
@@ -29,8 +37,8 @@ import json
 import os
 import re
 import time
-from dataclasses import fields as dataclass_fields
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 from r6.actions.rails import _ProviderTransportError, _safe_json, _safe_request
 from r6.actions.voice import CallEvent, PlacedCall
@@ -38,8 +46,11 @@ from r6.constant_time import equal
 
 API = 'https://api.retellai.com'
 SIGNATURE_HEADER = 'x-retell-signature'
+# A body can be replayed inside this window; the webhook route stores one
+# record per action and moves its state once, so a replay changes nothing.
 TOLERANCE_MS = 5 * 60 * 1000
-# Bounded: an unbounded digit run would make int() raise past 4300 digits.
+# The timestamp's length is bounded here, before int() or any arithmetic
+# sees it: int() raises past 4300 digits.
 _SIGNATURE = re.compile(r'v=([0-9]{1,16}),d=([0-9a-f]{64})')
 
 #: The tools a call may use: hanging up, and keypad tones for phone menus.
@@ -50,7 +61,7 @@ CALL_TOOLS = (
      'description': 'Press a keypad digit to move through a phone menu. '
                     'Never to enter a fact about the person.'},
 )
-_ALLOWED_TOOL_TYPES = frozenset(t['type'] for t in CALL_TOOLS)
+CALL_TOOL_TYPES = tuple(t['type'] for t in CALL_TOOLS)
 
 #: Sealed outcome type -> Retell post-call analysis type.
 _ANALYSIS_TYPES = {'bool': 'boolean', 'enum': 'enum', 'datetime': 'string',
@@ -67,17 +78,16 @@ _DISPOSITIONS = {
     'voicemail_reached': 'voicemail',
     'ivr_reached': 'ivr_only',
     'max_duration_reached': 'ended_by_limit',
-    'user_hangup': 'human',
+    'user_hangup': 'human',    # only if the call says so: _disposition
     'agent_hangup': 'human',
 }
 
 _ROLES = {'agent': 'agent', 'user': 'callee'}
 
-#: Whether CallEvent carries the tenant the call was placed with. The field
-#: arrives with the signed-webhook change; until then the adapter still reads
-#: the tenant from metadata but has nowhere to put it.
-_EVENT_HAS_TENANT = 'metadata_tenant_id' in {
-    f.name for f in dataclass_fields(CallEvent)}
+
+def _part(value):
+    """An id as one path segment."""
+    return quote(str(value), safe='')
 
 
 def _now_ms():
@@ -86,7 +96,6 @@ def _now_ms():
 
 def _refuse():
     """Nothing was sent, so nothing was dialled. Pinned by
-    test_a_schema_missing_a_quote_is_refused_before_any_request,
     test_a_variable_in_sealed_text_is_refused_before_any_request and
     test_a_failed_llm_create_dials_nothing."""
     return _ProviderTransportError(outcome_unknown=False)
@@ -106,33 +115,27 @@ def _describe(name, kind):
 
 def analysis_fields(outcome_schema):
     """Retell post_call_analysis_data for the sealed outcome schema, field
-    for field. Refuses a schema with an unknown type, or a field without its
-    `<field>_quote` string sibling: grounding needs the callee's words."""
-    fields = outcome_schema.get('fields') if isinstance(
-        outcome_schema, dict) else None
-    if not isinstance(fields, list) or not fields:
-        raise _refuse()
-    types = {}
+    for field. The rail's validate is the one check of that schema's shape,
+    and execute runs it before any call here."""
     out = []
-    for field in fields:
-        name = field.get('name') if isinstance(field, dict) else None
-        kind = field.get('type') if isinstance(field, dict) else None
-        if not isinstance(name, str) or kind not in _ANALYSIS_TYPES:
-            raise _refuse()
-        types[name] = kind
+    for field in outcome_schema['fields']:
+        name, kind = field['name'], field['type']
         item = {'type': _ANALYSIS_TYPES[kind], 'name': name,
                 'description': _describe(name, kind), 'required': False}
         if kind == 'enum':
-            values = field.get('values')
-            if not isinstance(values, list) or not values:
-                raise _refuse()
-            item['choices'] = list(values)
+            item['choices'] = list(field['values'])
         out.append(item)
-    for name, kind in types.items():
-        if not name.endswith('_quote') and types.get(
-                name + '_quote') != 'string':
-            raise _refuse()
     return out
+
+
+def _rewrites(agent):
+    """Whether the agent adds provider prompt text to a call or rewrites
+    what it says. An empty handbook entry is on: it uses Retell's prompt."""
+    books = agent.get('handbook_config') or {}
+    return (agent.get('enable_expressive_mode')
+            or agent.get('enable_colloquial_model')
+            or not isinstance(books, dict)
+            or any(v is not None and v is not False for v in books.values()))
 
 
 class RetellVoiceProvider:
@@ -165,10 +168,11 @@ class RetellVoiceProvider:
         if not base:
             return ['PUBLIC_BASE_URL is not set']
         try:
-            agent = self._get('/get-agent/%s' % os.environ['RETELL_AGENT_ID'],
-                              version='latest')
-            engine = (agent or {}).get('response_engine') or {}
-            llm = (self._get('/get-retell-llm/%s' % engine['llm_id'])
+            agent = self._get('/get-agent/%s' % _part(
+                os.environ['RETELL_AGENT_ID']), version='latest')
+            engine = (agent or {}).get('response_engine')
+            engine = engine if isinstance(engine, dict) else {}
+            llm = (self._get('/get-retell-llm/%s' % _part(engine['llm_id']))
                    if engine.get('type') == 'retell-llm'
                    and engine.get('llm_id') else None)
         except _ProviderTransportError:
@@ -180,17 +184,26 @@ class RetellVoiceProvider:
             reasons.append('the agent does not run a readable Retell LLM')
         if agent.get('pre_session_tools') or agent.get('post_session_tools'):
             reasons.append('the agent has session tools attached')
-        memory = agent.get('contact_memory_config') or {}
-        if memory.get('enable_read') or memory.get('enable_update'):
-            reasons.append('the agent has contact memory turned on')
-        webhook = agent.get('webhook_url') or ''
-        if not webhook.startswith(base + '/'):
+        # Explicit: an agent made by API reads contact memory by default.
+        memory = agent.get('contact_memory_config')
+        if not isinstance(memory, dict) or any(
+                memory.get(k) is not False
+                for k in ('enable_read', 'enable_update')):
+            reasons.append('the agent does not have contact memory '
+                           'explicitly off')
+        if _rewrites(agent):
+            reasons.append('the agent adds provider prompt text or rewrites '
+                           'what it says (handbook, expressive or '
+                           'colloquial mode)')
+        webhook = agent.get('webhook_url')
+        if not isinstance(webhook, str) or not webhook.startswith(base + '/'):
             reasons.append('the agent webhook is not under PUBLIC_BASE_URL')
         # Unset (absent or null) defaults to call_started, call_ended and
         # call_analyzed, per Retell's agent schema; only a list set without
         # call_analyzed is refused.
         events = agent.get('webhook_events')
-        if events is not None and 'call_analyzed' not in events:
+        if events is not None and (not isinstance(events, list)
+                                   or 'call_analyzed' not in events):
             reasons.append('the agent webhook does not receive call_analyzed')
         if llm is not None:
             if llm.get('knowledge_base_ids'):
@@ -198,7 +211,9 @@ class RetellVoiceProvider:
             if llm.get('mcps') or llm.get('states'):
                 reasons.append('the agent LLM has MCP servers or states')
             tools = llm.get('general_tools') or []
-            if any(t.get('type') not in _ALLOWED_TOOL_TYPES for t in tools):
+            if not isinstance(tools, list) or any(
+                    not isinstance(t, dict)
+                    or t.get('type') not in CALL_TOOL_TYPES for t in tools):
                 reasons.append('the agent LLM has a tool beyond end_call '
                                'and press_digit')
         return reasons
@@ -254,14 +269,26 @@ class RetellVoiceProvider:
         })
         if resp.status_code not in (200, 201):
             # A refusal (4xx) placed nothing. A server error may have
-        # (test_a_refused_call_is_classified).
-            raise _ProviderTransportError(
-                outcome_unknown=resp.status_code >= 500)
+            # (test_a_refused_call_is_classified).
+            unknown = resp.status_code >= 500
+            if not unknown:
+                self._delete_llm(llm_id)
+            raise _ProviderTransportError(outcome_unknown=unknown)
         call = _safe_json(resp)
         ref = call.get('call_id') if isinstance(call, dict) else None
         # An empty ref is the rail's to judge: it may have dialled
         # (test_empty_provider_ref_is_failed_and_outcome_unknown).
         return PlacedCall(provider_ref=ref if isinstance(ref, str) else '')
+
+    def _delete_llm(self, llm_id):
+        """Remove a per-call LLM no call is using: it holds the person's
+        name and number. Best effort; a call that was placed keeps its LLM
+        until #1259."""
+        try:
+            _safe_request('DELETE', API + '/delete-retell-llm/%s'
+                          % _part(llm_id), headers=self._headers())
+        except _ProviderTransportError:
+            pass   # _safe_request has logged it
 
     # --- webhooks and reconcile -----------------------------------------
 
@@ -281,22 +308,31 @@ class RetellVoiceProvider:
         return equal(given, expected)
 
     def parse_event(self, raw_body):
-        """The event in a verified body. A body that is not the documented
-        shape raises ValueError; a missing tenant is not an error here."""
-        data = json.loads(raw_body)
-        if not isinstance(data, dict) or not isinstance(data.get('call'),
-                                                        dict):
-            raise ValueError('not a Retell call event')
-        return _event(data['call'],
-                      terminal=data.get('event') == 'call_analyzed')
+        """The event in a verified body. Only ValueError for a body that is
+        not the documented shape; a missing tenant is '' and the route's to
+        refuse."""
+        try:
+            data = json.loads(raw_body)
+            return _event(data['call'],
+                          terminal=data['event'] == 'call_analyzed')
+        except _NOT_THE_SHAPE as exc:
+            raise ValueError('not a Retell call event') from exc
 
     def fetch_call(self, provider_ref):
-        call = self._get('/v2/get-call/%s' % provider_ref)
+        call = self._get('/v2/get-call/%s' % _part(provider_ref))
         if call is None:
             return None
         # Terminal only once the analysis, and with it the extraction, is in.
-        return _event(call, terminal=call.get('call_status') in (
-            'ended', 'error', 'not_connected') and 'call_analysis' in call)
+        try:
+            return _event(call, terminal=call.get('call_status') in (
+                'ended', 'error', 'not_connected') and 'call_analysis' in call)
+        except _NOT_THE_SHAPE:
+            return None   # reconcile sends it to a person
+
+
+#: What reading a JSON value of the wrong type, size or depth raises.
+_NOT_THE_SHAPE = (ValueError, TypeError, AttributeError, KeyError,
+                  OverflowError, OSError, RecursionError)
 
 
 def _when(ms):
@@ -306,38 +342,34 @@ def _when(ms):
         tzinfo=None)
 
 
-def call_metadata(call):
-    """(action_id, tenant_id) from a call's metadata, as place_call sent
-    them and the signed body returns them. Either may be ''."""
-    metadata = call.get('metadata') or {}
-    if not isinstance(metadata, dict):
-        raise ValueError('call metadata is not an object')
-    return (str(metadata.get('action_id') or ''),
-            str(metadata.get('tenant_id') or ''))
+def _disposition(call, analysis, extracted):
+    disposition = _DISPOSITIONS.get(call.get('disconnection_reason'),
+                                    'unknown')
+    if disposition == 'human':
+        # Who hung up does not show who was there, so a person needs the
+        # call's own answer to say so. Both end needs_review either way.
+        if analysis.get('in_voicemail'):
+            return 'voicemail'
+        if extracted.get('reached') != 'human':
+            return 'unknown'
+    return disposition
 
 
 def _event(call, *, terminal):
     analysis = call.get('call_analysis') or {}
-    if not isinstance(analysis, dict):
-        raise ValueError('call_analysis is not an object')
-    reason = call.get('disconnection_reason')
-    disposition = _DISPOSITIONS.get(reason, 'unknown') if terminal \
-        else 'unknown'
-    if terminal and disposition == 'human' and analysis.get('in_voicemail'):
-        disposition = 'voicemail'
-    action_id, tenant_id = call_metadata(call)
-    utterances = call.get('transcript_object') or ()
-    if not isinstance(utterances, list) or not all(
-            isinstance(u, dict) for u in utterances):
-        raise ValueError('transcript_object is not a list of utterances')
-    turns = tuple((_ROLES[u['role']], str(u.get('content') or ''))
-                  for u in utterances if u.get('role') in _ROLES)
-    extracted = analysis.get('custom_analysis_data') or {}
-    extra = {'metadata_tenant_id': tenant_id} if _EVENT_HAS_TENANT else {}
+    extracted = dict(analysis.get('custom_analysis_data') or {})
+    # As place_call sent it and the signed body returns it.
+    metadata = call.get('metadata') or {}
     return CallEvent(
         provider_ref=str(call.get('call_id') or ''),
-        metadata_action_id=action_id,
-        terminal=terminal, disposition=disposition, turns=turns,
-        extracted=dict(extracted) if isinstance(extracted, dict) else {},
+        metadata_action_id=str(metadata.get('action_id') or ''),
+        metadata_tenant_id=str(metadata.get('tenant_id') or ''),
+        terminal=terminal,
+        disposition=(_disposition(call, analysis, extracted) if terminal
+                     else 'unknown'),
+        turns=tuple((_ROLES[u['role']], str(u.get('content') or ''))
+                    for u in call.get('transcript_object') or ()
+                    if u.get('role') in _ROLES),
+        extracted=extracted,
         started_at=_when(call.get('start_timestamp')),
-        ended_at=_when(call.get('end_timestamp')), **extra)
+        ended_at=_when(call.get('end_timestamp')))

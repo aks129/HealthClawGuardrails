@@ -11,8 +11,20 @@ A Business Associate Agreement with Retell is signed. Retell stores each
 call's transcript, its metadata, and its prompt in the per-call LLM described
 below, all under that agreement. Before an environment places a call with a
 real person's details, confirm that its `RETELL_API_KEY` belongs to the
-account the agreement covers. Until that is confirmed, call only numbers you
-control, with synthetic details.
+account the agreement covers.
+
+Until that is confirmed, and every check in "Check on the first supervised
+call" has passed, set `DELEGATED_CALLS_NUMBERS` to numbers you control and use
+synthetic details. The owner signs off before that list is widened or unset.
+
+Settle recording too. An agent with no `data_storage_setting` stores
+transcripts **and audio recordings**, and with no
+`data_storage_retention_days` keeps them forever
+([agent schema](https://docs.retellai.com/openapi-final.yaml)). The opening
+line tells the other side the call is transcribed; it does not say it is
+recorded. The adapter never reads the recording, and preflight does not check
+either setting. Decide both with the owner before calling a number you do not
+control.
 
 ## How a call is placed
 
@@ -24,12 +36,21 @@ control, with synthetic details.
 2. It then calls `POST /v2/create-phone-call` with the configured agent
    (`override_agent_id`) and the new LLM as its response engine, the call's
    time limit, the fixed voicemail message and the extraction fields. The
-   action and attempt ids travel as `metadata`. No dynamic variables are sent.
+   action, attempt and tenant ids travel as `metadata`. No dynamic variables
+   are sent.
 3. Retell reports `call_analyzed` to the agent's webhook URL. The engine
-   verifies `X-Retell-Signature` with `RETELL_API_KEY`.
+   verifies `X-Retell-Signature` with `RETELL_API_KEY`
+   ([format](https://docs.retellai.com/features/secure-webhook)).
 
-The per-call LLMs are not deleted yet. Delete them by hand
-(`DELETE /delete-retell-llm/<llm_id>`) until that is automated (#1259).
+Retell retries a webhook that gets no 2xx within 10 seconds, up to 3 times
+([docs](https://docs.retellai.com/features/webhook-overview)), so a 409 is
+retried like any other refusal. The docs do not give the interval, or say
+whether a retry is signed afresh. One sent with the first timestamp after 5
+minutes is refused here; reconcile then asks for the call.
+
+A per-call LLM is deleted only when Retell refuses the call. After a call is
+placed it stays: delete it by hand (`DELETE /delete-retell-llm/<llm_id>`)
+until that is automated (#1259).
 
 ## Settings
 
@@ -73,7 +94,9 @@ curl -sS -X POST https://api.retellai.com/create-agent \
 ```
 
 `contact_memory_config` must be sent: an agent created by API reads contact
-memory unless told not to, and preflight refuses one that does.
+memory unless told not to, and preflight refuses one that does not have both
+set to false. Do not send `handbook_config`: even an empty entry in it adds
+Retell's own prompt text.
 
 Leave the number with no outbound agent; calls name the agent per call.
 Inbound calls should hear a fixed message that names no one ("This line only
@@ -87,11 +110,17 @@ and its stored LLM (`GET /get-retell-llm/<llm_id>`). It refuses to call if:
 
 - any setting in the table above is missing;
 - the agent's response engine is not a readable Retell LLM;
-- the agent has pre- or post-session tools, or contact memory turned on;
+- the agent has pre- or post-session tools;
+- the agent's contact memory is not explicitly off, read and update both;
+- the agent has a handbook entry, expressive mode or colloquial mode on, which
+  add prompt text or rewrite what is said;
 - the agent's webhook URL is not under `PUBLIC_BASE_URL`, or excludes
   `call_analyzed`;
 - the stored LLM has a knowledge base, an MCP server, states, or a tool
   other than `end_call` and `press_digit`.
+
+Apart from contact memory, Retell's schema makes these fields optional, so an
+absent one reads as unset.
 
 ## Check on the first supervised call
 
@@ -101,8 +130,12 @@ The docs do not settle these. Check each on a call to a number you control:
   says the first message word for word.
 - Voicemail gets the fixed message and nothing else. Ring out to voicemail
   and listen to what was left.
-- The call ran the per-call LLM, not the placeholder: get-call shows the
-  agent's response engine as the new `llm_id`, and the agent followed the
-  sealed prompt.
+- The call ran the per-call LLM, not the placeholder. The call object does not
+  name the LLM, so judge by what was said: the placeholder only hangs up, so
+  the agent must ask the sealed question.
 - The transcript shows speaker roles (`agent`, `user`).
-- `call_analyzed` arrives, verifies, and carries the extraction fields.
+- `call_analyzed` arrives, verifies, and carries the extraction fields and all
+  three ids.
+
+Then replace the fixtures in `tests/fixtures/retell/`, which are written from
+the docs, with these payloads, using made-up names and numbers.

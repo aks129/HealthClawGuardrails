@@ -25,7 +25,7 @@
       "in_voicemail": false,
       "user_sentiment": "Neutral",
       "call_successful": true,
-      "custom_analysis_data": {"answer_given": true, "answer_given_quote": "We open at nine."}
+      "custom_analysis_data": {"answer_given": true, "answer_given_quote": "We open at nine.", "reached": "human", "reached_quote": "this is the front desk"}
     },
     "data_storage_setting": "everything"
   }

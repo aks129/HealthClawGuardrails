@@ -1,0 +1,43 @@
+"""Privacy policy section 5 says what a delegated call sends to Retell.
+
+Each place_call parameter maps to the words that disclose it, so a new
+parameter fails here until the page covers it. What an adapter sends beyond
+these parameters is not seen.
+
+MUTATION, each run against the committed tree:
+  drop the Retell entry from privacy.html section 5
+      -> test_section_5_says_what_a_call_sends
+  add a parameter to VoiceProvider.place_call
+      -> test_section_5_says_what_a_call_sends
+"""
+import inspect
+from pathlib import Path
+
+from r6.actions.voice import VoiceProvider
+
+PRIVACY = Path(__file__).resolve().parent.parent / 'templates' / 'privacy.html'
+
+DISCLOSED = {
+    'to_e164': 'the number to call',
+    'first_message': 'the script for the call',
+    'agent_prompt': 'the script for the call',
+    'voicemail_message': 'the voicemail message',
+    'outcome_schema': 'the list of what to find out',
+    'max_duration_s': 'the time limit',
+    'metadata': 'one for the action, one for the attempt and one for your '
+                'private space',
+    'idempotency_key': 'one for the attempt',   # the attempt id again
+}
+
+
+def test_section_5_says_what_a_call_sends():
+    text = PRIVACY.read_text(encoding='utf-8')
+    section = text[text.index('<h2 id="third-party">'):
+                   text.index('<h2 id="messaging">')]
+    start = section.index('<strong>Retell AI</strong> (retellai.com)')
+    entry = section[start:section.index('</li>', start)]
+    sent = set(inspect.signature(VoiceProvider.place_call).parameters)
+    assert sent - {'self'} == set(DISCLOSED)
+    for words in DISCLOSED.values():
+        assert words in entry, words
+    assert 'sends back a transcript' in entry

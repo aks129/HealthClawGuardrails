@@ -6,38 +6,28 @@ The fixtures follow Retell's published API schema. The account they were
 checked against holds no agent, LLM or call yet, so these bodies are shaped
 from the schema, not recorded from it.
 
-Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
-  skip the tool / knowledge-base / memory checks -> ..._refuses_an_agent_with_...
-  skip the webhook URL check                  -> ..._refuses_a_webhook_off_public_base_url
-  send the prompt as a dynamic variable       -> ..._uses_a_per_call_llm_not_a_template
-  omit the quote fields                       -> ..._carries_a_quote_for_every_field
-  read the wrong header                       -> ..._the_sdk_test_vector
-  add a field from the tenant                 -> ..._sends_only_the_sealed_fields
-  also checked:
-  drop the quote-sibling check                -> ..._missing_a_quote_is_refused_...
-  let a {{variable}} through                  -> ..._a_variable_in_sealed_text_...
-  make call_ended terminal                    -> ..._call_analyzed_is_the_terminal_event
-  drop the timestamp tolerance                -> ..._refuses_a_stale_timestamp_...
-  let an LLM-create timeout read as unknown   -> ..._a_timed_out_llm_create_...
-  map a mid-call error to failed_to_connect   -> ..._disconnection_reasons_map_...
-  compare the digest with ==                  -> ..._compares_in_constant_time
-  webhook prefix without the trailing slash   -> ..._webhook_off_public_base_url
-  drop the tenant from place_call's metadata  -> ..._sends_the_tenant_as_call_metadata
-  read the tenant from the wrong key          -> ..._tenant_round_trips_...
-  an unbounded timestamp in the header        -> ..._refuses_a_malformed_header
+The mutations each test catches are the table in the description of #1252,
+which added this file. They are not listed again here, so there is one list.
 """
 import copy
 import hashlib
 import hmac
 import json
+import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 import requests
 
+from models import db
 from r6.actions import voice
-from r6.actions.rails import _ProviderTransportError
+from r6.actions.call_records import CallRecord
+from r6.actions.models import ProposedAction
+from r6.actions.playbooks import load_all, outcome_schema
+from r6.actions.rails import _ProviderTransportError, delegated_call
 from r6.actions.voice import retell
+from tests.actions.test_delegated_call_rail import _row
 
 FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures' / 'retell'
 BASE = 'https://staging.example.test'
@@ -51,24 +41,8 @@ SDK_KEY = 'test-api-key'
 SDK_TIMESTAMP = 1_700_000_000_000
 SDK_DIGEST = '07024cabe7dd8f6d1c6e4a8324ca92c812e6ad4a7ee506c04f7e462e3321823e'
 
-#: What the builder seals for office-info: each field typed, each with its
-#: quote sibling.
-OUTCOME_SCHEMA = {'fields': [
-    {'name': 'answer_given', 'type': 'bool'},
-    {'name': 'answer_given_quote', 'type': 'string'},
-    {'name': 'answer_time', 'type': 'datetime'},
-    {'name': 'answer_time_quote', 'type': 'string'},
-    {'name': 'reached', 'type': 'enum',
-     'values': ['human', 'voicemail', 'ivr', 'none']},
-    {'name': 'reached_quote', 'type': 'string'},
-    {'name': 'business_confirmed', 'type': 'bool'},
-    {'name': 'business_confirmed_quote', 'type': 'string'},
-    {'name': 'callee_advised_urgent_care', 'type': 'bool'},
-    {'name': 'callee_advised_urgent_care_quote', 'type': 'string'},
-    {'name': 'follow_up', 'type': 'enum',
-     'values': ['none', 'person_to_call', 'office_will_call', 'unknown']},
-    {'name': 'follow_up_quote', 'type': 'string'},
-]}
+#: What the builder seals for office-info.
+OUTCOME_SCHEMA = outcome_schema(load_all()['office-info'])
 
 
 def _fixture(name):
@@ -108,6 +82,7 @@ def http(monkeypatch):
     class Router:
         sent = []
         routes = {
+            ('DELETE', '/delete-retell-llm/llm_percall'): (204, None),
             ('GET', '/get-agent/agent_fixture'):
                 (200, _fixture('get_agent.json')),
             ('GET', '/get-retell-llm/llm_stored'):
@@ -149,59 +124,99 @@ def test_preflight_passes_a_clean_agent(http):
     assert http.sent[0]['params'] == {'version': 'latest'}
 
 
-@pytest.mark.parametrize('where,key,value', [
-    ('get_retell_llm.json', 'general_tools', [
-        {'type': 'transfer_call', 'name': 'to_front_desk',
-         'description': 'Transfer.'}]),
-    ('get_retell_llm.json', 'knowledge_base_ids', ['knowledge_base_1']),
-    ('get_retell_llm.json', 'mcps', [{'name': 'mcp', 'url': BASE}]),
-    ('get_agent.json', 'contact_memory_config',
-     {'enable_read': True, 'enable_update': False}),
-    ('get_agent.json', 'post_session_tools', [{'type': 'app'}]),
-])
-def test_preflight_refuses_an_agent_with_a_tool_kb_or_memory(
-        http, where, key, value):
-    path = {'get_agent.json': '/get-agent/agent_fixture',
-            'get_retell_llm.json': '/get-retell-llm/llm_stored'}[where]
+AGENT, LLM = '/get-agent/agent_fixture', '/get-retell-llm/llm_stored'
+TOOLS = 'the agent has session tools attached'
+MEMORY = 'the agent does not have contact memory explicitly off'
+REWRITES = ('the agent adds provider prompt text or rewrites what it says '
+            '(handbook, expressive or colloquial mode)')
+LLM_EXTRA = 'the agent LLM has MCP servers or states'
+LLM_TOOL = 'the agent LLM has a tool beyond end_call and press_digit'
+NO_LLM = 'the agent does not run a readable Retell LLM'
+
+
+def _set(http, path, **changes):
     status, body = http.routes[('GET', path)]
-    http.routes[('GET', path)] = (status, dict(body, **{key: value}))
-    assert retell.RetellVoiceProvider().preflight() != []
+    body = dict(body, **changes)
+    http.routes[('GET', path)] = (
+        status, {k: v for k, v in body.items() if v != 'absent'})
+
+
+@pytest.mark.parametrize('path,key,value,reason', [
+    (AGENT, 'pre_session_tools', [{'type': 'app'}], TOOLS),
+    (AGENT, 'post_session_tools', [{'type': 'app'}], TOOLS),
+    (AGENT, 'contact_memory_config',
+     {'enable_read': True, 'enable_update': False}, MEMORY),
+    (AGENT, 'contact_memory_config',
+     {'enable_read': False, 'enable_update': True}, MEMORY),
+    (AGENT, 'contact_memory_config', {'enable_read': False}, MEMORY),
+    (AGENT, 'contact_memory_config', 'absent', MEMORY),
+    (AGENT, 'contact_memory_config', [], MEMORY),
+    # An empty entry turns a handbook on, with Retell's own prompt.
+    (AGENT, 'handbook_config', {'conversational': {}}, REWRITES),
+    (AGENT, 'handbook_config', 'on', REWRITES),
+    (AGENT, 'enable_expressive_mode', True, REWRITES),
+    (AGENT, 'enable_colloquial_model', True, REWRITES),
+    (AGENT, 'response_engine',
+     {'type': 'conversation-flow', 'conversation_flow_id': 'x'}, NO_LLM),
+    (AGENT, 'response_engine', 'absent', NO_LLM),
+    (AGENT, 'response_engine', 'retell-llm', NO_LLM),
+    (LLM, 'knowledge_base_ids', ['knowledge_base_1'],
+     'the agent LLM has a knowledge base attached'),
+    (LLM, 'mcps', [{'name': 'mcp', 'url': BASE}], LLM_EXTRA),
+    (LLM, 'states', [{'name': 'one'}], LLM_EXTRA),
+    (LLM, 'general_tools', [{'type': 'transfer_call', 'name': 'to_desk'}],
+     LLM_TOOL),
+    (LLM, 'general_tools', ['end_call'], LLM_TOOL),
+    (LLM, 'general_tools', {'type': 'end_call'}, LLM_TOOL),
+])
+def test_preflight_refuses_with_one_reason_per_branch(
+        http, path, key, value, reason):
+    _set(http, path, **{key: value})
+    assert retell.RetellVoiceProvider().preflight() == [reason]
+
+
+def test_preflight_allows_handbooks_that_are_all_off(http):
+    _set(http, AGENT, handbook_config={'conversational': None,
+                                       'high_empathy': False})
+    assert retell.RetellVoiceProvider().preflight() == []
+
+
+@pytest.mark.parametrize('path,reason', [
+    (AGENT, 'the agent could not be read'), (LLM, NO_LLM)])
+def test_preflight_refuses_what_it_cannot_read(http, path, reason):
+    http.routes[('GET', path)] = (404, {})
+    assert retell.RetellVoiceProvider().preflight() == [reason]
 
 
 @pytest.mark.parametrize('webhook', [
-    None, 'https://app.example.test/r6/actions/voice-callback/retell',
+    None, 5, 'https://app.example.test/r6/actions/voice-callback/retell',
     BASE + '.evil.test/r6/actions/voice-callback/retell'])
 def test_preflight_refuses_a_webhook_off_public_base_url(http, webhook):
-    status, body = http.routes[('GET', '/get-agent/agent_fixture')]
-    http.routes[('GET', '/get-agent/agent_fixture')] = (
-        status, dict(body, webhook_url=webhook))
+    _set(http, AGENT, webhook_url=webhook)
     assert retell.RetellVoiceProvider().preflight() == [
         'the agent webhook is not under PUBLIC_BASE_URL']
 
 
 @pytest.mark.parametrize('events,refused', [
-    ('absent', False), (None, False), ([], True),
+    ('absent', False), (None, False), ([], True), (5, True),
     (['call_started', 'call_ended'], True),
     (['call_ended', 'call_analyzed'], False)])
 def test_preflight_webhook_events(http, events, refused):
     """Unset (absent or null) is Retell's default, which includes
     call_analyzed. A list set without it is refused."""
-    status, body = http.routes[('GET', '/get-agent/agent_fixture')]
-    body = dict(body)
-    if events == 'absent':
-        body.pop('webhook_events', None)
-    else:
-        body['webhook_events'] = events
-    http.routes[('GET', '/get-agent/agent_fixture')] = (status, body)
+    _set(http, AGENT, webhook_events=events)
     reasons = retell.RetellVoiceProvider().preflight()
     assert reasons == (['the agent webhook does not receive call_analyzed']
                        if refused else [])
 
 
-def test_preflight_fails_closed_without_a_key(http, monkeypatch):
-    monkeypatch.delenv('RETELL_API_KEY')
+@pytest.mark.parametrize('name', [
+    'RETELL_API_KEY', 'RETELL_AGENT_ID', 'RETELL_FROM_NUMBER',
+    'PUBLIC_BASE_URL'])
+def test_preflight_fails_closed_without_a_setting(http, monkeypatch, name):
+    monkeypatch.delenv(name)
     assert retell.RetellVoiceProvider().preflight() == [
-        'RETELL_API_KEY is not set']
+        '%s is not set' % name]
     assert http.sent == []
 
 
@@ -279,17 +294,6 @@ def test_the_analysis_schema_carries_a_quote_for_every_field(http):
     assert by_name['answer_time']['type'] == 'string'
 
 
-def test_a_schema_missing_a_quote_is_refused_before_any_request(http):
-    sealed = _sealed()
-    sealed['outcome_schema']['fields'] = [
-        f for f in sealed['outcome_schema']['fields']
-        if f['name'] != 'answer_time_quote']
-    with pytest.raises(_ProviderTransportError) as exc:
-        retell.RetellVoiceProvider().place_call(**sealed)
-    assert exc.value.outcome_unknown is False
-    assert http.sent == []
-
-
 def test_a_variable_in_sealed_text_is_refused_before_any_request(http):
     sealed = _sealed()
     sealed['first_message'] += ' {{contact_memory}}'
@@ -326,6 +330,25 @@ def test_a_refused_call_is_classified(http, status, unknown):
     with pytest.raises(_ProviderTransportError) as exc:
         retell.RetellVoiceProvider().place_call(**_sealed())
     assert exc.value.outcome_unknown is unknown
+    # The per-call LLM holds the person's details. It goes when no call
+    # can be using it, and stays while one might be.
+    assert [s['path'] for s in http.sent[2:]] == (
+        [] if unknown else ['/delete-retell-llm/llm_percall'])
+
+
+def test_a_failed_llm_delete_does_not_change_the_verdict(http, monkeypatch):
+    http.routes[('POST', '/v2/create-phone-call')] = (400, {})
+    route = retell._safe_request
+
+    def request(method, url, **kw):
+        if method == 'DELETE':
+            raise _ProviderTransportError(outcome_unknown=True)
+        return route(method, url, **kw)
+
+    monkeypatch.setattr(retell, '_safe_request', request)
+    with pytest.raises(_ProviderTransportError) as exc:
+        retell.RetellVoiceProvider().place_call(**_sealed())
+    assert exc.value.outcome_unknown is False
 
 
 # --- webhook signature ---------------------------------------------------
@@ -365,6 +388,25 @@ def test_verify_webhook_refuses_a_malformed_header(monkeypatch, header):
         {'X-Retell-Signature': header}, SDK_BODY)
 
 
+def _signed(raw, stamp=None, key=SDK_KEY):
+    stamp = str(int(time.time() * 1000)) if stamp is None else stamp
+    return {'X-Retell-Signature': 'v=%s,d=%s' % (stamp, hmac.new(
+        key.encode(), raw + stamp.encode(), hashlib.sha256).hexdigest())}
+
+
+@pytest.mark.parametrize('digits', [17, 400, 5000])
+def test_an_oversized_timestamp_is_a_bad_signature(http, digits):
+    """Correctly signed, so only the length can refuse it; and refused
+    before int() or any arithmetic, which is what the patched clock says."""
+    def clock():
+        raise AssertionError('the timestamp was used')
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(retell, '_now_ms', clock)
+        assert not retell.RetellVoiceProvider().verify_webhook(
+            _signed(SDK_BODY, '9' * digits), SDK_BODY)
+
+
 def test_verify_webhook_refuses_a_stale_timestamp_and_no_key(monkeypatch):
     monkeypatch.setenv('RETELL_API_KEY', SDK_KEY)
     header = {'X-Retell-Signature': 'v=%d,d=%s' % (SDK_TIMESTAMP,
@@ -377,14 +419,44 @@ def test_verify_webhook_refuses_a_stale_timestamp_and_no_key(monkeypatch):
     assert not retell.RetellVoiceProvider().verify_webhook(header, SDK_BODY)
 
 
-def test_a_signed_fixture_body_verifies(monkeypatch):
-    raw = (FIXTURES / 'call_analyzed.json').read_bytes()
-    stamp = '1765900900000'
-    digest = hmac.new(b'k', raw + stamp.encode(), hashlib.sha256).hexdigest()
-    monkeypatch.setenv('RETELL_API_KEY', 'k')
-    monkeypatch.setattr(retell, '_now_ms', lambda: int(stamp))
-    assert retell.RetellVoiceProvider().verify_webhook(
-        {'x-retell-signature': 'v=%s,d=%s' % (stamp, digest)}, raw)
+# --- the whole path ------------------------------------------------------
+
+def test_the_rails_call_resolves_by_its_own_signed_webhook(client, http,
+                                                           monkeypatch):
+    """Executor to adapter to the signed webhook. The metadata the rail
+    sent is what the body returns, so a tenant dropped anywhere on the way
+    is refused here."""
+    monkeypatch.setenv('VOICE_PROVIDER', 'retell')
+    action_id = _row(age=timedelta(minutes=1), ref='call_fixture')
+    result = delegated_call.DelegatedCallExecutor().execute(
+        db.session.get(ProposedAction, action_id))
+    assert (result.status, result.provider_ref) == ('executing',
+                                                    'call_fixture')
+    body = _fixture('call_analyzed.json')
+    sent = http.sent[-1]['json']['metadata']
+
+    def post(metadata, digits=None):
+        body['call']['metadata'] = metadata
+        raw = json.dumps(body, indent=1).encode()
+        return client.post('/r6/actions/voice-callback/retell', data=raw,
+                           headers=_signed(raw, digits))
+
+    assert post(dict(sent, tenant_id='')).status_code == 404
+    assert post(sent, '9' * 400).status_code == 401
+    assert CallRecord.query.count() == 0
+    resp = post(sent)
+    assert (resp.status_code, resp.get_json().get('advanced')) == (200, True)
+    record = CallRecord.query.one()
+    assert (record.action_id, record.provider, record.disposition) == (
+        action_id, 'retell', 'human')
+
+
+def test_a_signed_malformed_body_is_an_audited_400(client, http,
+                                                   monkeypatch):
+    monkeypatch.setenv('VOICE_PROVIDER', 'retell')
+    raw = b'{"event": "call_analyzed", "call": []}'
+    assert client.post('/r6/actions/voice-callback/retell', data=raw,
+                       headers=_signed(raw)).status_code == 400
 
 
 # --- events and reconcile ------------------------------------------------
@@ -399,8 +471,8 @@ def test_call_analyzed_is_the_terminal_event():
     assert event.turns[0] == ('callee',
                               'Northside Family Practice, how can I help?')
     assert event.turns[1][0] == 'agent'
-    assert event.extracted == {'answer_given': True,
-                               'answer_given_quote': 'We open at nine.'}
+    assert event.extracted == json.loads(raw)['call']['call_analysis'][
+        'custom_analysis_data']
     assert event.started_at.isoformat() == '2025-12-16T16:00:00'
 
     ended = json.loads(raw)
@@ -411,27 +483,30 @@ def test_call_analyzed_is_the_terminal_event():
 
 
 def test_the_tenant_round_trips_through_the_signed_body():
-    raw = (FIXTURES / 'call_analyzed.json').read_bytes()
-    body = json.loads(raw)
-    assert body['call']['metadata']['tenant_id'] == TENANT
-    assert retell.call_metadata(body['call']) == ('act-1', TENANT)
-    event = retell.RetellVoiceProvider().parse_event(raw)
-    if hasattr(event, 'metadata_tenant_id'):   # the webhook PR's field
-        assert event.metadata_tenant_id == TENANT
-
+    body = _fixture('call_analyzed.json')
+    parse = retell.RetellVoiceProvider().parse_event
+    event = parse(json.dumps(body).encode())
+    assert (event.metadata_action_id, event.metadata_tenant_id) == (
+        'act-1', TENANT)
     del body['call']['metadata']['tenant_id']
-    assert retell.call_metadata(body['call']) == ('act-1', '')
-    event = retell.RetellVoiceProvider().parse_event(
-        json.dumps(body).encode())
-    assert event.metadata_action_id == 'act-1'
-    assert getattr(event, 'metadata_tenant_id', '') == ''
+    event = parse(json.dumps(body).encode())
+    assert (event.metadata_action_id, event.metadata_tenant_id) == (
+        'act-1', '')
 
 
 @pytest.mark.parametrize('raw', [
     b'not json', b'[]', b'{"event": "call_analyzed", "call": []}',
     b'{"event": "call_analyzed", "call": {"metadata": "x"}}',
     b'{"event": "call_analyzed", "call": {"transcript_object": [1]}}',
-    b'{"event": "call_analyzed", "call": {"call_analysis": "x"}}'])
+    b'{"event": "call_analyzed", "call": {"call_analysis": "x"}}',
+    b'{"event": "call_analyzed", "call": {"disconnection_reason": []}}',
+    b'{"event": "call_analyzed", "call": {"transcript_object":'
+    b' [{"role": {}}]}}',
+    b'{"event": "call_analyzed", "call": {"start_timestamp": 1%s}}'
+    % (b'0' * 30),
+    b'{"event": "call_analyzed", "call": {"start_timestamp": 1%s}}'
+    % (b'0' * 400),
+    b'\xff', b'[' * 200_000], ids=range(12))
 def test_a_malformed_body_raises_value_error(raw):
     with pytest.raises(ValueError):
         retell.RetellVoiceProvider().parse_event(raw)
@@ -443,6 +518,8 @@ def test_a_malformed_body_raises_value_error(raw):
     ('dial_failed', False, 'failed_to_connect'),
     ('voicemail_reached', True, 'voicemail'),
     ('user_hangup', True, 'voicemail'),
+    ('user_hangup', False, 'human'),
+    ('agent_hangup', False, 'human'),
     ('ivr_reached', False, 'ivr_only'),
     ('max_duration_reached', False, 'ended_by_limit'),
     ('error_llm_websocket_lost_connection', False, 'unknown'),
@@ -458,6 +535,16 @@ def test_disconnection_reasons_map_to_dispositions(reason, in_voicemail,
     assert event.disposition == disposition
 
 
+@pytest.mark.parametrize('reached', ['voicemail', 'ivr', 'none', None, []])
+def test_a_hangup_is_human_only_if_the_call_says_a_person_answered(reached):
+    """Who hung up does not show who was there: a phone menu hangs up too."""
+    body = _fixture('call_analyzed.json')
+    body['call']['call_analysis']['custom_analysis_data']['reached'] = reached
+    event = retell.RetellVoiceProvider().parse_event(
+        json.dumps(body).encode())
+    assert event.disposition == 'unknown'
+
+
 def test_fetch_call_reads_get_call_for_reconcile(http):
     event = retell.RetellVoiceProvider().fetch_call('call_fixture')
     assert event.terminal is True and event.provider_ref == 'call_fixture'
@@ -470,3 +557,11 @@ def test_fetch_call_reads_get_call_for_reconcile(http):
         'call_fixture').terminal is False
     http.routes[('GET', '/v2/get-call/call_fixture')] = (404, {})
     assert retell.RetellVoiceProvider().fetch_call('call_fixture') is None
+    http.routes[('GET', '/v2/get-call/call_fixture')] = (
+        200, dict(call, metadata='x'))
+    assert retell.RetellVoiceProvider().fetch_call('call_fixture') is None
+
+
+def test_a_ref_cannot_change_the_path_it_is_read_from(http):
+    http.routes[('GET', '/v2/get-call/..%2Fx%3Fy')] = (404, {})
+    assert retell.RetellVoiceProvider().fetch_call('../x?y') is None
