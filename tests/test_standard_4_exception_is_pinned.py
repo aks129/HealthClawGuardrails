@@ -341,9 +341,13 @@ def test_the_webhook_exception_is_not_a_human_gate_and_is_reviewed():
 
 
 def test_standard_6_carries_the_webhook_note():
-    """MUTATION: delete standard 6's exception note -> red."""
+    """MUTATION: delete standard 6's exception note, or restore "Every query
+    still filters by that tenant", which the lookup does not do -> red."""
     block = _fold(_item(6))
     assert "**Exception: signed provider webhooks**" in block
     assert "take the tenant from the stored action row" in block
     assert "only as a cross-check" in block
+    assert "The lookup is by signed id and kind." in block
+    assert ("the row's tenant is used for every record and audit row "
+            "written") in block
 

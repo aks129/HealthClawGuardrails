@@ -142,7 +142,8 @@ review bot reads THIS file, so keep it current.)
    **Exception: signed provider webhooks** that meet standard 4's second
    exception have no `X-Tenant-Id`. They take the tenant from the stored
    action row, and use a tenant in the signed body only as a cross-check.
-   Every query still filters by that tenant.
+   The lookup is by signed id and kind. After binding, the row's tenant is
+   used for every record and audit row written.
 7. **Redaction on external read paths** — responses leaving the guardrail
    boundary use `apply_redaction` / `apply_patient_controlled_redaction`.
 8. **Clinical outputs carry disclaimers** and are decision support, never

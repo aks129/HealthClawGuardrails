@@ -9,7 +9,8 @@ tested against both before one provider is chosen:
   timestamp in its own header and a five-minute tolerance;
 - 'shared-secret': HMAC-SHA256 over the body alone.
 
-Its preflight refuses in production, and without a signing secret.
+Its preflight refuses in production, and without a signing secret. While it
+refuses, no webhook verifies either.
 """
 import hashlib
 import hmac
@@ -79,8 +80,7 @@ class FakeVoiceProvider:
             secret, ts.encode() + b'.' + raw_body, hashlib.sha256).hexdigest()}
 
     def verify_webhook(self, headers, raw_body):
-        secret = self._secret()
-        if not secret:
+        if self.preflight():   # no call it could have placed: refuse all
             return False
         lowered = {k.lower(): v for k, v in headers.items()}
         given = lowered.get(SIGNATURE_HEADER, '')

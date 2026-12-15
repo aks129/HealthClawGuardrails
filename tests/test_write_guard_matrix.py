@@ -164,7 +164,7 @@ def _setup_fasten_connection(app):
 # PUT  /r6/actions/facts                   |  x  | x |    |    |    |  x   |  x   |  x
 # POST /r6/actions/<id>/review             |  x  | x |    | x  | x  |      |  x   |  x
 # POST /r6/actions/callback/<provider>     |     |   |    |    |    |  x   |  x   |  x
-# POST /r6/actions/voice-callback/<prov>   |     |   |    |    |    |  x   |  x   |  x
+# POST /r6/actions/voice-callback/<prov>   |     |   |    |    |    |  x   |      |  x
 # POST /fasten/webhook                     |     |   |    |    |    |  x   |  x   |  x
 # POST /fasten/connections                 |  x  | x |    |    |    |      |  x   |  x
 # POST /fasten/jobs/<id>/retry             |  x  | x |    | x  |    |      |  x   |  x  <- #912
@@ -507,7 +507,7 @@ MATRIX: tuple = (
         id="actions-voice-callback",
         method="POST", path="/r6/actions/voice-callback/fake",
         endpoint="actions.voice_callback",
-        guards=frozenset({INTERNAL_SECRET, TENANT_FILTER, AUDIT}),
+        guards=frozenset({INTERNAL_SECRET, AUDIT}),
         anon_refusal=(401,), internal_secret_status=401,
         note="The secret is the adapter's webhook signature over the raw "
              "body, read before anything parses it; never a query "
@@ -516,7 +516,8 @@ MATRIX: tuple = (
              "returns from the call's metadata and must carry the "
              "provider's ref; its tenant is the stored row's. The body's "
              "tenant is only a cross-check, refused when empty or "
-             "different. No step-up: the caller is the "
+             "different. TENANT_FILTER is absent: the lookup is by signed "
+             "id and kind, and the row supplies the tenant. No step-up: the caller is the "
              "provider, not a person or an agent, and holds no tenant "
              "token; the signature is its credential. One signing secret "
              "serves every tenant, so a leaked secret forges events for "
@@ -745,7 +746,6 @@ KNOWN_GET_MUTATORS = {
     "shl.fetch_file": "SMART Health Link U flag: a GET by spec; spends one use, drops the ciphertext on the last, audits the read",
     "actions.list_contacts": "audits the read in its own commit; writes nothing else",
     "actions.read_facts": "audits the read in its own commit; writes nothing else",
-    "actions.call_outcome": "audits the read in its own commit; writes nothing else",
 }
 
 
