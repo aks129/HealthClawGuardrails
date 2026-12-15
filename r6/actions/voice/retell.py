@@ -4,9 +4,10 @@ Retell cannot take a whole prompt in the call request: a per-call override
 reaches the first message but not the prompt. So each call gets its own
 Retell LLM, created with the sealed prompt and first message verbatim, and
 the call runs the configured agent with that LLM as its response engine.
-No dynamic variable is sent at all; the action, attempt and tenant ids
-travel as metadata, which Retell stores and returns in the signed webhook
-body but never puts in a prompt. Retell holds each call's prompt, transcript
+No dynamic variable is sent at all
+(test_place_call_sends_only_the_sealed_fields); the action, attempt and
+tenant ids travel as metadata, which Retell stores and returns in the
+signed webhook body but never puts in a prompt. Retell holds each call's prompt, transcript
 and metadata under a signed Business Associate Agreement; the runbook says
 what an environment must check before real details go over the line.
 
@@ -23,13 +24,15 @@ reads it, and its stored LLM, and refuses to run if a tool, knowledge base,
 MCP server, contact memory, handbook or rewriting mode is attached, or if
 its webhook does not point at PUBLIC_BASE_URL. Retell's schema makes those
 fields optional, so an absent one reads as unset, except contact memory,
-which must be there and off.
+which must be there and off
+(test_preflight_refuses_with_one_reason_per_branch).
 
 Webhooks are signed with X-Retell-Signature, "v=<ms>,d=<hex>", an
 HMAC-SHA256 of the raw body followed by the timestamp, keyed by the API key
-that carries the webhook badge, so rotating the key rotates verification.
-Only call_analyzed is terminal: it is the event that carries the
-extraction, and the call record is written once.
+that carries the webhook badge, so rotating the key rotates verification
+(test_verify_webhook_accepts_the_sdk_test_vector). Only call_analyzed is
+terminal: it is the event that carries the extraction, and the call record
+is written once (test_call_analyzed_is_the_terminal_event).
 """
 import hashlib
 import hmac

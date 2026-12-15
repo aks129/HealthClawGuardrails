@@ -22,7 +22,7 @@ from models import db
 from r6.actions import voice
 from r6.actions.call_records import CallRecord
 from r6.actions.models import ProposedAction
-from r6.actions.playbooks import load_all, outcome_schema
+from r6.actions.playbooks import OUTCOME_TYPES, load_all, outcome_schema
 from r6.actions.rails import _ProviderTransportError, delegated_call
 from r6.actions.voice import retell
 from tests.actions.test_delegated_call_rail import _row
@@ -156,6 +156,8 @@ def _set(http, path, **changes):
     (AGENT, 'enable_colloquial_model', True, REWRITES),
     (AGENT, 'response_engine',
      {'type': 'conversation-flow', 'conversation_flow_id': 'x'}, NO_LLM),
+    (AGENT, 'response_engine',
+     {'type': 'conversation-flow', 'llm_id': 'llm_stored'}, NO_LLM),
     (AGENT, 'response_engine', 'absent', NO_LLM),
     (AGENT, 'response_engine', 'retell-llm', NO_LLM),
     (LLM, 'knowledge_base_ids', ['knowledge_base_1'],
@@ -291,6 +293,10 @@ def test_the_analysis_schema_carries_a_quote_for_every_field(http):
         'human', 'voicemail', 'ivr', 'none']
     assert by_name['answer_given']['type'] == 'boolean'
     assert by_name['answer_time']['type'] == 'string'
+
+
+def test_every_type_the_rail_accepts_has_an_analysis_type():
+    assert set(retell._ANALYSIS_TYPES) == set(OUTCOME_TYPES) | {'string'}
 
 
 def test_a_variable_in_sealed_text_is_refused_before_any_request(http):
