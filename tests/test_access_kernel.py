@@ -1831,6 +1831,9 @@ _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      # kernel's bounded refusal audit. A new module, written
                      # against the kernel from the start.
                      'r6/actions/call_routes.py',
+                     # The outcome read: require_grant and audit, from the
+                     # start.
+                     'r6/actions/call_outcome.py',
                      # slice 10a: the four FHIR resource handlers (create,
                      # read, update, search) read the tenant through the
                      # kernel. This is the god module's FIRST kernel import

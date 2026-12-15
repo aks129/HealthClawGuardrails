@@ -1,0 +1,410 @@
+"""The outcome read of a delegated call.
+
+Each record is written by the signed webhook (tests/actions/
+test_voice_webhook.py), through the fake adapter.
+
+Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
+  include extracted values in the answer -> ..._outcome_carries_no_callee_string
+  let an agent-turn quote count          -> ..._outcome_carries_no_callee_string
+  drop the audit                         -> ..._outcome_carries_no_callee_string
+  drop the bool answer-word check        -> ..._bool_quote_must_carry_the_value
+  ignore the other polarity in the turn  -> ..._bool_quote_must_carry_the_value
+  accept a negation as a no              -> ..._bool_quote_must_carry_the_value
+  drop negations from the turn check     -> ..._bool_quote_must_carry_the_value
+  count the no of "no problem"           -> ..._bool_quote_must_carry_the_value
+  drop each clause of _stated, one by one -> ..._datetime_quote_must_carry_the_value
+  check the quote only, or the turn only -> ..._datetime_quote_must_carry_the_value
+  leave astimezone outside the try       -> ..._value_no_zone_can_hold_is_not_quoted
+  catch ValueError only                  -> ..._value_no_zone_can_hold_is_not_quoted
+  drop OSError from the zone lookup      -> ..._zone_name_that_is_a_directory_is_no_zone
+  skip the callee-zone conversion        -> ..._aware_value_is_read_in_the_callee_zone
+  drop the kind filter                   -> ..._another_kind_has_no_outcome
+  drop the tenant filter                 -> ..._outcome_read_is_scoped_to_the_tenant
+  pass flags_json keys through           -> ..._flags_are_a_fixed_set
+  read stored JSON without checking it   -> ..._unreadable_stored_record_fails_closed
+  evaluate despite a playbook mismatch   -> ..._outcome_says_which_case_applies
+  report no fields as evaluated          -> ..._outcome_says_which_case_applies
+  type only the playbook's own fields    -> ..._engine_fields_are_typed_by_the_one_owner
+  audit the 404 miss                     -> ..._a_miss_is_unaudited_and_names_nothing
+  echo the action id in the 404          -> ..._a_miss_is_unaudited_and_names_nothing
+"""
+import json
+from datetime import timedelta
+
+import pytest
+
+from models import db
+from r6.actions.call_records import CallRecord
+from r6.actions.models import ProposedAction
+from r6.models import AuditEventRecord
+from r6.stepup import generate_step_up_token
+from tests.actions.test_delegated_call_rail import SENTINEL, TENANT, _row
+from tests.actions.test_voice_webhook import _details, _post, _provider
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    return _provider(monkeypatch)
+
+
+def _recorded(client, fake, extracted, turns):
+    action_id = _row(age=timedelta(minutes=1))
+    raw = json.dumps({'provider_ref': 'fake_ref_1', 'action_id': action_id,
+                      'tenant_id': TENANT,
+                      'terminal': True, 'disposition': 'human',
+                      'turns': turns, 'extracted': extracted}).encode()
+    assert _post(client, fake, raw).status_code == 200
+    return action_id
+
+
+def _tenant_token():
+    return {'X-Tenant-Id': TENANT,
+            'X-Step-Up-Token': generate_step_up_token(TENANT)}
+
+
+def test_outcome_carries_no_callee_string(client, fake):
+    action_id = _recorded(client, fake, extracted={
+        'answer_given': True, 'answer_given_quote': 'yes we are open',
+        'answer_time': '2026-12-15T15:00:00',
+        'answer_time_quote': 'Tuesday at 3pm',
+        'business_confirmed': True,
+        'business_confirmed_quote': 'the clinic, yes',   # the agent said it
+        'reached': SENTINEL, 'reached_quote': SENTINEL,
+        'notes': SENTINEL, SENTINEL: True,
+    }, turns=[['agent', 'Hi, this is an AI assistant. Am I speaking with '
+                        'the clinic, yes?'],
+              ['callee', 'Yes, we are open! Come by Tuesday at 3pm.'],
+              # Its own turn: "two" in it is a number no time accounts for.
+              ['callee', SENTINEL]])
+    resp = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token())
+    assert resp.status_code == 200
+    assert SENTINEL not in resp.get_data(as_text=True)
+    body = resp.get_json()
+    assert body['disposition'] == 'human'
+    assert body['quoted'] == {'answer_given': True,
+                                 'answer_time': '2026-12-15T15:00:00'}
+    assert set(body['not_quoted']) == {
+        'business_confirmed', 'reached', 'callee_advised_urgent_care',
+        'follow_up'}
+    assert any(d == 'call outcome read' for d in _details())
+
+
+def _outcome(client, fake, extracted, callee):
+    action_id = _recorded(client, fake, extracted=extracted,
+                          turns=[['callee', text] for text in callee])
+    return client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token()).get_json()
+
+
+@pytest.mark.parametrize('value,quote,turn,quoted', [
+    (True, 'yes', 'Yes, we are open today.', True),
+    (False, 'no', 'No, we are closed today.', True),
+    (True, 'we', 'No, we are closed today.', False),       # no polarity
+    (True, 'we', 'We are open today.', False),             # no polarity
+    (True, 'no', 'No, we are closed today.', False),       # contradicts
+    (True, 'yes', 'Yes. Actually no, we are closed.', False),  # both said
+    (False, 'nope', 'Nope, we are closed today.', True),
+    (False, 'nah', 'Nah, not today.', True),
+    # A negation is not an answer: "don't know" and "can't say" say neither.
+    (False, "don't know", "I don't know if we can advise that.", False),
+    (False, "can't say", "I can't say, you would need to ask.", False),
+    (False, 'not', 'We are not sure.', False),
+    (True, 'yes', "Yes, but we can't today.", False),  # negation in the turn
+    # These say "no" and answer nothing.
+    (False, 'no', 'No problem, this is the clinic.', False),
+    (False, 'no problem', 'No problem, this is the clinic.', False),
+    (False, 'no', 'No idea, let me check.', False),
+    (False, 'no', 'No worries, go ahead.', False),
+    (False, 'no', 'No problem. No, we are closed today.', True),
+    (True, 'yes', 'Yes, no idea though.', False),      # a no beside a yes
+])
+def test_bool_quote_must_carry_the_value(client, fake, value, quote, turn,
+                                         quoted):
+    body = _outcome(client, fake, {'answer_given': value,
+                                   'answer_given_quote': quote}, [turn])
+    assert ('answer_given' in body['quoted']) is quoted
+    if quoted:
+        assert body['quoted']['answer_given'] is value
+
+
+def test_engine_fields_are_typed_by_the_one_owner(client, fake):
+    """The engine's own fields take their types from the playbook module's
+    outcome_schema, as the playbook's do: business_confirmed is a bool and
+    can be quoted; reached is an enum and never is."""
+    body = _outcome(client, fake, {
+        'business_confirmed': True, 'business_confirmed_quote': 'yes',
+        'reached': 'human', 'reached_quote': 'yes'},
+        ['Yes, this is the clinic.'])
+    assert body['quoted'] == {'business_confirmed': True}
+    assert 'reached' in body['not_quoted']
+
+
+PM = '2026-12-15T15:00:00'
+AM = '2026-12-15T03:00:00'
+T10 = '2026-12-15T10:00:00'
+T11 = '2026-12-15T11:00:00'
+T12 = '2026-12-15T12:00:00'
+M15 = '2026-12-15T15:15:00'
+T3 = '2026-12-03T15:00:00'
+PM9 = '2026-12-15T21:00:00'
+
+
+DATETIME_ROWS = [
+    (PM, 'Tuesday at 3pm', True),
+    (PM, 'Tuesday at 3 p.m.', True),
+    (PM, 'Tuesday at 3 in the afternoon', True),
+    (PM, 'Tuesday at 15:00', True),             # 24-hour, unambiguous
+    (PM, 'the 15th at 3:00 pm', True),
+    (AM, 'Tuesday at 3am', True),
+    (AM, 'Tuesday at 3 in the morning', True),
+    (PM, 'Tuesday at 3', False),                # am or pm unsaid
+    (AM, 'Tuesday at 3', False),
+    (PM, 'Tuesday at 3am', False),              # the other half of the day
+    (AM, 'Tuesday at 3pm', False),
+    (PM, 'the 15th at 3:00', False),
+    (PM, 'come by at three', False),      # no number the value can be read in
+    (PM, 'Wednesday at 3pm', False),      # another day
+    (PM, 'Tuesday at 4pm', False),        # another hour
+    (PM, 'at 3pm', False),                # no day at all
+    # 10, 11 and 12 are 12-hour forms too: they need am or pm.
+    (T10, 'Tuesday at 10 am', True),
+    (T10, 'Tuesday at 10 pm', False),
+    (T10, 'Tuesday at 10', False),
+    (T11, 'Tuesday at 11 am', True),
+    (T11, 'Tuesday at 11 pm', False),
+    (T11, 'Tuesday at 11', False),
+    (T12, 'Tuesday at 12 noon', True),
+    (T12, 'Tuesday at 12 pm', True),
+    (T12, 'Tuesday at 12 am', False),
+    (T12, 'Tuesday at 12', False),
+    # One number is the minute or the day, never both.
+    (M15, 'the 15th at 3:15 pm', True),
+    (M15, 'Tuesday at 15:15', True),
+    (M15, '3:15 pm', False),
+    (M15, 'at 15:15', False),
+    # On the hour, a quote that names another minute does not state it.
+    (PM, 'Tuesday at 3:00 pm', True),
+    (PM, 'Tuesday at 3:30 pm', False),
+    (PM, 'Tuesday at 15:30', False),
+    # A quote that names two different times states neither.
+    (PM, 'Tuesday at 3 pm, actually 4 pm', False),
+    (PM, 'Tuesday at 4 pm, no, 3 pm', False),
+    (PM, 'Tuesday at 3:00, sorry, 3:30 pm', False),
+    (AM, 'Tuesday at 3 am, I mean 4 am', False),
+    (PM, 'Tuesday at 3 pm, yes, 3 pm', True),
+    (AM, 'Tuesday at 3:15 am', False),          # 3:15 is not 3:00
+    (M15, 'Tuesday at 3:20 pm', False),         # 3:20 is not 3:15
+    (PM, 'Tuesday at 4 in the afternoon', False),
+    # A number is the day only as an ordinal or after its month.
+    (PM, '3 pm, we have 15 people', False),
+    (T3, '3 pm, 3 pm', False),
+    (T3, 'the 3rd at 3 pm', True),
+    (PM, 'December 15 at 3 pm', True),
+    (PM, 'December 16 at 3 pm', False),
+    (PM, 'Tuesday, we have 15 people', False),  # no minute: not 15:00
+    (PM, 'Tuesday the 15th', False),            # the day twice, no hour
+    # "I am" names no half of the day.
+    (AM, 'I am free Tuesday at 3', False),
+    (PM, 'I am free Tuesday at 3 pm', True),
+    # Known limit, pinned so it stays visible: a number that is the value's
+    # hour reads as the hour, whatever it counts.
+    (PM, 'we have 3 people Tuesday afternoon', True),
+    # The turn, not only the quote: an extractor that quotes the first half
+    # of a correction does not get it confirmed.
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, actually 4 pm.'),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm. Sorry, 3:30 pm.'),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, no wait, Wednesday.'),
+    (PM, '3 pm on the 15th', False, 'Wednesday, 3 pm on the 15th.'),
+    (PM, 'Tuesday at 3 pm', True, 'Yes, Tuesday at 3 pm works, see you.'),
+    # Any number or half of the day the value does not account for.
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, actually 4.'),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, actually four.'),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, actually noon.'),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, sorry, 3 in the morning.'),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, sorry, 3 a.m.'),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, no wait, the 3rd.'),
+    (PM9, 'Tuesday at 9 pm', False, 'Tuesday at 9 pm, sorry, 9 am.'),
+    (PM, 'the 15th at 3 pm', False, 'the 15th at 3 pm, no wait, the 16th.'),
+    (M15, 'Tuesday at 3:15 pm', False, 'Tuesday at 3:15 pm, no, 3 pm.'),
+    (M15, 'Tuesday afternoon at 3', False, 'Tuesday afternoon at 3:15.'),
+    (PM, 'Tuesday the 15', False, 'Tuesday the 15th.'),
+    # Known limits, pinned: a correction with no number, half of the day or
+    # weekday in it, and fail-closed on an unrelated greeting.
+    (PM, 'Tuesday at 3 pm', True, 'Tuesday at 3 pm. No, tomorrow.'),
+    (PM, 'Tuesday at 3 pm', False, 'Good morning. Tuesday at 3 pm.'),
+]
+
+
+@pytest.mark.parametrize('value,quote,quoted,turn', [
+    row if len(row) == 4 else row + (None,) for row in DATETIME_ROWS])
+def test_datetime_quote_must_carry_the_value(client, fake, value, quote,
+                                             quoted, turn):
+    """turn None wraps the quote in words that state no time or day."""
+    if turn is None:
+        turn = 'Sure, ' + quote + ', see you then.'
+    body = _outcome(client, fake, {'answer_time': value,
+                                   'answer_time_quote': quote}, [turn])
+    assert ('answer_time' in body['quoted']) is quoted
+    assert body['evaluation'] == 'evaluated'
+
+
+def test_flags_are_a_fixed_set(client, fake):
+    action_id = _recorded(client, fake, extracted={}, turns=[])
+    CallRecord.query.filter_by(action_id=action_id).update({'flags_json': json.dumps(
+        {'disclosed_on_voicemail': True, 'injected_key': True,
+         'keypad_matches_disclosure': 'yes'})})
+    db.session.commit()
+    body = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token()).get_json()
+    assert body['flags'] == {'disclosed_on_voicemail': True}
+
+
+def test_outcome_needs_a_tenant_token(client, fake):
+    action_id = _recorded(client, fake, extracted={}, turns=[])
+    resp = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers={'X-Tenant-Id': TENANT})
+    assert resp.status_code == 401
+
+
+OTHER = 'voice-other-tenant'
+
+
+def test_the_outcome_read_is_scoped_to_the_tenant(client, fake):
+    action_id = _recorded(client, fake, extracted={}, turns=[])
+    outcome = client.get('/r6/actions/%s/outcome' % action_id, headers={
+        'X-Tenant-Id': OTHER,
+        'X-Step-Up-Token': generate_step_up_token(OTHER)})
+    assert outcome.status_code == 404
+
+
+@pytest.mark.parametrize('which', ['other-tenant', 'no-such-action'])
+def test_a_miss_is_unaudited_and_names_nothing(client, fake, which):
+    """The 404 is deliberately unaudited: it writes no row, and its body
+    carries nothing stored, neither the action id nor any call text."""
+    action_id = _recorded(client, fake,
+                          extracted={'notes': SENTINEL},
+                          turns=[['callee', SENTINEL]])
+    tenant, path_id = ((OTHER, action_id) if which == 'other-tenant'
+                       else (TENANT, 'act-missing'))
+    before = AuditEventRecord.query.count()
+    resp = client.get('/r6/actions/%s/outcome' % path_id, headers={
+        'X-Tenant-Id': tenant,
+        'X-Step-Up-Token': generate_step_up_token(tenant)})
+    assert resp.status_code == 404
+    db.session.expire_all()
+    assert AuditEventRecord.query.count() == before
+    text = resp.get_data(as_text=True)
+    assert SENTINEL not in text and action_id not in text
+
+
+def test_unreadable_stored_record_fails_closed(client, fake):
+    action_id = _recorded(client, fake, extracted={}, turns=[])
+    CallRecord.query.filter_by(action_id=action_id).update(
+        {'transcript_json': '[["callee"]]', 'outcome_json': '[1]'})
+    db.session.commit()
+    resp = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token())
+    assert resp.status_code == 422
+    assert resp.get_json() == {'error': 'The call record could not be read'}
+    assert 'call outcome read refused; reason=unreadable' in _details()
+
+
+def _row_with(payload):
+    """An executing call with its own sealed payload."""
+    action = ProposedAction(tenant_id=TENANT, kind='delegated-call',
+                            payload=payload)
+    db.session.add(action)
+    db.session.commit()
+    ProposedAction.query.filter_by(id=action.id).update(
+        {'status': 'executing', 'external_ref': 'fake_ref_1',
+         'attempt_id': 'a-1'}, synchronize_session=False)
+    db.session.commit()
+    return action.id
+
+
+@pytest.mark.parametrize('change,evaluation', [
+    ({'outcome_fields': []}, 'no_fields_declared'),
+    ({'playbook': {'id': 'office-info', 'version': 99}},
+     'playbook_version_mismatch'),
+    ({}, 'evaluated'),
+])
+def test_outcome_says_which_case_applies(client, fake, change, evaluation):
+    from tests.actions.test_delegated_call_rail import _sealed_payload
+    action_id = _row_with(dict(_sealed_payload(), **change))
+    raw = json.dumps({'provider_ref': 'fake_ref_1', 'action_id': action_id,
+                      'tenant_id': TENANT,
+                      'terminal': True, 'disposition': 'human',
+                      'turns': [['callee', 'Yes, we are open.']],
+                      'extracted': {'answer_given': True,
+                                    'answer_given_quote': 'yes'}}).encode()
+    assert _post(client, fake, raw).status_code == 200
+    body = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token()).get_json()
+    assert body['evaluation'] == evaluation
+    assert ('answer_given' in body['quoted']) is (evaluation == 'evaluated')
+
+
+def test_aware_value_is_read_in_the_callee_zone(client, fake):
+    """20:00 UTC is 15:00 in the contact's zone (America/New_York): the
+    callee's "3 pm" states it, and the value comes back in that zone."""
+    body = _outcome(client, fake, {'answer_time': '2026-12-15T20:00:00+00:00',
+                                   'answer_time_quote': 'Tuesday at 3 pm'},
+                    ['Sure, Tuesday at 3 pm, see you then.'])
+    assert body['quoted'] == {'answer_time': '2026-12-15T15:00:00-05:00'}
+
+
+def test_a_yes_to_another_question_is_quoted(client, fake):
+    """Known limit, pinned so it stays visible, and the reason the key is
+    "quoted": nothing ties the "yes" to the field it was filed under."""
+    body = _outcome(client, fake, {
+        'callee_advised_urgent_care': True,
+        'callee_advised_urgent_care_quote': 'yes'},
+        ['Yes, we are open today.'])
+    assert body['quoted'] == {'callee_advised_urgent_care': True}
+
+
+@pytest.mark.parametrize('value', ['0001-01-01T00:00:00Z',
+                                   '9999-12-31T23:59:59-12:00'])
+def test_a_value_no_zone_can_hold_is_not_quoted(client, fake, value):
+    """Near the year limits the conversion to the contact's zone overflows.
+    The value is not quoted, and the read still answers."""
+    action_id = _recorded(client, fake, extracted={'answer_time': value},
+                          turns=[])
+    resp = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token())
+    assert resp.status_code == 200
+    assert 'answer_time' in resp.get_json()['not_quoted']
+
+
+def test_a_zone_name_that_is_a_directory_is_no_zone(client, fake):
+    """ZoneInfo('America') opens a directory: an OSError, not a ValueError."""
+    from tests.actions.test_delegated_call_rail import _sealed_payload
+    payload = _sealed_payload()
+    payload['contact']['tz'] = 'America'
+    action_id = _row_with(payload)
+    raw = json.dumps({'provider_ref': 'fake_ref_1', 'action_id': action_id,
+                      'tenant_id': TENANT,
+                      'terminal': True, 'disposition': 'human',
+                      'turns': [], 'extracted': {}}).encode()
+    assert _post(client, fake, raw).status_code == 200
+    resp = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token())
+    assert resp.status_code == 200
+
+
+def test_an_action_of_another_kind_has_no_outcome(client, fake):
+    """A text with a call record of its own: only its kind is wrong, so the
+    kind filter is what answers 404."""
+    call_id = _recorded(client, fake, extracted={}, turns=[])
+    sms = ProposedAction(tenant_id=TENANT, kind='sms', payload={})
+    db.session.add(sms)
+    db.session.commit()
+    CallRecord.query.filter_by(action_id=call_id).update(
+        {'action_id': sms.id}, synchronize_session=False)
+    db.session.commit()
+    assert CallRecord.query.filter_by(action_id=sms.id,
+                                      tenant_id=TENANT).count() == 1
+    resp = client.get('/r6/actions/%s/outcome' % sms.id,
+                      headers=_tenant_token())
+    assert resp.status_code == 404
