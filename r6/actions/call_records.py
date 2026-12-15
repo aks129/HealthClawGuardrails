@@ -44,7 +44,14 @@ class CallRecord(db.Model):
 def record_terminal_event(action, event, provider):
     """Store a terminal CallEvent for `action` and return (end state, fixed
     code). Commits. A second event for the same action stores nothing, not
-    even its audit row, and returns the verdict of the first."""
+    even its audit row, and returns the verdict of the first.
+
+    A closed tenant takes no new records. The call was placed before the
+    person disconnected, so how it ended is still kept, but nothing said on
+    it: no turns and no extracted fields (#1264). Asked just before the
+    write; a disconnect that commits between the two is not seen."""
+    from r6.fasten import models as _fasten_models_mod   # at call time
+    action_id, tenant_id = action.id, action.tenant_id
     state, code = verdict(event.disposition)
     disposition = (event.disposition if event.disposition in DISPOSITIONS
                    else 'unknown')
@@ -52,25 +59,28 @@ def record_terminal_event(action, event, provider):
     if event.started_at and event.ended_at:
         duration = max(0, int((event.ended_at - event.started_at)
                               .total_seconds()))
+    turns, extracted = event.turns, event.extracted
+    if _fasten_models_mod.tenant_closed(tenant_id):
+        turns, extracted = (), {}
     try:
         # Flushed by the audit write, so a duplicate raises in either call.
         db.session.add(CallRecord(
-            action_id=action.id, tenant_id=action.tenant_id,
+            action_id=action_id, tenant_id=tenant_id,
             provider=provider, provider_ref=event.provider_ref,
             disposition=disposition, started_at=event.started_at,
             ended_at=event.ended_at, duration_s=duration,
-            transcript_json=json.dumps([list(t) for t in event.turns]),
-            outcome_json=json.dumps(event.extracted)))
+            transcript_json=json.dumps([list(t) for t in turns]),
+            outcome_json=json.dumps(extracted)))
         add_audit_event(
-            'create', resource_type='ProposedAction', resource_id=action.id,
-            agent_id='voice:%s' % provider, tenant_id=action.tenant_id,
+            'create', resource_type='ProposedAction', resource_id=action_id,
+            agent_id='voice:%s' % provider, tenant_id=tenant_id,
             detail='call ended; disposition=%s; duration_s=%s'
             % (disposition, 'unknown' if duration is None else duration))
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
         existing = CallRecord.query.filter_by(
-            action_id=action.id, tenant_id=action.tenant_id).first()
+            action_id=action_id, tenant_id=tenant_id).first()
         if existing is None:
             raise   # not the duplicate: some other constraint refused it
         return verdict(existing.disposition)   # the other writer won

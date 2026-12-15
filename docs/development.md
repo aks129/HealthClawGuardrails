@@ -94,10 +94,14 @@ Flask/DB), report builders, and a `register_*_routes` function wired in
   (`r6/actions/`): `commit` only submits the action, and a separate approval
   endpoint consumes a single-use credential bound to that action. Calls,
   texts and forms all go through it.
-- One written exception to step-up: a write of person-attested configuration
+- A written exception to step-up: a write of person-attested configuration
   (saved contacts, attested facts) may take the internal secret alone, under
   the five conditions in `.github/REVIEW_STANDARDS.md` standard 4. It waives
   step-up only, and it is not a human gate.
+- A second written exception, for signed provider webhooks: a provider's
+  signed report on an action may move it to `needs_review` or `failed`
+  without step-up or `X-Tenant-Id`, taking the tenant from the stored
+  action, under the five conditions in standard 4 (and standard 6's note).
 - **`X-Human-Confirmed` is not a human gate.** Direct clinical FHIR writes
   answer HTTP 428 until the header is present, but the caller sets it about
   itself, so an agent that already holds a write token passes it. It is a

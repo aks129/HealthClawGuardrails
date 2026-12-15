@@ -101,10 +101,49 @@ review bot reads THIS file, so keep it current.)
    (c), (d) and (e) against the diff and the tests the PR names, and (b)
    against the linked change. Anything outside those five is standard 4 as
    written.
+
+   **Second exception: signed provider webhooks.** A provider's report on
+   an action it was asked to carry out, such as the outcome of a call, may
+   change that action's state without `validate_step_up_token` and without
+   `X-Tenant-Id`. The caller is the provider, which holds no tenant token;
+   its credential is a signature over the request. This exception covers
+   that report only. It is not a human gate, and it adds no other write. A
+   webhook may use it only if all five of these hold, and the PR says so
+   in its description:
+   1. **Verified before parsed.** The signature is verified over the raw
+      request bytes, with a secret from the environment and never one from
+      the query string, before any part of the body is parsed.
+   2. **Bound by the signed action id, kind and ref.** The action is looked
+      up by the action id inside the signed body together with its kind,
+      and the provider's ref in the event must be non-empty and equal to
+      the `external_ref` stored when the action was executed. The PR names
+      the test that fails when that comparison is removed, and reports its
+      mutation. For the voice webhook that test is
+      `test_a_ref_that_is_not_the_stored_one_changes_nothing` in
+      `tests/actions/test_voice_webhook.py`.
+   3. **The tenant comes from the stored action.** Every later read and
+      write uses the stored row's `tenant_id`. A tenant in the body is only
+      a cross-check: if it is empty or different, the event is refused
+      before anything is written on the row.
+   4. **It ends in `needs_review` or `failed` only.** The webhook never
+      approves, commits or completes an action. A person reads what the
+      provider reported.
+   5. **Refusals are audited PHI-free.** A refused webhook leaves an
+      AuditEvent through the kernel's bounded refusal audit, with a fixed
+      detail and nothing from the body in it.
+
+   The PR also says what a leaked signing secret would allow, since one
+   secret may serve every tenant. A reviewer checks the five against the
+   diff and the tests the PR names; none is checked mechanically.
 5. **`validate_step_up_token` returns `(bool, str)` — always destructure.**
    Coercing the tuple to a boolean is a silent auth bypass.
 6. **Tenant isolation:** every `R6Resource` (and sibling-table) query filters
    by `tenant_id`; tenant comes from the `X-Tenant-Id` header, never the body.
+   **Exception: signed provider webhooks** that meet standard 4's second
+   exception have no `X-Tenant-Id`. They take the tenant from the stored
+   action row, and use a tenant in the signed body only as a cross-check.
+   The lookup is by signed id and kind. After binding, the row's tenant is
+   used for every record and audit row written.
 7. **Redaction on external read paths** — responses leaving the guardrail
    boundary use `apply_redaction` / `apply_patient_controlled_redaction`.
 8. **Clinical outputs carry disclaimers** and are decision support, never

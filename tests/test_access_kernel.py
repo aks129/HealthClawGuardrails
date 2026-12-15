@@ -1827,6 +1827,10 @@ _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      # The delegated-call builder: its write grant and open
                      # tenant check go through the kernel. A new module.
                      'r6/actions/calls.py',
+                     # The signed voice webhook: its refusals go through the
+                     # kernel's bounded refusal audit. A new module, written
+                     # against the kernel from the start.
+                     'r6/actions/call_routes.py',
                      # slice 10a: the four FHIR resource handlers (create,
                      # read, update, search) read the tenant through the
                      # kernel. This is the god module's FIRST kernel import

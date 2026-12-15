@@ -8,7 +8,11 @@ proposes them is a separate change.
 Every test names the mutation that turns it red; the harness that ran them
 asserts each replacement applies exactly once. Run with
 PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
-  1  add a tenant field to place_call's metadata  -> ..._exactly_the_sealed_fields
+  1  leave the tenant out of place_call's metadata -> ..._exactly_the_sealed_fields
+     (This row was "add a tenant field": the pin once kept the tenant id from
+     the provider. It moved on purpose when the webhook was added, which
+     refuses a signed event whose tenant is not the action's. The tenant id
+     is now sent, beside the sealed texts.)
   2  send '' instead of the voicemail message      -> ..._exactly_the_sealed_fields
   3  outcome = event.extracted in reconcile        -> ..._fixed_code_not_provider_text
   4  delete the call-ended audit write             -> ..._fixed_code_not_provider_text
@@ -54,6 +58,7 @@ PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
   43 drop the length check                         -> ..._validate_rejects[schema_last_quote_missing]
   44 key-set helper always passes                  -> ..._validate_rejects[schema_values_on_bool]
   45 drop the quote's key-set check                -> ..._validate_rejects[schema_quote_unknown_key]
+  46 drop the closed-tenant check                  -> ..._no_call_text_in_a_closed_tenant[True]
 """
 import json
 import logging
@@ -74,6 +79,7 @@ from r6.actions.rails import delegated_call, register_all
 from r6.actions.registry import _REGISTRY, get_executor
 from r6.actions.voice import CallEvent
 from r6.actions.voice.fake import FakeVoiceProvider
+from r6.fasten.models import TenantClosure
 
 TENANT = 'test-tenant'
 OPS_SECRET = 'delegated-call-ops-secret'
@@ -181,7 +187,8 @@ def test_executor_hands_the_adapter_exactly_the_sealed_fields(rail, fake):
         'voicemail_message': payload['voicemail_message'],
         'outcome_schema': payload['outcome_schema'],
         'max_duration_s': 600,
-        'metadata': {'action_id': 'act-1', 'attempt_id': 'attempt-1'},
+        'metadata': {'action_id': 'act-1', 'attempt_id': 'attempt-1',
+                     'tenant_id': TENANT},
         'idempotency_key': 'attempt-1',
     }
     # The full sealed schema: types, enum values and quote siblings.
@@ -225,6 +232,32 @@ def test_rail_unregistered_without_a_provider(fake, monkeypatch):
     assert get_executor('delegated-call') is None
 
 
+def _close_tenant():
+    db.session.add(TenantClosure(tenant_id=TENANT))
+    db.session.commit()
+
+
+def _assert_call_text_stored(action_id, stored):
+    """The call's record exists with its disposition. What was said is in it
+    only when `stored`; otherwise in no column of the record, the action or
+    the audit trail."""
+    from r6.models import AuditEventRecord
+    record = CallRecord.query.filter_by(action_id=action_id).one()
+    assert (record.tenant_id, record.disposition) == (TENANT, 'human')
+    assert db.session.get(ProposedAction, action_id).status == 'needs_review'
+    audits = AuditEventRecord.query.filter_by(resource_id=action_id).all()
+    assert sum((a.detail or '').startswith('call ended; disposition=human')
+               for a in audits) == 1
+    if stored:
+        assert SENTINEL in record.transcript_json
+        assert SENTINEL in record.outcome_json
+        return
+    assert (record.transcript_json, record.outcome_json) == ('[]', '{}')
+    for row in [record, db.session.get(ProposedAction, action_id), *audits]:
+        for column in row.__table__.columns:
+            assert SENTINEL not in str(getattr(row, column.key)), column.key
+
+
 # --- reconcile through the reaper ----------------------------------------
 
 def test_reconcile_stores_a_fixed_code_not_provider_text(client, rail, fake,
@@ -247,6 +280,18 @@ def test_reconcile_stores_a_fixed_code_not_provider_text(client, rail, fake,
     details = [a.detail or '' for a in AuditEventRecord.query.all()]
     assert details and not any(SENTINEL in d for d in details)
     assert fake.placed == []   # reconcile never redials
+
+
+@pytest.mark.parametrize('closed', [True, False])
+def test_reconcile_keeps_no_call_text_in_a_closed_tenant(
+        client, rail, fake, monkeypatch, closed):
+    """The person disconnects while the call is out (#1264)."""
+    action_id = _row(age=timedelta(minutes=30))
+    fake.calls['fake_ref_1'] = _ended(action_id)
+    if closed:
+        _close_tenant()
+    _reap(client, monkeypatch)
+    _assert_call_text_stored(action_id, stored=not closed)
 
 
 def test_no_answer_reconciles_to_failed(client, rail, fake, monkeypatch):
