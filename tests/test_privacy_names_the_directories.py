@@ -1,6 +1,8 @@
 """Privacy policy section 5 names each directory r6/directory.py asks.
 
-What this does not check: what is sent to them, or other modules' hosts.
+Reads `https://` literals in r6/directory.py only. A host from
+configuration, an import or `http://` is not seen, nor is another module's,
+and what is sent is not checked here.
 
 MUTATION, each run against the committed tree:
   drop the AINPI entry from privacy.html section 5
