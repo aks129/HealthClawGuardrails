@@ -80,11 +80,14 @@ def voice_callback(provider):
         return _refuse(404, 'unbound')
     if event.metadata_tenant_id != action.tenant_id:
         return _refuse(404, 'tenant mismatch')
+    # Bound. Read once: each commit below expires the row, and reading it
+    # again would take whatever tenant it has by then.
+    action_id, tenant_id = action.id, action.tenant_id
     if not action.external_ref:
         # The provider called back before the ref was stored. It retries;
         # each try leaves a row, so a retry that never lands is visible.
         add_audit_event('update', resource_type='ProposedAction',
-                        resource_id=action.id, tenant_id=action.tenant_id,
+                        resource_id=action_id, tenant_id=tenant_id,
                         agent_id='voice:%s' % adapter.name, outcome='failure',
                         detail='voice webhook deferred: ref not stored')
         db.session.commit()
@@ -100,10 +103,11 @@ def voice_callback(provider):
     # The record first: its unique action_id makes a repeat a no-op, and
     # the guarded transition makes the state move at most once.
     state, code = record_terminal_event(action, event, adapter.name)
-    state = verdict_state(action.kind, state)
+    state = verdict_state(KIND, state)
     moved = transition_action(
-        action.id, from_states=('executing', 'unknown'), to_state=state,
+        action_id, from_states=('executing', 'unknown'), to_state=state,
         actor='voice:%s' % adapter.name,
+        extra_criteria=[ProposedAction.tenant_id == tenant_id],
         outcome_summary=(code if state == 'failed'
                          else json.dumps({'code': code})))
     if moved:
@@ -112,10 +116,13 @@ def voice_callback(provider):
     # there first. The record is kept; the state is not moved, and the
     # answer and the trail say so. A retry could not change that, so this
     # is not a 409.
-    status = ProposedAction.query.filter_by(
-        id=action.id, tenant_id=action.tenant_id).one().status
+    settled = ProposedAction.query.filter_by(
+        id=action_id, tenant_id=tenant_id).first()
+    if settled is None:   # no longer this tenant's row, purged for example
+        return _refuse(404, 'unbound')
+    status = settled.status
     add_audit_event('update', resource_type='ProposedAction',
-                    resource_id=action.id, tenant_id=action.tenant_id,
+                    resource_id=action_id, tenant_id=tenant_id,
                     agent_id='voice:%s' % adapter.name, outcome='failure',
                     detail='voice webhook not advanced; status=%s' % status)
     db.session.commit()

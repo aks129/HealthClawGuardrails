@@ -1,10 +1,11 @@
 """The voice-provider adapter: what the delegated-call rail needs from any
 provider that places a phone call, so the rail itself names none.
 
-An adapter places a call with the sealed first message, prompt and
-voicemail message and nothing else, verifies its provider's webhook over the raw bytes and
-headers, and reads a call back for reconcile. Which adapter runs is
-VOICE_PROVIDER, looked up in ADAPTERS; a name not in the map is no
+An adapter places a call with what place_call is given and nothing else: the
+number, the sealed texts, outcome schema and duration limit, and the opaque
+action, attempt and tenant ids. It verifies its provider's webhook over the
+raw bytes and headers, and reads a call back for reconcile. Which adapter
+runs is VOICE_PROVIDER, looked up in ADAPTERS; a name not in the map is no
 provider, and the rail fails loud.
 
 The only adapter here is `fake`, which places no call. Its preflight
@@ -53,7 +54,8 @@ class CallEvent:
     started_at: Optional[datetime] = None   # naive UTC
     ended_at: Optional[datetime] = None
     #: The tenant_id the call was placed with, as the signed body returns
-    #: it. The webhook binds on it as well as on the action id and the ref.
+    #: it. Only a cross-check: the webhook binds on the action id, kind and
+    #: ref, and refuses an event whose tenant is not the bound row's.
     metadata_tenant_id: str = ''
 
 

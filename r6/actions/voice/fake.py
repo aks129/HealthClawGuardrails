@@ -98,7 +98,7 @@ class FakeVoiceProvider:
             raise ValueError('a webhook body is a JSON object')
         try:
             return self._event(data)
-        except (TypeError, AttributeError) as exc:
+        except (TypeError, AttributeError, OverflowError) as exc:
             raise ValueError('malformed webhook body') from exc
 
     def _event(self, data):

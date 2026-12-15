@@ -18,6 +18,12 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop the ref comparison              -> ..._ref_that_is_not_the_stored_one_...
   drop the kind filter on the lookup   -> ..._action_of_another_kind_changes_nothing
   answer an unknown provider unaudited -> ..._provider_other_than_the_configured_one_...
+  answer a malformed body unaudited    -> ..._malformed_body_is_a_client_error
+  answer a ref mismatch unaudited      -> ..._ref_that_is_not_the_stored_one_...
+  drop the fake's TypeError wrap       -> ..._malformed_body_is_a_client_error
+  drop OverflowError from that wrap    -> ..._malformed_body_is_a_client_error
+  drop the tenant from the UPDATE      -> ..._move_is_scoped_to_the_bound_tenant
+  read the tenant again after a commit -> ..._move_is_scoped_to_the_bound_tenant
   map voicemail to failed              -> ..._disposition_sets_the_end_state
   bypass verdict_state                 -> ..._provider_completed_needs_review
   drop the unique constraint           -> ..._duplicate_terminal_webhook_...
@@ -38,7 +44,7 @@ import pytest
 from flask import request as flask_request
 
 from models import db
-from r6.actions import voice
+from r6.actions import call_routes, voice
 from r6.actions.call_records import CallRecord
 from r6.actions.events import ActionEvent
 from r6.actions.models import ProposedAction
@@ -203,9 +209,18 @@ def test_adapter_bug_is_not_a_client_error(client, fake, monkeypatch):
         _post(client, fake, _body(action_id))
 
 
-def test_signed_but_malformed_body_is_a_client_error(client, fake):
-    resp = _post(client, fake, b'[1, 2]')
+@pytest.mark.parametrize('raw', [
+    b'[1, 2]',
+    b'{"turns": 5}',
+    b'{"started_at": 5}',
+    # An offset that puts the time before year 1.
+    b'{"started_at": "0001-01-01T00:00:00+05:00"}',
+])
+def test_signed_but_malformed_body_is_a_client_error(client, fake, raw):
+    resp = _post(client, fake, raw)
     assert resp.status_code == 400
+    assert [d for d in _details() if d.startswith('voice webhook')] == [
+        'voice webhook rejected: malformed body']
 
 
 def test_provider_other_than_the_configured_one_is_unknown(client, fake,
@@ -230,6 +245,8 @@ def test_a_ref_that_is_not_the_stored_one_changes_nothing(client, fake):
     other_id = _row(age=timedelta(minutes=1), ref='fake_ref_2')
     resp = _post(client, fake, _body(other_id, ref='fake_ref_1'))
     assert resp.status_code == 404
+    assert [d for d in _details() if d.startswith('voice webhook')] == [
+        'voice webhook rejected: unbound']
     _unchanged(action_id)
     _unchanged(other_id)
 
@@ -275,6 +292,32 @@ def test_non_terminal_event_is_acknowledged_and_ignored(client, fake):
     resp = _post(client, fake, _body(action_id, terminal=False))
     assert resp.status_code == 200
     _unchanged(action_id)
+
+
+def test_the_move_is_scoped_to_the_bound_tenant(client, fake, monkeypatch):
+    """The UPDATE carries the bound row's tenant, not only its id. No code
+    path moves an action between tenants, so the test does it by hand, after
+    the binding checks and before the UPDATE. The row is then another
+    tenant's: it must not move, and the report is refused."""
+    action_id = _row(age=timedelta(minutes=1))
+    real = call_routes.record_terminal_event
+
+    def then_change_tenant(*args):
+        result = real(*args)
+        ProposedAction.query.filter_by(id=action_id).update(
+            {'tenant_id': 'voice-tenant-b'}, synchronize_session=False)
+        db.session.commit()
+        return result
+    monkeypatch.setattr(call_routes, 'record_terminal_event',
+                        then_change_tenant)
+    resp = _post(client, fake, _body(action_id))
+    db.session.expire_all()
+    assert db.session.get(ProposedAction, action_id).status == 'executing'
+    assert ActionEvent.query.filter_by(action_id=action_id).count() == 0
+    assert resp.status_code == 404
+    assert _details().count('voice webhook rejected: unbound') == 1
+    assert not AuditEventRecord.query.filter_by(
+        tenant_id='voice-tenant-b').count()
 
 
 # --- the verdict -----------------------------------------------------------

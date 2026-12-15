@@ -59,8 +59,8 @@ rate_limit_middleware(actions_blueprint)
 
 
 def _error(status, message):
-    """A JSON error body. Imported by r6/actions/calls.py, contacts.py and
-    review.py; a change here changes their answers too."""
+    """A JSON error body. Imported by r6/actions/call_routes.py, calls.py,
+    contacts.py and review.py; a change here changes their answers too."""
     return jsonify({'error': message}), status
 
 
