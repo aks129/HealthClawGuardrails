@@ -180,7 +180,7 @@ class RetellVoiceProvider:
         if agent is None:
             return ['the agent could not be read']
         reasons = []
-        if engine.get('type') != 'retell-llm' or llm is None:
+        if llm is None:
             reasons.append('the agent does not run a readable Retell LLM')
         if agent.get('pre_session_tools') or agent.get('post_session_tools'):
             reasons.append('the agent has session tools attached')

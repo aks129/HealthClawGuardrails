@@ -2,9 +2,7 @@
 network: every request goes to a router that answers from
 tests/fixtures/retell/ and fails on anything it does not know.
 
-The fixtures follow Retell's published API schema. The account they were
-checked against holds no agent, LLM or call yet, so these bodies are shaped
-from the schema, not recorded from it.
+The fixtures are written from Retell's published API schema, not recorded.
 
 The mutations each test catches are the table in the description of #1252,
 which added this file. They are not listed again here, so there is one list.
@@ -168,6 +166,7 @@ def _set(http, path, **changes):
      LLM_TOOL),
     (LLM, 'general_tools', ['end_call'], LLM_TOOL),
     (LLM, 'general_tools', {'type': 'end_call'}, LLM_TOOL),
+    (LLM, 'general_tools', 5, LLM_TOOL),
 ])
 def test_preflight_refuses_with_one_reason_per_branch(
         http, path, key, value, reason):
@@ -407,16 +406,27 @@ def test_an_oversized_timestamp_is_a_bad_signature(http, digits):
             _signed(SDK_BODY, '9' * digits), SDK_BODY)
 
 
-def test_verify_webhook_refuses_a_stale_timestamp_and_no_key(monkeypatch):
+def test_verify_webhook_refuses_a_time_outside_the_window(monkeypatch):
     monkeypatch.setenv('RETELL_API_KEY', SDK_KEY)
     header = {'X-Retell-Signature': 'v=%d,d=%s' % (SDK_TIMESTAMP,
                                                    SDK_DIGEST)}
-    monkeypatch.setattr(retell, '_now_ms',
-                        lambda: SDK_TIMESTAMP + retell.TOLERANCE_MS + 1)
-    assert not retell.RetellVoiceProvider().verify_webhook(header, SDK_BODY)
-    monkeypatch.setattr(retell, '_now_ms', lambda: SDK_TIMESTAMP)
+    for off, accepted in ((0, True), (1, False)):
+        for side in (1, -1):
+            now = SDK_TIMESTAMP + side * (retell.TOLERANCE_MS + off)
+            monkeypatch.setattr(retell, '_now_ms', lambda now=now: now)
+            assert retell.RetellVoiceProvider().verify_webhook(
+                header, SDK_BODY) is accepted
+
+
+def test_verify_webhook_refuses_everything_without_a_key(monkeypatch):
+    """Signed with the empty key, which anyone can do."""
     monkeypatch.setenv('RETELL_API_KEY', '')
-    assert not retell.RetellVoiceProvider().verify_webhook(header, SDK_BODY)
+    monkeypatch.setattr(retell, '_now_ms', lambda: SDK_TIMESTAMP)
+    digest = hmac.new(b'', SDK_BODY + str(SDK_TIMESTAMP).encode(),
+                      hashlib.sha256).hexdigest()
+    assert not retell.RetellVoiceProvider().verify_webhook(
+        {'X-Retell-Signature': 'v=%d,d=%s' % (SDK_TIMESTAMP, digest)},
+        SDK_BODY)
 
 
 # --- the whole path ------------------------------------------------------
@@ -522,8 +532,18 @@ def test_a_malformed_body_raises_value_error(raw):
     ('agent_hangup', False, 'human'),
     ('ivr_reached', False, 'ivr_only'),
     ('max_duration_reached', False, 'ended_by_limit'),
-    ('error_llm_websocket_lost_connection', False, 'unknown'),
-    ('something_new', False, 'unknown'),
+] + [(reason, False, 'unknown') for reason in (
+    # The rest of Retell's DisconnectionReason enum, and one it lacks.
+    'user_requested_dnc user_requested_callback call_transfer inactivity '
+    'concurrency_limit_reached no_concurrency_fallback no_valid_payment '
+    'credit_exhausted budget_reached scam_detected '
+    'telephony_provider_permission_denied telephony_provider_unavailable '
+    'sip_routing_error marked_as_spam network_blocked user_declined '
+    'error_llm_websocket_open error_llm_websocket_lost_connection '
+    'error_llm_websocket_runtime error_llm_websocket_corrupt_payload '
+    'error_no_audio_received error_asr error_retell error_unknown '
+    'error_user_not_joined registered_call_timeout transfer_bridged '
+    'transfer_cancelled manual_stopped call_take_over something_new').split()
 ])
 def test_disconnection_reasons_map_to_dispositions(reason, in_voicemail,
                                                    disposition):
