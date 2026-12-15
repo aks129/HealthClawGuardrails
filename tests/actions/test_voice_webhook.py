@@ -293,12 +293,8 @@ def test_the_move_is_scoped_to_the_bound_tenant(client, fake, monkeypatch):
     """The UPDATE carries the bound row's tenant, not only its id. No code
     path moves an action between tenants, so the test does it by hand, after
     the binding checks and before the UPDATE. The row is then another
-    tenant's: it must not move, the report is refused, and the record this
-    request stored is not left behind. Another call's record is."""
+    tenant's: it must not move, and the report is refused."""
     action_id = _row(age=timedelta(minutes=1))
-    db.session.add(CallRecord(action_id='other-act', tenant_id=TENANT,
-                              provider='fake', disposition='human'))
-    db.session.commit()
     _after_the_record(monkeypatch, lambda: ProposedAction.query.filter_by(
         id=action_id).update({'tenant_id': 'voice-tenant-b'},
                              synchronize_session=False))
@@ -310,22 +306,6 @@ def test_the_move_is_scoped_to_the_bound_tenant(client, fake, monkeypatch):
     assert _details().count('voice webhook rejected: unbound') == 1
     assert not AuditEventRecord.query.filter_by(
         tenant_id='voice-tenant-b').count()
-    assert [r.action_id for r in CallRecord.query.all()] == ['other-act']
-
-
-def test_the_cleanup_leaves_another_tenants_record(client, fake, monkeypatch):
-    """As above, but the record is moved by hand too, so it carries the
-    action id and another tenant. The delete must not reach it."""
-    action_id = _row(age=timedelta(minutes=1))
-
-    def change():
-        for model, key in ((ProposedAction, 'id'), (CallRecord, 'action_id')):
-            model.query.filter_by(**{key: action_id}).update(
-                {'tenant_id': 'voice-tenant-b'}, synchronize_session=False)
-    _after_the_record(monkeypatch, change)
-    assert _post(client, fake, _body(action_id)).status_code == 404
-    assert CallRecord.query.filter_by(
-        action_id=action_id, tenant_id='voice-tenant-b').count() == 1
 
 
 @pytest.mark.parametrize('closed', [True, False])

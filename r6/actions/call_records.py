@@ -12,9 +12,14 @@ import uuid
 from sqlalchemy.exc import IntegrityError
 
 from models import db
-from r6.actions.models import _utcnow
+from r6.actions.models import ProposedAction, _utcnow
 from r6.actions.voice import DISPOSITIONS, verdict
 from r6.audit import add_audit_event
+
+#: Six times the longest call a plan allows (MAX_DURATION_S in calls.py, 600
+#: s), so ringing, holding and a provider's own rounding fit. A duration past
+#: it, or a negative one, comes from a wrong timestamp, not a phone call.
+MAX_PLAUSIBLE_DURATION_S = 3600
 
 
 class CallRecord(db.Model):
@@ -41,6 +46,29 @@ class CallRecord(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
 
 
+def _duration_s(event):
+    """Whole seconds, or None when it is not known or not plausible. Without
+    the bound, a start in year 1 overflows the 32-bit column on Postgres and
+    every retry of that report fails."""
+    if not (event.started_at and event.ended_at):
+        return None
+    seconds = int((event.ended_at - event.started_at).total_seconds())
+    return seconds if 0 <= seconds <= MAX_PLAUSIBLE_DURATION_S else None
+
+
+def _drop_record_of_a_purged_action(action_id, tenant_id):
+    """Delete this call's record when its action is no longer this tenant's.
+    A purge that committed while the record was being written did not see it,
+    and it would outlive the purge. The row lock makes this wait for a purge
+    that is still running; one that starts later finds the record itself.
+    Commits."""
+    if db.session.query(ProposedAction.id).filter_by(
+            id=action_id, tenant_id=tenant_id).with_for_update().first() is None:
+        CallRecord.query.filter_by(
+            action_id=action_id, tenant_id=tenant_id).delete()
+    db.session.commit()
+
+
 def record_terminal_event(action, event, provider):
     """Store a terminal CallEvent for `action` and return (end state, fixed
     code). Commits. A second event for the same action stores nothing, not
@@ -49,16 +77,14 @@ def record_terminal_event(action, event, provider):
     A closed tenant takes no new records. The call was placed before the
     person disconnected, so how it ended is still kept, but nothing said on
     it: no turns and no extracted fields (#1264). Asked just before the
-    write; a disconnect that commits between the two is not seen."""
+    write; a disconnect that commits between the two is not seen. A purge
+    that does is: the record is deleted again (#1265)."""
     from r6.fasten import models as _fasten_models_mod   # at call time
     action_id, tenant_id = action.id, action.tenant_id
     state, code = verdict(event.disposition)
     disposition = (event.disposition if event.disposition in DISPOSITIONS
                    else 'unknown')
-    duration = None
-    if event.started_at and event.ended_at:
-        duration = max(0, int((event.ended_at - event.started_at)
-                              .total_seconds()))
+    duration = _duration_s(event)
     turns, extracted = event.turns, event.extracted
     if _fasten_models_mod.tenant_closed(tenant_id):
         turns, extracted = (), {}
@@ -84,4 +110,5 @@ def record_terminal_event(action, event, provider):
         if existing is None:
             raise   # not the duplicate: some other constraint refused it
         return verdict(existing.disposition)   # the other writer won
+    _drop_record_of_a_purged_action(action_id, tenant_id)
     return state, code
