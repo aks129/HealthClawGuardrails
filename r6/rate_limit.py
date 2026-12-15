@@ -202,7 +202,8 @@ def rate_limit_key():
     one IP bucket would throttle real users to fix an attacker.
 
     Untenanted traffic (provider webhook callbacks at
-    /r6/actions/callback/<provider>) keys by IP for the original reason: a
+    /r6/actions/callback/<provider> and
+    /r6/actions/voice-callback/<provider>) keys by IP for the original reason: a
     shared 'anonymous' bucket would let one source exhaust the limit for
     every other untenanted caller. The IP key stays prefixed so it can never
     collide with a real tenant id.

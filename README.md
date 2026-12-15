@@ -581,7 +581,7 @@ Coverage, ServiceRequest, Specimen, FamilyMemberHistory
 | `SQLALCHEMY_DATABASE_URI` | Production | `sqlite:///mcp_server.db` | Database connection |
 | `SESSION_SECRET` | No | (dev key) | Flask session secret |
 | `READ_AUTH_ENABLED` | Production | `false` | Require tenant-bound credentials on protected reads |
-| `DELEGATED_CALLS_TENANTS` | No | — | Comma-separated tenants allowed to stage a delegated call (`POST /r6/actions/calls/propose`). Unset means none: the route answers 503 `calls_not_enabled` |
+| `DELEGATED_CALLS_TENANTS` | No | — | Comma-separated tenants allowed to stage a delegated call (`POST /r6/actions/calls/propose`). Unset means none: the route answers 503 `calls_not_enabled`. A call sends the tenant id to the voice provider. A tenant id may be readable and may identify a person, so list only tenants with generated ids; nothing checks this |
 | `DELEGATED_CALLS_NUMBERS` | No | — | Comma-separated E.164 numbers a delegated call may go to. When set, a saved contact must also be on it (422 `contact_not_allowlisted`). Unset adds no number check beyond the saved-contact rules |
 | `DELEGATED_CALLS_HOURS` | No | `09:00-17:00` | Calling window, Monday to Saturday in the office's time zone, checked at propose and again at confirm (422 `outside_calling_hours`). A window outside 08:00-21:00 or unreadable falls back to the default |
 | `DELEGATED_CALLS_DAILY_CAP` | No | `3` | Delegated calls per tenant per UTC day, checked at confirm (429 `daily_cap_reached`). Only calls that reached the provider count: an approval refused before dialling spends nothing. 0 refuses every call |
