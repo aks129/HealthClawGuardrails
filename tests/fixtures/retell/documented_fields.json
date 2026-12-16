@@ -102,5 +102,16 @@
    "last_modification_timestamp",
    "llm_id"
   ]
+ },
+ "seen_live": {
+  "note": "Returned by the live account on 2026-12-16 but not in the schema revision above; the revision serving them is unknown. scripts/retell_preflight_check.py run, recorded in tests/fixtures/retell/get_agent.json and get_retell_llm.json.",
+  "AgentResponse": [
+   "channel"
+  ],
+  "RetellLLMResponse": [
+   "model",
+   "model_high_priority",
+   "model_ultrafast"
+  ]
  }
 }

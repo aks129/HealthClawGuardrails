@@ -36,6 +36,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 import requests
@@ -47,11 +48,15 @@ API = 'https://api.retellai.com'
 #: The only requests this script may send.
 ALLOWED = re.compile(
     r'(POST /create-(agent|retell-llm|knowledge-base)'
-    r'|GET /get-(agent|retell-llm)/[A-Za-z0-9_-]+'
+    r'|GET /get-(agent|retell-llm|knowledge-base)/[A-Za-z0-9_-]+'
     r'|DELETE /delete-(agent|retell-llm|knowledge-base)/[A-Za-z0-9_-]+)')
 BASE = 'https://staging.example.test'   # reserved: no report reaches it
 FROM_NUMBER = '+14125550100'            # fictional: nothing is dialled
 TIMEOUT = 30
+#: How long a new knowledge base may take to index before its case is
+#: NOT CHECKED, and how often to look.
+KB_WAIT_S, KB_POLL_S = 180, 3
+SLEEP = time.sleep
 
 
 class Refused(Exception):
@@ -76,6 +81,7 @@ class Retell:
     def __init__(self, key):
         self._key = key
         self.created = []   # (kind, id), in creation order
+        self.last_error = ''
 
     def send(self, method, path, **kw):
         allowed(method, API + path)
@@ -93,6 +99,7 @@ class Retell:
             resp = self.send('POST', '/create-%s' % kind, json=body)
             key = 'agent_id' if kind == 'agent' else 'llm_id'
         if resp.status_code not in (200, 201):
+            self.last_error = _error_text(resp)
             return None, resp.status_code
         made = resp.json().get(key)
         if not isinstance(made, str) or not re.fullmatch(r'[A-Za-z0-9_-]+',
@@ -103,6 +110,20 @@ class Retell:
         OURS.add(made)
         self.created.append((kind, made))
         return made, resp.status_code
+
+    def wait_indexed(self, kb_id):
+        """True once the knowledge base has indexed. Retell indexes in the
+        background; the create doc says to poll get-knowledge-base until
+        its status is complete, before an LLM is given its id."""
+        deadline = time.monotonic() + KB_WAIT_S
+        while time.monotonic() < deadline:
+            status = (self.read('knowledge-base', kb_id) or {}).get('status')
+            if status == 'complete':
+                return True
+            if status == 'error':
+                return False
+            SLEEP(KB_POLL_S)
+        return False
 
     def read(self, kind, made):
         resp = self.send('GET', '/get-%s/%s' % (kind, made))
@@ -155,9 +176,20 @@ class DryRun:
             return _Answer(201, body)
         made = path.split('?')[0].rsplit('/', 1)[1]
         if method == 'GET':
-            return _Answer(200, self.objects.get(made, {}))
+            return _Answer(200, dict(self.objects.get(made, {}),
+                                     status='complete'))
         self.objects.pop(made, None)
         return _Answer(204, None)
+
+
+def _error_text(resp):
+    """Retell's reason for refusing one of our own create bodies, cut short.
+    It describes what we sent, not the account."""
+    try:
+        message = resp.json().get('message')
+    except (ValueError, AttributeError):
+        return ''
+    return message[:200] if isinstance(message, str) else ''
 
 
 def placeholder_llm(**extra):
@@ -231,8 +263,13 @@ CASES = {
                        ['the agent webhook does not receive call_analyzed']),
     'knowledge base': ('llm', {'knowledge_base_ids': ['@kb']},
                        ['the agent LLM has a knowledge base attached']),
+    # Retell refuses an MCP URL that is not publicly reachable
+    # (docs.retellai.com/build/single-multi-prompt/mcp, FAQ "What transport
+    # does Retell use"), and the reserved .test host does not resolve.
+    # example.com is reserved for documentation (RFC 2606) and resolves;
+    # nothing connects to it, because no call is placed.
     'MCP server': ('llm', {'mcps': [{'name': 'check',
-                                     'url': BASE + '/mcp'}]},
+                                     'url': 'https://example.com/mcp'}]},
                    ['the agent LLM has MCP servers or states']),
     'states': ('llm', {'states': [{'name': 'only',
                                    'state_prompt': 'End the call.'}],
@@ -281,47 +318,54 @@ def scrub(body):
     return out
 
 
-def run(retell, voice_id, save_fixtures):
+#: The knowledge base the "knowledge base" case attaches. Create sends
+#: multipart form fields, knowledge_base_texts as a JSON string, as the
+#: create-knowledge-base doc's cURL example does
+#: (docs.retellai.com/api-references/create-knowledge-base).
+KB_BODY = {'knowledge_base_name': 'Preflight check (delete me)',
+           'knowledge_base_texts': json.dumps([{
+               'title': 'Preflight check',
+               'text': 'Preflight check placeholder.'}])}
+
+
+def _not_checked(retell, name, status):
+    reason = ': %s' % retell.last_error if retell.last_error else ''
+    print('%s: NOT CHECKED (HTTP %s%s)' % (name, status, reason))
+    retell.last_error = ''
+
+
+def run(retell, voice_id, save_fixtures, only=None):
+    """Run the clean check and every case, or with `only` just the cases
+    named, and the clean pair only if one of them needs its LLM."""
     results = {}
-    llm_id, status = retell.create('retell-llm', placeholder_llm())
-    if llm_id is None:
-        print('placeholder LLM: NOT CHECKED (HTTP %s)' % status)
-        return False
-    agent_id, status = retell.create('agent', clean_agent(llm_id, voice_id))
-    if agent_id is None:
-        print('clean agent: NOT CHECKED (HTTP %s)' % status)
-        return False
-    agent, llm = retell.read('agent', agent_id), retell.read('retell-llm',
-                                                               llm_id)
-    found = preflight(agent_id)
-    results['clean agent'] = found == []
-    print('clean agent: %s' % ('PASS' if found == [] else
-                               'FAIL, refused: %s' % '; '.join(found)))
-    if agent and llm:
-        documented = json.loads((ROOT / 'tests/fixtures/retell/'
-                                 'documented_fields.json').read_text())
-        for read, schema, kind in ((agent, 'AgentResponse', 'agent'),
-                                   (llm, 'RetellLLMResponse', 'LLM')):
-            unknown = sorted(set(read) - set(documented[schema]['fields']))
-            if unknown:
-                print('%s fields not in the recorded schema: %s'
-                      % (kind, ', '.join(unknown)))
-        if save_fixtures:
-            fixtures = ROOT / 'tests' / 'fixtures' / 'retell'
-            for file, body in (('get_agent.json', agent),
-                               ('get_retell_llm.json', llm)):
-                (fixtures / file).write_text(
-                    json.dumps(scrub(body), indent=2) + '\n')
-            print('fixtures saved: get_agent.json, get_retell_llm.json')
+    cases = {k: v for k, v in CASES.items() if only is None or k in only}
+    llm_id = None
+    if only is None or any(t == 'agent' for t, _, _ in cases.values()):
+        llm_id, status = retell.create('retell-llm', placeholder_llm())
+        if llm_id is None:
+            _not_checked(retell, 'placeholder LLM', status)
+            return False
+    if only is None:
+        agent_id, status = retell.create('agent',
+                                         clean_agent(llm_id, voice_id))
+        if agent_id is None:
+            _not_checked(retell, 'clean agent', status)
+            return False
+        results['clean agent'] = _clean(retell, agent_id, llm_id,
+                                        save_fixtures)
 
     kb_id = None
-    for name, (target, settings, expected) in CASES.items():
+    for name, (target, settings, expected) in cases.items():
         if '@kb' in json.dumps(settings):
             if kb_id is None:
-                kb_id, status = retell.create('knowledge-base', {
-                    'knowledge_base_name': 'Preflight check (delete me)'})
+                kb_id, status = retell.create('knowledge-base', KB_BODY)
+                if kb_id is not None and not retell.wait_indexed(kb_id):
+                    print('%s: NOT CHECKED (the knowledge base did not '
+                          'finish indexing)' % name)
+                    results[name] = False
+                    continue
             if kb_id is None:
-                print('%s: NOT CHECKED (HTTP %s)' % (name, status))
+                _not_checked(retell, name, status)
                 results[name] = False
                 continue
             settings = json.loads(json.dumps(settings).replace('@kb', kb_id))
@@ -335,7 +379,7 @@ def run(retell, voice_id, save_fixtures):
             made, status = retell.create('agent', _without_unset(
                 clean_agent(case_llm, voice_id, **settings)))
         if made is None:
-            print('%s: NOT CHECKED (HTTP %s)' % (name, status))
+            _not_checked(retell, name, status)
             results[name] = False
             continue
         found = preflight(made)
@@ -345,14 +389,52 @@ def run(retell, voice_id, save_fixtures):
     return all(results.values())
 
 
+def _clean(retell, agent_id, llm_id, save_fixtures):
+    agent, llm = retell.read('agent', agent_id), retell.read('retell-llm',
+                                                               llm_id)
+    found = preflight(agent_id)
+    print('clean agent: %s' % ('PASS' if found == [] else
+                               'FAIL, refused: %s' % '; '.join(found)))
+    if agent and llm:
+        documented = json.loads((ROOT / 'tests/fixtures/retell/'
+                                 'documented_fields.json').read_text())
+        live = documented.get('seen_live', {})
+        for read, schema, kind in ((agent, 'AgentResponse', 'agent'),
+                                   (llm, 'RetellLLMResponse', 'LLM')):
+            unknown = sorted(set(read) - set(documented[schema]['fields'])
+                             - set(live.get(schema, ())))
+            if unknown:
+                print('%s fields not in the recorded schema: %s'
+                      % (kind, ', '.join(unknown)))
+        if save_fixtures:
+            fixtures = ROOT / 'tests' / 'fixtures' / 'retell'
+            for file, body in (('get_agent.json', agent),
+                               ('get_retell_llm.json', llm)):
+                (fixtures / file).write_text(
+                    json.dumps(scrub(body), indent=2) + '\n')
+            print('fixtures saved: get_agent.json, get_retell_llm.json')
+    return found == []
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--voice-id', required=True,
                         help='a voice_id from list-voices')
     parser.add_argument('--save-fixtures', action='store_true')
+    parser.add_argument('--only', metavar='CASES',
+                        help='comma-separated case names to run, and only '
+                             'those (no clean check, no fixtures)')
     parser.add_argument('--dry-run', action='store_true',
                         help='print the requests a run would send; send none')
     args = parser.parse_args(argv)
+    only = None
+    if args.only is not None:
+        only = [n.strip() for n in args.only.split(',') if n.strip()]
+        unknown = [n for n in only if n not in CASES]
+        if unknown or not only:
+            print('unknown case: %s. Cases: %s' % (
+                ', '.join(unknown) or '(none given)', ', '.join(CASES)))
+            return 1
     key = os.environ.get('RETELL_API_KEY', '')
     if not key and not args.dry_run:
         print('RETELL_API_KEY is not set')
@@ -378,7 +460,8 @@ def main(argv=None):
     ok, left = False, []
     try:
         ok = run(retell, args.voice_id,
-                 args.save_fixtures and not args.dry_run)
+                 args.save_fixtures and not args.dry_run and only is None,
+                 only)
     finally:
         try:
             left = retell.delete_all()

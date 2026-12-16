@@ -191,6 +191,19 @@ unsafe, an absent field reads as unset: Retell's schema makes them optional.
 Each field name is taken from Retell's OpenAPI file and SDK types, and
 `tests/fixtures/retell/documented_fields.json` records which revision.
 
+The live account also returned four fields the schema does not list: agent
+`channel`, and LLM `model`, `model_high_priority` and `model_ultrafast`
+(seen 2026-12-16, under `seen_live` in that file). None is refused. `channel`
+says what kind of agent it is, and the `model*` fields choose which language
+model runs the LLM. None adds prompt text, a tool, a knowledge base or
+stored data. If the schema later documents one of them as doing so, add it
+to preflight.
+
+`allow_user_dtmf` is `true` by default, and preflight leaves it alone. It
+lets the person who answers press keys, which reach the model as their
+input, the same as their words. It gives the agent no way to press keys: the
+agent's only tool is `end_call`.
+
 A refused call logs only `preflight_failed`. To see the reasons, run this
 where the settings are set (it reads the agent and LLM, and places nothing):
 
@@ -213,6 +226,29 @@ names of the settings and pass or fail.
 read -rs RETELL_API_KEY && export RETELL_API_KEY
 uv run python scripts/retell_preflight_check.py --voice-id <a voice from list-voices> [--save-fixtures]
 ```
+
+`--only "knowledge base,MCP server"` runs just the named cases: no clean
+check, and no fixtures saved. `--dry-run` prints every request it would
+send and sends none.
+
+First run, 2026-12-16: 16 of 18 cases passed, everything created was
+deleted, and nothing was dialled. Retell answered 400 to the knowledge-base
+and MCP-server create bodies, so those two refusals were not yet checked.
+Both bodies were then rebuilt from the docs:
+
+- the knowledge base now carries one synthetic text ("Preflight check
+  placeholder."), sent as the `knowledge_base_texts` form field the
+  [create-knowledge-base](https://docs.retellai.com/api-references/create-knowledge-base)
+  cURL example uses, and it is given to an LLM only once get-knowledge-base
+  says `status: complete`, as that page asks;
+- the MCP server's URL is `https://example.com/mcp`: Retell refuses one that
+  is not publicly reachable ([MCP tools](https://docs.retellai.com/build/single-multi-prompt/mcp),
+  FAQ), and `example.com` is reserved for documentation, resolves, and is
+  never contacted because no call is placed.
+
+If either still gets a 400, the script prints Retell's reason. A case that
+cannot be created without real content or a real MCP server stays NOT
+CHECKED; preflight's refusal of it is then tested only against fixtures.
 
 It only creates, reads and deletes agents, LLMs and one knowledge base; it
 refuses any other request, so it cannot place a call.

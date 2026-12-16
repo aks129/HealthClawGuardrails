@@ -11,9 +11,14 @@ MUTATION, each run against the committed tree:
       -> test_it_prints_no_key_and_no_account_data
   restore no setting at the end
       -> test_it_puts_the_environment_back
+  run every case despite --only
+      -> test_only_runs_just_the_named_cases
+  attach the knowledge base before it has indexed
+      -> test_the_knowledge_base_has_content_and_is_indexed_first
 """
 import copy
 import importlib.util
+import json
 import os
 from pathlib import Path
 
@@ -40,11 +45,19 @@ class FakeRetell:
     def __init__(self):
         self.objects, self.sent, self.fail_deletes = {}, [], False
         self.n = 0
+        self.kb_status = 'complete'   # what get-knowledge-base reports
+        self.refuse = {}              # create path -> (status, message)
+        self.bodies = []              # (path, json or form fields)
 
     def __call__(self, method, url, **kw):
         path = url[len(adapter.API):].split('?')[0]
         self.sent.append((method, path, kw.get('headers', {})))
         if method == 'POST' and path.startswith('/create-'):
+            self.bodies.append((path, kw.get('json') or {
+                k: v[1] for k, v in (kw.get('files') or {}).items()}))
+            if path in self.refuse:
+                status, message = self.refuse[path]
+                return _Resp(status, {'status': 'error', 'message': message})
             self.n += 1
             kind = path[len('/create-'):]
             made = '%s_%d' % (kind.replace('-', '_'), self.n)
@@ -60,8 +73,10 @@ class FakeRetell:
             return _Resp(201, body)
         if method == 'GET':
             made = path.rsplit('/', 1)[1]
-            return _Resp(200 if made in self.objects else 404,
-                         copy.deepcopy(self.objects.get(made, {})))
+            body = copy.deepcopy(self.objects.get(made, {}))
+            if made.startswith('knowledge_base'):
+                body['status'] = self.kb_status
+            return _Resp(200 if made in self.objects else 404, body)
         if method == 'DELETE':
             made = path.rsplit('/', 1)[1]
             if self.fail_deletes:
@@ -206,3 +221,69 @@ def test_without_a_key_it_sends_nothing(fake, monkeypatch, capsys):
     monkeypatch.delenv('RETELL_API_KEY')
     assert _load().main(['--voice-id', 'voice_x']) == 1
     assert fake.sent == []
+
+
+ONLY = ['--voice-id', 'voice_x', '--only', 'knowledge base,MCP server']
+
+
+def test_only_runs_just_the_named_cases(fake, capsys):
+    assert _load().main(ONLY) == 0
+    out = capsys.readouterr().out
+    assert [line for line in out.splitlines() if ': PASS' in line] == [
+        'knowledge base: PASS', 'MCP server: PASS']
+    # Both are LLM cases: no placeholder LLM, no clean agent, no fixtures.
+    assert [p for p, _ in fake.bodies] == [
+        '/create-knowledge-base', '/create-retell-llm', '/create-agent',
+        '/create-retell-llm', '/create-agent']
+    assert fake.objects == {} and 'created 5, deleted 5' in out
+
+
+@pytest.mark.parametrize('only', ['knowledge base,nonsense', ' , ', 'MCP'])
+def test_only_refuses_a_name_it_does_not_know(fake, capsys, only):
+    assert _load().main(['--voice-id', 'voice_x', '--only', only]) == 1
+    assert fake.sent == []
+    assert 'unknown case' in capsys.readouterr().out
+
+
+def test_the_knowledge_base_has_content_and_is_indexed_first(fake):
+    """Per the create-knowledge-base doc: texts as a JSON form field, and
+    the id given to an LLM only once its status is complete."""
+    _load().main(ONLY)
+    path, form = fake.bodies[0]
+    assert path == '/create-knowledge-base'
+    assert json.loads(form['knowledge_base_texts']) == [{
+        'title': 'Preflight check', 'text': 'Preflight check placeholder.'}]
+    gets = [i for i, (m, p, _) in enumerate(fake.sent)
+            if m == 'GET' and p.startswith('/get-knowledge-base/')]
+    llm = next(i for i, (m, p, _) in enumerate(fake.sent)
+               if p == '/create-retell-llm')
+    assert gets and gets[0] < llm
+
+
+def test_a_knowledge_base_that_never_indexes_is_not_checked(fake, capsys,
+                                                            monkeypatch):
+    module = _load()
+    monkeypatch.setattr(module, 'KB_WAIT_S', 0.05)
+    monkeypatch.setattr(module, 'SLEEP', lambda s: None)
+    fake.kb_status = 'in_progress'
+    assert module.main(['--voice-id', 'voice_x', '--only',
+                        'knowledge base']) == 1
+    out = capsys.readouterr().out
+    assert 'knowledge base: NOT CHECKED (the knowledge base did not finish' \
+        in out
+    assert fake.objects == {}
+
+
+def test_the_mcp_case_names_a_public_reserved_host(fake):
+    _load().main(ONLY)
+    mcps = [body['mcps'] for path, body in fake.bodies
+            if path == '/create-retell-llm' and 'mcps' in body]
+    assert mcps == [[{'name': 'check', 'url': 'https://example.com/mcp'}]]
+
+
+def test_a_refused_create_says_why(fake, capsys):
+    fake.refuse['/create-retell-llm'] = (400, 'mcps[0].url is not reachable')
+    assert _load().main(['--voice-id', 'voice_x', '--only',
+                         'MCP server']) == 1
+    assert ('MCP server: NOT CHECKED (HTTP 400: mcps[0].url is not '
+            'reachable)') in capsys.readouterr().out
