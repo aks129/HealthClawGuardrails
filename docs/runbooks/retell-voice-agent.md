@@ -7,24 +7,38 @@ adapter's preflight checks the result before every call.
 
 ## Before a real person's details go over this line
 
-A Business Associate Agreement with Retell is signed. Retell stores each
-call's transcript, its metadata, and its prompt in the per-call LLM described
-below, all under that agreement. Before an environment places a call with a
-real person's details, confirm that its `RETELL_API_KEY` belongs to the
-account the agreement covers.
+A business associate agreement with Retell must be in place before any call
+carries health information, and the environment's `RETELL_API_KEY` must belong
+to the account it covers. Confirm both.
 
 Until that is confirmed, and every check in "Check on the first supervised
 call" has passed, set `DELEGATED_CALLS_NUMBERS` to numbers you control and use
 synthetic details. The owner signs off before that list is widened or unset.
 
-Settle recording too. An agent with no `data_storage_setting` stores
-transcripts **and audio recordings**, and with no
-`data_storage_retention_days` keeps them forever
-([agent schema](https://docs.retellai.com/openapi-final.yaml)). The opening
-line tells the other side the call is transcribed; it does not say it is
-recorded. The adapter never reads the recording, and preflight does not check
-either setting. Decide both with the owner before calling a number you do not
-control.
+## What Retell keeps
+
+Retell records every call while it runs. By default it keeps the recording and
+transcript with no end date, at links that do not expire. Preflight refuses to
+call unless the agent has both:
+
+- `data_storage_setting: "basic_attributes_only"` ("Zero Data Retention" in
+  the dashboard). Retell then keeps only basic attributes, such as IDs,
+  timestamps, status and cost, and deletes the recording, transcript and logs
+  about 10 minutes after it finishes processing the call
+  ([storage](https://docs.retellai.com/accounts/privacy-disable),
+  [webhook privacy](https://docs.retellai.com/features/webhook-overview#privacy)).
+- `opt_in_signed_url: true`, so the recording's link is signed and expires
+  ([secure URLs](https://docs.retellai.com/accounts/signed-secure-url)). The
+  agent below also sets the shortest expiry the docs allow, 1 minute, because
+  nothing here opens the link. Preflight does not check the expiry.
+
+The webhook still carries the whole call under this setting, and it is the only
+copy we get. **If it never lands, the transcript is lost.** Reconcile runs at
+least 10 minutes after the call's time limit, when get-call may no longer have
+it, and sends the call to a person as `needs_review`. That trade is accepted.
+
+The setting covers the call, not the per-call LLM described below, which holds
+the script until it is deleted.
 
 ## How a call is placed
 
@@ -89,6 +103,9 @@ curl -sS -X POST https://api.retellai.com/create-agent \
        "webhook_url": "'"$PUBLIC_BASE_URL"'/r6/actions/voice-callback/retell",
        "webhook_events": ["call_ended", "call_analyzed"],
        "contact_memory_config": {"enable_read": false, "enable_update": false},
+       "data_storage_setting": "basic_attributes_only",
+       "opt_in_signed_url": true,
+       "signed_url_expiration_ms": 60000,
        "max_call_duration_ms": 600000}'
 # -> note agent_id; set RETELL_AGENT_ID
 ```
@@ -111,6 +128,8 @@ and its stored LLM (`GET /get-retell-llm/<llm_id>`). It refuses to call if:
 - any setting in the table above is missing;
 - the agent's response engine is not a readable Retell LLM;
 - the agent has pre- or post-session tools;
+- `data_storage_setting` is anything but `basic_attributes_only`, or
+  `opt_in_signed_url` is not `true`; unset is refused for both;
 - the agent's contact memory is not explicitly off, read and update both;
 - the agent has a handbook entry, expressive mode or colloquial mode on, which
   add prompt text or rewrite what is said;
@@ -119,15 +138,16 @@ and its stored LLM (`GET /get-retell-llm/<llm_id>`). It refuses to call if:
 - the stored LLM has a knowledge base, an MCP server, states, or a tool
   other than `end_call` and `press_digit`.
 
-Apart from contact memory, Retell's schema makes these fields optional, so an
-absent one reads as unset.
+Apart from contact memory, storage and signed links, where the default is
+unsafe, an absent field reads as unset: Retell's schema makes them optional.
 
 ## Check on the first supervised call
 
 The docs do not settle these. Check each on a call to a number you control:
 
 - With `start_speaker: user`, the agent waits for the callee to speak, then
-  says the first message word for word.
+  says the first message word for word. The message must say the call is
+  recorded and transcribed.
 - Voicemail gets the fixed message and nothing else. Ring out to voicemail
   and listen to what was left.
 - The call ran the per-call LLM, not the placeholder. The call object does not
@@ -136,6 +156,10 @@ The docs do not settle these. Check each on a call to a number you control:
 - The transcript shows speaker roles (`agent`, `user`).
 - `call_analyzed` arrives, verifies, and carries the extraction fields and all
   three ids.
+
+- About 15 minutes later, get-call returns no transcript, recording link or
+  analysis. Note whether `call_status`, `disconnection_reason` and `metadata`
+  are still there: the docs do not list them all.
 
 Then replace the fixtures in `tests/fixtures/retell/`, which are written from
 the docs, with these payloads, using made-up names and numbers.

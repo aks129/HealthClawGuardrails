@@ -1,4 +1,5 @@
-"""Privacy policy section 5 says what a delegated call sends to Retell.
+"""Privacy policy section 5 says what a delegated call sends to Retell,
+and section 4 how long what comes back is kept.
 
 Each place_call parameter maps to the words that disclose it, so a new
 parameter fails here until the page covers it. What an adapter sends beyond
@@ -9,11 +10,14 @@ MUTATION, each run against the committed tree:
       -> test_section_5_says_what_a_call_sends
   add a parameter to VoiceProvider.place_call
       -> test_section_5_says_what_a_call_sends
+  drop call_records from the purge list
+      -> test_section_4_says_deleting_the_space_deletes_calls
 """
 import inspect
 from pathlib import Path
 
 from r6.actions.voice import VoiceProvider
+from r6.purge import _TENANT_TABLES
 
 PRIVACY = Path(__file__).resolve().parent.parent / 'templates' / 'privacy.html'
 
@@ -41,3 +45,12 @@ def test_section_5_says_what_a_call_sends():
     for words in DISCLOSED.values():
         assert words in entry, words
     assert 'sends back a transcript' in entry
+
+
+def test_section_4_says_deleting_the_space_deletes_calls():
+    text = ' '.join(PRIVACY.read_text(encoding='utf-8').split())
+    section = text[text.index('<h2 id="data-storage">'):
+                   text.index('<h2 id="third-party">')]
+    assert 'until that space is deleted, and deleting it deletes them' \
+        in section
+    assert 'call_records' in dict(_TENANT_TABLES)

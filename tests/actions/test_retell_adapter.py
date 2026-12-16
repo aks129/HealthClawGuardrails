@@ -24,8 +24,9 @@ from r6.actions.call_records import CallRecord
 from r6.actions.models import ProposedAction
 from r6.actions.playbooks import OUTCOME_TYPES, load_all, outcome_schema
 from r6.actions.rails import _ProviderTransportError, delegated_call
+from r6.actions.registry import _REGISTRY
 from r6.actions.voice import retell
-from tests.actions.test_delegated_call_rail import _row
+from tests.actions.test_delegated_call_rail import _reap, _row
 
 FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures' / 'retell'
 BASE = 'https://staging.example.test'
@@ -127,6 +128,8 @@ TOOLS = 'the agent has session tools attached'
 MEMORY = 'the agent does not have contact memory explicitly off'
 REWRITES = ('the agent adds provider prompt text or rewrites what it says '
             '(handbook, expressive or colloquial mode)')
+STORAGE = 'the agent may keep transcripts and recordings'
+OPEN_LINKS = 'the agent does not sign its recording links'
 LLM_EXTRA = 'the agent LLM has MCP servers or states'
 LLM_TOOL = 'the agent LLM has a tool beyond end_call and press_digit'
 NO_LLM = 'the agent does not run a readable Retell LLM'
@@ -149,6 +152,16 @@ def _set(http, path, **changes):
     (AGENT, 'contact_memory_config', {'enable_read': False}, MEMORY),
     (AGENT, 'contact_memory_config', 'absent', MEMORY),
     (AGENT, 'contact_memory_config', [], MEMORY),
+    # Retell stores everything unless told otherwise.
+    (AGENT, 'data_storage_setting', 'absent', STORAGE),
+    (AGENT, 'data_storage_setting', None, STORAGE),
+    (AGENT, 'data_storage_setting', 'everything', STORAGE),
+    (AGENT, 'data_storage_setting', 'everything_except_pii', STORAGE),
+    (AGENT, 'data_storage_setting', ['basic_attributes_only'], STORAGE),
+    (AGENT, 'opt_in_signed_url', 'absent', OPEN_LINKS),
+    (AGENT, 'opt_in_signed_url', None, OPEN_LINKS),
+    (AGENT, 'opt_in_signed_url', False, OPEN_LINKS),
+    (AGENT, 'opt_in_signed_url', 'true', OPEN_LINKS),
     # An empty entry turns a handbook on, with Retell's own prompt.
     (AGENT, 'handbook_config', {'conversational': {}}, REWRITES),
     (AGENT, 'handbook_config', 'on', REWRITES),
@@ -586,6 +599,51 @@ def test_fetch_call_reads_get_call_for_reconcile(http):
     http.routes[('GET', '/v2/get-call/call_fixture')] = (
         200, dict(call, metadata='x'))
     assert retell.RetellVoiceProvider().fetch_call('call_fixture') is None
+
+
+def _without(*keys):
+    return lambda call: {k: v for k, v in call.items() if k not in keys}
+
+
+#: What get-call may return once Retell has deleted a call's content.
+DELETED = {
+    'analysis_gone': _without('call_analysis'),
+    'analysis_null': lambda call: dict(call, call_analysis=None),
+    'analysis_empty': lambda call: dict(call, call_analysis={}),
+    'answers_gone': lambda call: dict(call, call_analysis={
+        'in_voicemail': False}),
+    'transcript_gone': _without('transcript', 'transcript_object'),
+    'metadata_gone': _without('metadata'),
+    'status_gone': _without('call_status'),
+    'reason_gone': _without('disconnection_reason'),
+    'basic_only': lambda call: {k: call[k] for k in (
+        'call_id', 'call_status', 'start_timestamp', 'end_timestamp')},
+    'id_only': lambda call: {'call_id': call['call_id']},
+}
+#: The rows where get-call still carries enough to be the call's record.
+STORED = {'answers_gone', 'transcript_gone', 'reason_gone'}
+
+
+@pytest.mark.parametrize('left', DELETED)
+def test_reconcile_after_deletion_goes_to_a_person(client, http, monkeypatch,
+                                                   left):
+    """The webhook never came and Retell has deleted the call's content. A
+    call that may have connected is never failed, and an empty record is
+    never stored as if it were the call's."""
+    monkeypatch.setenv('VOICE_PROVIDER', 'retell')
+    monkeypatch.setitem(_REGISTRY, 'delegated-call',
+                        delegated_call.DelegatedCallExecutor())
+    action_id = _row(timedelta(hours=2), ref='call_fixture')
+    call = http.routes[('GET', '/v2/get-call/call_fixture')][1]
+    call['metadata'] = dict(call['metadata'], action_id=action_id)
+    http.routes[('GET', '/v2/get-call/call_fixture')] = (
+        200, DELETED[left](call))
+    _reap(client, monkeypatch)
+    assert http.sent[-1]['path'] == '/v2/get-call/call_fixture'
+    action = ProposedAction.query.filter_by(id=action_id).one()
+    assert action.status == 'needs_review'
+    stored = CallRecord.query.filter_by(action_id=action_id).count()
+    assert stored == (left in STORED)
 
 
 def test_a_ref_cannot_change_the_path_it_is_read_from(http):

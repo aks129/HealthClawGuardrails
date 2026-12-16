@@ -27,6 +27,6 @@
       "call_successful": true,
       "custom_analysis_data": {"answer_given": true, "answer_given_quote": "We open at nine.", "reached": "human", "reached_quote": "this is the front desk"}
     },
-    "data_storage_setting": "everything"
+    "data_storage_setting": "basic_attributes_only"
   }
 }

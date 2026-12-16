@@ -10,7 +10,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Delegated calls: a Retell AI voice adapter (`VOICE_PROVIDER=retell`), off
   while `VOICE_PROVIDER` is unset. Runbook:
   docs/runbooks/retell-voice-agent.md. Privacy policy section 5 lists what a
-  call sends to Retell and what it returns.
+  call sends to Retell and what it returns; section 4 says how long we keep
+  call transcripts.
 - Privacy policy: section 5 lists the two public provider directories a
   search can be sent to, the NPPES NPI Registry and AINPI, and what is sent.
 - Engine: the run queue's routes (`/command-center/api/runs`) and tables,

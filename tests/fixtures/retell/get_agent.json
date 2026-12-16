@@ -14,6 +14,7 @@
   "pre_session_tools": null,
   "post_session_tools": null,
   "contact_memory_config": {"enable_read": false, "enable_update": false},
-  "data_storage_setting": "everything",
+  "data_storage_setting": "basic_attributes_only",
+  "opt_in_signed_url": true,
   "last_modification_timestamp": 1765650000000
 }

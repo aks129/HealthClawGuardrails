@@ -6,10 +6,10 @@ Retell LLM, created with the sealed prompt and first message verbatim, and
 the call runs the configured agent with that LLM as its response engine.
 No dynamic variable is sent at all
 (test_place_call_sends_only_the_sealed_fields); the action, attempt and
-tenant ids travel as metadata, which Retell stores and returns in the
-signed webhook body but never puts in a prompt. Retell holds each call's prompt, transcript
-and metadata under a signed Business Associate Agreement; the runbook says
-what an environment must check before real details go over the line.
+tenant ids travel as metadata, which Retell returns in the signed webhook
+body but never puts in a prompt. A business associate agreement must be in
+place before any call carries health information; the runbook has the
+operator check it.
 
 Two limits on "the approved prompt is the prompt". Retell documents that the
 per-call response engine replaces the agent's, but its call object does not
@@ -26,6 +26,16 @@ its webhook does not point at PUBLIC_BASE_URL. Retell's schema makes those
 fields optional, so an absent one reads as unset, except contact memory,
 which must be there and off
 (test_preflight_refuses_with_one_reason_per_branch).
+
+Retell records every call while it runs, and by default keeps the recording
+and transcript. Preflight therefore also requires data_storage_setting
+"basic_attributes_only", under which Retell says the webhook still carries
+the whole call and the recording, transcript and logs are deleted about 10
+minutes after it finishes processing, and opt_in_signed_url, without which
+the recording's link is open to anyone who has it. The price: once deleted,
+get-call cannot give the content back, so a webhook that never lands is a
+transcript lost, and reconcile sends that call to a person
+(test_reconcile_after_deletion_goes_to_a_person).
 
 Webhooks are signed with X-Retell-Signature, "v=<ms>,d=<hex>", an
 HMAC-SHA256 of the raw body followed by the timestamp, keyed by the API key
@@ -194,6 +204,10 @@ class RetellVoiceProvider:
                 for k in ('enable_read', 'enable_update')):
             reasons.append('the agent does not have contact memory '
                            'explicitly off')
+        if agent.get('data_storage_setting') != 'basic_attributes_only':
+            reasons.append('the agent may keep transcripts and recordings')
+        if agent.get('opt_in_signed_url') is not True:
+            reasons.append('the agent does not sign its recording links')
         if _rewrites(agent):
             reasons.append('the agent adds provider prompt text or rewrites '
                            'what it says (handbook, expressive or '
@@ -325,10 +339,13 @@ class RetellVoiceProvider:
         call = self._get('/v2/get-call/%s' % _part(provider_ref))
         if call is None:
             return None
-        # Terminal only once the analysis, and with it the extraction, is in.
+        # Terminal only while the analysis, and with it the extraction, is
+        # there. Absent or empty means not analysed yet, or already deleted:
+        # either way this is not the call's record.
         try:
             return _event(call, terminal=call.get('call_status') in (
-                'ended', 'error', 'not_connected') and 'call_analysis' in call)
+                'ended', 'error', 'not_connected')
+                and bool(call.get('call_analysis')))
         except _NOT_THE_SHAPE:
             return None   # reconcile sends it to a person
 
