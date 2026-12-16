@@ -53,6 +53,10 @@ class CallEvent:
     metadata_action_id: str
     terminal: bool
     disposition: str
+    #: What the provider holds for this one call and nothing else, such as a
+    #: stored copy of the script. Set only once the call is over: whatever is
+    #: named here is deleted.
+    release_ref: str = ''
     turns: tuple = ()          # ((role, text), ...); role is agent | callee
     extracted: dict = field(default_factory=dict)
     started_at: Optional[datetime] = None   # naive UTC
@@ -61,10 +65,6 @@ class CallEvent:
     #: it. Only a cross-check: the webhook binds on the action id, kind and
     #: ref, and refuses an event whose tenant is not the bound row's.
     metadata_tenant_id: str = ''
-    #: What the provider holds for this one call and nothing else, such as a
-    #: stored copy of the script. Set only once the call is over: whatever is
-    #: named here is deleted.
-    release_ref: str = ''
 
 
 @runtime_checkable
