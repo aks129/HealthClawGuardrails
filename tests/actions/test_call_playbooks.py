@@ -264,12 +264,13 @@ def test_any_name_and_label_the_stores_accept_renders():
 
 # --- the opening line: AI and recording notice first ------------------------
 
-def test_the_opening_line_discloses_ai_and_transcription_first():
+def test_the_opening_line_discloses_ai_and_recording_first():
     first = _render().first_message
     assert first.startswith(
-        'Hi, this is an AI assistant, and this call is being transcribed.')
+        'Hi, this is an AI assistant, and this call is being recorded and '
+        'transcribed.')
     assert first.index('AI assistant') < first.index(NAME)
-    assert first.index('transcribed') < first.index(NAME)
+    assert first.index('recorded and transcribed') < first.index(NAME)
     assert first.index(NAME) < first.index(LABEL)
     assert first.endswith('Am I speaking with %s?' % LABEL)
 
