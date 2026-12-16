@@ -252,6 +252,14 @@ DATETIME_ROWS = [
     (PM, 'No, Tuesday at 3 pm works', False),
     (PM, 'Tuesday at three p.m.', False),
     (PM, 'Tuesday at 3 pm with Dr. Smith', False),
+    # Each of these holds plain words only, so the number, month or half of
+    # the day is all that can refuse it.
+    (PM, 'Tuesday at 3 pm, 4 pm', False),
+    (PM, 'Tuesday at 15', False),
+    (PM, 'Tuesday at 3 pm, 3 a.m.', False),
+    (PM, 'Tuesday at 3 pm, noon', False),
+    (PM, 'Tuesday at 3 pm, the 16th', False),
+    (PM, 'Tuesday in January at 3 pm', False),
     # The turn, not only the quote: an extractor that quotes the first half
     # of a correction does not get it quoted.
     (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, actually 4 pm.'),
@@ -465,10 +473,11 @@ def test_a_value_no_zone_can_hold_is_not_quoted(client, fake, value):
     """Near the year limits the conversion to the contact's zone overflows.
     The value is not quoted, and the read still answers."""
     action_id = _recorded(client, fake, extracted={'answer_time': value},
-                          turns=[])
+                          turns=[['callee', 'Yes.']])
     resp = client.get('/r6/actions/%s/outcome' % action_id,
                       headers=_tenant_token())
     assert resp.status_code == 200
+    assert resp.get_json()['evaluation'] == 'evaluated'
     assert 'answer_time' in resp.get_json()['not_quoted']
 
 
