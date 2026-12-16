@@ -51,7 +51,7 @@ import logging
 import re
 import unicodedata
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request, session
 from sqlalchemy.exc import IntegrityError
 
 from models import db
@@ -66,8 +66,10 @@ from r6.actions.playbooks.render import (CALL_RULES, DEFAULT_GREETING_BODY,
                                          voicemail_message_error)
 from r6.actions.safety import screen_text
 from r6.body_guard import json_body_within_depth
+from r6.fhir_proxy import SHARP_SERVER_URL_HEADER
 from r6.internal_auth import internal_secret_presented
 from r6.rate_limit import rate_limit_middleware
+from r6.read_auth import TENANT_SESSION_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +94,22 @@ SAMPLE_LABEL = 'Example Street Pharmacy'
 
 #: Audit detail for a call refused for lacking the secret. Fixed.
 REFUSED = 'caller settings refused; reason=no-secret'
+#: Audit detail for a call that carries the secret and a tenant credential.
+#: Fixed; the kind is one of the names below, never what was sent.
+TENANT_REFUSED = 'caller settings refused; reason=tenant-credential; kind=%s'
+
+#: Every way a request names a tenant or presents a tenant's credential, as
+#: the kernel reads them. Headers: the step-up token and its bearer alias,
+#: which also carries an OAuth token (r6/access.py, r6/read_auth.py);
+#: X-Tenant-Id (TenantSource.HEADER); the SHARP server URL, from which a
+#: tenant is synthesized (TenantSource.SHARP). The signed-link session's
+#: tenant (TenantSource.SESSION). The query keys any route reads
+#: (TenantSource.QUERY). The body keys: TenantSource.BODY's tenant_id and
+#: the step-up token field a body may carry.
+_TENANT_HEADERS = ('X-Step-Up-Token', 'Authorization', 'X-Tenant-Id',
+                   SHARP_SERVER_URL_HEADER)
+_TENANT_QUERY_KEYS = ('tenant_id', 'tenant', 't')
+_TENANT_BODY_KEYS = ('tenant_id', 'step_up_token')
 
 #: Every error message, by code. Fixed: none repeats what was sent.
 MESSAGES = {
@@ -228,13 +246,36 @@ def _merged(given, base):
     return (None, errors) if errors else (merged, [])
 
 
+def _tenant_credential():
+    """The kind of tenant credential this request carries, or None. Its
+    presence is enough, valid or not, empty or not."""
+    for name in _TENANT_HEADERS:
+        if name in request.headers:
+            return name.lower()
+    if TENANT_SESSION_KEY in session:
+        return 'session'
+    if any(key in request.args for key in _TENANT_QUERY_KEYS):
+        return 'query'
+    body, _too_deep = json_body_within_depth()
+    if isinstance(body, dict) and any(key in body
+                                      for key in _TENANT_BODY_KEYS):
+        return 'body'
+    return None
+
+
 def _gate():
-    """None for a caller holding the secret, else the audited refusal.
-    Fail-closed: with no secret configured, nobody holds it."""
-    if internal_secret_presented():
-        return None
-    audit_unattributed_refusal(detail=REFUSED)
-    return jsonify({'error': 'Forbidden'}), 403
+    """None for an operator's call, else the audited refusal: 403, one
+    row. Fail-closed: with no secret configured, nobody holds it. With the
+    secret, any tenant credential refuses too: these routes serve the
+    operator and no tenant, so nothing a tenant holds may ride along."""
+    if not internal_secret_presented():
+        audit_unattributed_refusal(detail=REFUSED)
+        return jsonify({'error': 'Forbidden'}), 403
+    kind = _tenant_credential()
+    if kind is not None:
+        audit_unattributed_refusal(detail=TENANT_REFUSED % kind)
+        return jsonify({'error': 'Forbidden'}), 403
+    return None
 
 
 def _json_object():

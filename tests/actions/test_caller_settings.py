@@ -6,7 +6,7 @@ audited. Synthetic data only.
 
 MUTATIONS, one per line, each run and caught by the test named (the first
 test that goes red under -x; tests/actions/test_caller_settings.py unless
-another file is named). 57 run, all caught; 1 control green.
+another file is named). 66 run, all caught; 1 control green.
 
 The guard code:
   greeting placed before the disclosure        -> ..._defaults_render_byte_identical_to_the_constants
@@ -59,6 +59,15 @@ The guard code:
   leave the settings out of `spoken`           -> ..._the_red_flag_screen_runs_again_at_propose
   drop the history-conflict log line           -> ..._a_history_that_outlived_its_row_says_so
   the card drops the voicemail line            -> ..._the_card_shows_the_operator_words_verbatim
+  drop the tenant-credential check at the gate -> ..._a_tenant_credential_is_refused_even_with_the_secret
+  a tenant-credential refusal leaves no row    -> ..._a_tenant_credential_is_refused_even_with_the_secret
+  X-Step-Up-Token left out of the header list  -> ..._a_tenant_credential_is_refused_even_with_the_secret
+  Authorization left out of the header list    -> ..._a_tenant_credential_is_refused_even_with_the_secret
+  X-Tenant-Id left out of the header list      -> ..._a_tenant_credential_is_refused_even_with_the_secret
+  the SHARP header left out of the header list -> ..._a_tenant_credential_is_refused_even_with_the_secret
+  the session tenant not checked               -> ..._a_tenant_credential_is_refused_even_with_the_secret
+  the query keys not checked                   -> ..._a_tenant_credential_is_refused_even_with_the_secret
+  the body keys not checked                    -> ..._a_tenant_credential_is_refused_even_with_the_secret
 
 The standards text (.github/REVIEW_STANDARDS.md), restored after each:
   reword condition (a) of the third exception  -> tests/test_standard_4_exception_is_pinned.py
@@ -832,3 +841,72 @@ def test_a_history_that_outlived_its_row_says_so(client, app, caplog):
     assert resp.status_code == 409
     assert 'caller settings history already holds version 1' in caplog.text
     assert 'Sorry' not in caplog.text
+
+
+def _step_up(tenant_id, scope):
+    return generate_step_up_token(tenant_id, scope=scope)
+
+
+#: (kind in the audit detail, how the request carries it). Each is sent
+#: with the correct secret, so only the tenant credential can refuse it.
+_TENANT_CREDENTIALS = [
+    ('x-step-up-token', 'header', lambda t: {
+        'X-Step-Up-Token': _step_up(t, None)}),
+    ('x-step-up-token', 'header', lambda t: {
+        'X-Step-Up-Token': _step_up(t, 'write')}),
+    ('x-step-up-token', 'header', lambda t: {
+        'X-Step-Up-Token': _step_up(t, 'read')}),
+    ('authorization', 'header', lambda t: {
+        'Authorization': 'Bearer ' + _step_up(t, None)}),
+    ('authorization', 'header', lambda t: {
+        'Authorization': 'Bearer ' + _step_up(t, 'write')}),
+    ('authorization', 'header', lambda t: {
+        'Authorization': 'Bearer ' + _step_up(t, 'read')}),
+    ('authorization', 'header', lambda t: {
+        'Authorization': 'Bearer opaque-oauth-access-token'}),
+    ('x-tenant-id', 'header', lambda t: {'X-Tenant-Id': t}),
+    ('x-fhir-server-url', 'header', lambda t: {
+        'X-FHIR-Server-URL': 'https://fhir.example.test/r4'}),
+    ('session', 'session', lambda t: t),
+    ('query', 'query', lambda t: {'tenant_id': t}),
+    ('query', 'query', lambda t: {'tenant': t}),
+    ('query', 'query', lambda t: {'t': t}),
+    ('body', 'body', lambda t: {'tenant_id': t}),
+    ('body', 'body', lambda t: {'step_up_token': _step_up(t, 'write')}),
+]
+
+
+@pytest.mark.parametrize('method, path', [
+    ('GET', URL), ('PUT', URL), ('POST', URL + '/preview')])
+@pytest.mark.parametrize('kind, where, make', _TENANT_CREDENTIALS)
+def test_a_tenant_credential_is_refused_even_with_the_secret(
+        client, app, tenant_id, method, path, kind, where, make):
+    """These routes serve the operator and no tenant. Whatever a tenant
+    holds, in any place the kernel reads one, refuses the call outright,
+    with the correct secret beside it: 403, one fixed row naming the kind,
+    nothing stored."""
+    if where == 'body' and method == 'GET':
+        pytest.skip('a GET carries no body')
+    value = make(tenant_id)
+    headers, query = dict(H), {}
+    body = {'version': 0, 'settings': {'greeting_body': GREETING},
+            'updated_by': 'op-7'} if method == 'PUT' else {'settings': {}}
+    if where == 'header':
+        headers.update(value)
+    elif where == 'query':
+        query = value
+    elif where == 'body':
+        body.update(value)
+    else:
+        with client.session_transaction() as sess:
+            sess['cc_tenant'] = value
+    resp = client.open(path, method=method, headers=headers,
+                       query_string=query,
+                       json=None if method == 'GET' else body)
+    assert resp.status_code == 403
+    assert resp.get_json() == {'error': 'Forbidden'}
+    assert [row[:3] for row in _audit_rows(app)] == [
+        (None, 'failure', cs.TENANT_REFUSED % kind)]
+    with app.app_context():
+        assert db.session.get(cs.CallerSettings, 1) is None
+        assert cs.CallerSettingsSave.query.count() == 0
