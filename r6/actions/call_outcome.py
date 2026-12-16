@@ -5,8 +5,9 @@ read it. A call's transcript is callee speech: untrusted input that may be
 written to steer a model. The read carries the disposition, the typed fields
 that are quoted (see typed_outcome for what that checks and what it does
 not), the names of the fields that are not, and a fixed caveat. No string
-the callee spoke. The transcript itself is served nowhere: no page shows it
-to a person yet either.
+the callee spoke. No other module under r6/ names the transcript's columns,
+and a test checks that (test_only_two_modules_touch_the_call_text); no
+page shows the transcript to a person yet either.
 """
 import json
 import re
@@ -27,11 +28,11 @@ from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 CAVEAT = (
     'Quoted means the callee said words that match the value. It is not '
     'confirmed: the words may answer another question or be corrected later '
-    'in the call. A yes or a no counts only in a sentence that holds the '
-    'answer and a few plain words and does not end in a question mark, in a '
-    'turn with no opposite answer; a later sentence of that turn is not read '
-    'for a correction. For a time, only the hour, the minute and the weekday '
-    'or day of the month were compared; the week, month and year were not. '
+    'in the call. A yes or a no counts only when the whole turn holds the '
+    'answer and nothing else but a few plain words, with no question mark, '
+    'no exclamation mark and no opposite answer. For a time, only the hour, '
+    'the minute and the weekday or day of the month were compared; the '
+    'week, month and year were not. '
     'A time without an offset is the local time of the office that was '
     'called. A field in not_quoted is unknown, not false: the call was not '
     'found to state it. Check with the business before acting on it.')
@@ -84,7 +85,8 @@ _MONTHS = ('january', 'february', 'march', 'april', 'may', 'june', 'july',
 
 def _words(text):
     """The text as lower-case words and numbers, with '|' for the end of a
-    sentence, ',' for a lesser break and '?', or None when it holds anything
+    sentence, '?' and '!' kept as themselves, ',' for a lesser break, or
+    None when it holds anything
     _READABLE does not: a character dropped here is one no check below can
     see. "p.m." and "p m" are the word pm."""
     text = text.translate(_TYPESET)
@@ -93,7 +95,7 @@ def _words(text):
     text = re.sub(r'(?<![a-z])([ap])\.?\s*m(?![a-z])', r'\1m', text.lower())
     # A dot or colon inside a number (3.15, 3:15) is no break.
     found = re.findall(r'[a-z]+|[0-9]+|[,()"?;!\r\n-]|[.:](?![0-9])', text)
-    return ['|' if w in '.:;!\r\n' else ',' if w in ',()"-' else w
+    return ['|' if w in '.:;\r\n' else ',' if w in ',()"-' else w
             for w in found]
 
 
@@ -129,30 +131,22 @@ def _contact_zone(action):
 
 
 def _answered(words, want):
-    """Whether one sentence of the words answers with a word from `want`: a
-    run that ends at '|', '?' or the end, does not end in '?', and holds
-    that word and nothing but _PLAIN words and commas besides. So "Yes, we
-    are open." answers; "Yes?", "Yes, who is calling?" and "Yes, sorry,
-    wrong number." do not, nor does the no of "No problem"."""
-    run = []
-    for word in words + ['|']:
-        if word not in ('|', '?'):
-            run.append(word)
-            continue
-        said = [w for w in run if w != ',']
-        if (word != '?' and want & set(said)
-                and all(w in _PLAIN or w in want for w in said)):
-            return True
-        run = []
-    return False
+    """Whether the words, a quote or a whole turn, answer with a word from
+    `want`: they hold one, and nothing else but _PLAIN words, other words
+    from `want`, commas and full stops. Every sentence is read, and a
+    question mark or an exclamation mark anywhere refuses them. So "Yes,
+    we are open." answers; "Yes?", "Yes...?", "Yes!?", "Yes. Who is
+    calling?", "Yes. Sorry, wrong number." and "Yes. This is the clinic."
+    do not, nor does the no of "No problem"."""
+    return bool(want & set(words)) and all(
+        w in _PLAIN or w in want or w in (',', '|') for w in words)
 
 
 def _bool_carried(value, quote, turn):
-    """The quote and the turn each answer with the value (a yes for true, a
-    no for false), as _answered reads an answer, and the turn holds no word
-    of the opposite anywhere: for true, nothing from _NO or _NEGATIONS; for
-    false, nothing from _YES. Nothing else in the turn is read, so "Yes. We
-    are closed." quotes true."""
+    """The quote and the whole turn each answer with the value (a yes for
+    true, a no for false), as _answered reads an answer, and the turn holds
+    no word of the opposite: for true, nothing from _NO or _NEGATIONS; for
+    false, nothing from _YES, which _PLAIN would otherwise let through."""
     want, other = (_YES, _NO | _NEGATIONS) if value else (_NO, _YES)
     return bool(_answered(quote, want) and _answered(turn, want)
                 and not other & set(turn))
@@ -204,7 +198,7 @@ def _stated(value, words):
     half = 'pm' if value.hour >= 12 else 'am'
     weekday = _WEEKDAYS[value.weekday()]
     month = _MONTHS[value.month - 1]
-    known = _PLAIN | _ORDINALS | _AM | _PM | {weekday, ',', '|'}
+    known = _PLAIN | _ORDINALS | _AM | _PM | {weekday, ',', '|', '!'}
     if (value.second or value.microsecond   # no one says the seconds
             or any(not (w.isdigit() or w in known or w == month and (
                 ''.join(words[i+1:i+2]).isdigit()
@@ -291,17 +285,20 @@ def typed_outcome(action, extracted, turns):
     - its quote is the callee's own words: a run of whole words in a callee
       turn, so a quote of the agent's turn does not count;
     - neither holds a character that is not read (see _READABLE);
-    - the quote carries the value: for a boolean, the quote and the turn
-      each hold a sentence that answers with it, and the turn holds no word
-      of the opposite (see _bool_carried); for a datetime, its time and day,
-      with nothing in the turn beyond that but a few plain words (see
-      _datetime_carried).
+    - the quote carries the value: for a boolean, the quote and the whole
+      turn answer with it and hold nothing else but plain words, with no
+      question or exclamation mark and no word of the opposite (see
+      _bool_carried); for a datetime, its time and day, with nothing in the
+      turn beyond that but a few plain words (see _datetime_carried).
+    Enum fields (the engine's reached and follow_up) are never quoted: _typed
+    builds no enum, so they are always in not_quoted.
     Anything else is not quoted, which is the honest default.
 
     Quoted is not confirmed. It says the callee spoke words that match the
     value, not that they spoke them about this field: "Yes, we are open"
-    quotes a true callee_advised_urgent_care if the extractor put it there. Nothing here checks which question a "yes" answered, that the
-    callee was right, or that the provider read the call correctly. No page
+    quotes a true callee_advised_urgent_care if the extractor put it there.
+    Nothing here checks which question a "yes" answered, that the callee
+    was right, or that the provider read the call correctly. No page
     shows a person the transcript yet, so a quoted value can only be checked
     with the business. CAVEAT says so in the answer.
 
@@ -313,8 +310,10 @@ def typed_outcome(action, extracted, turns):
     none or only punctuation, or the tenant had disconnected),
     no_readable_callee_speech (the callee spoke, but no turn of theirs holds
     only characters that are read, see _READABLE: another language, or a
-    name with an accent), no_values_extracted (no declared field has a
-    value, so there was nothing to check against the call), or evaluated."""
+    name with an accent), no_values_extracted (no field could be compared
+    with the call: none has a value _typed can build together with a quote
+    that holds a word; an enum, a value of the wrong type, one that no zone
+    can hold and a value with no quote all count as none), or evaluated."""
     names = list(action.payload.get('outcome_fields') or ())
     if not names:
         return {}, [], 'no_fields_declared'
@@ -336,15 +335,22 @@ def typed_outcome(action, extracted, turns):
     callee = [words for words in callee if words is not None]
     if not callee:
         return {}, names, 'no_readable_callee_speech'
-    if all(extracted.get(name) is None for name in names):
-        return {}, names, 'no_values_extracted'
     zone = _contact_zone(action)
-    quoted, not_quoted = {}, []
+    # The fields that can be compared with the call: a value built here and
+    # a quote that holds a word. Nothing else is compared.
+    checkable = {}
     for name in names:
         value = _typed(types.get(name), extracted.get(name), zone)
         quote = extracted.get(name + QUOTE_SUFFIX)
         quote = _words(quote) if isinstance(quote, str) else None
-        if value is not None and _norm(quote).strip() and any(
+        if value is not None and _norm(quote).strip():
+            checkable[name] = (value, quote)
+    if not checkable:
+        return {}, names, 'no_values_extracted'
+    quoted, not_quoted = {}, []
+    for name in names:
+        value, quote = checkable.get(name, (None, None))
+        if value is not None and any(
                 _norm(quote) in _norm(turn) and _carried(value, quote, turn)
                 for turn in callee):
             quoted[name] = _serialized(value)

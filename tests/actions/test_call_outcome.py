@@ -11,7 +11,7 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   ignore the other polarity in the turn  -> ..._bool_quote_must_carry_the_value
   accept a negation as a no              -> ..._bool_quote_must_carry_the_value
   drop negations from the turn check     -> ..._bool_quote_must_carry_the_value
-  count a sentence with a word not plain -> ..._bool_quote_must_carry_the_value
+  count a turn with a word not plain     -> ..._bool_quote_must_carry_the_value
   drop each clause of _stated, one by one -> ..._datetime_quote_must_carry_the_value
   add a word that refuses to _PLAIN      -> ..._datetime_quote_must_carry_the_value
   drop a character that is not read      -> ..._character_that_is_not_read_...
@@ -29,9 +29,12 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   read stored JSON without checking it   -> ..._unreadable_stored_record_fails_closed
   evaluate a record with no callee words -> ..._no_callee_speech_is_not_evaluated
   evaluate a call with no readable turn  -> ..._no_readable_callee_speech_is_...
-  count a sentence that ends in "?"     -> ..._bool_quote_must_carry_the_value
+  count a turn with "?" in it            -> ..._bool_quote_must_carry_the_value
+  count a turn with "!" in it            -> ..._bool_quote_must_carry_the_value
   count a turn of punctuation as speech  -> ..._no_callee_speech_is_not_evaluated
   evaluate with no value extracted       -> ..._no_values_extracted_is_not_evaluated
+  count an enum value as extracted       -> ..._no_values_extracted_is_not_evaluated
+  count a value with no quote as checkable -> ..._no_values_extracted_is_...
   leave not_quoted out of the caveat     -> ..._answer_has_exactly_these_keys
   serve call text from another route     -> ..._only_two_modules_touch_the_call_text
   evaluate despite a playbook mismatch   -> ..._outcome_says_which_case_applies
@@ -87,7 +90,8 @@ def test_outcome_carries_no_callee_string(client, fake):
         'notes': SENTINEL, SENTINEL: True,
     }, turns=[['agent', 'Hi, this is an AI assistant. Is this the clinic? '
                         'Yes, it is.'],
-              ['callee', 'Yes, we are open! Come by Tuesday at 3pm.'],
+              ['callee', 'Yes, we are open.'],
+              ['callee', 'Come by Tuesday at 3pm.'],
               # Its own turn: "two" in it is a number no time accounts for.
               ['callee', SENTINEL]])
     resp = client.get('/r6/actions/%s/outcome' % action_id,
@@ -136,27 +140,34 @@ def _outcome(client, fake, extracted, callee):
     (True, 'yes', 'Yes \U0001f44e', False),
     (True, 'yes \U0001f44e', 'Yes, we are open.', False),
     (True, 'yes', 'Yes \u2014 we\u2019re open\u2026', True),   # typeset
-    # The answer's sentence holds only plain words, and ends without "?".
-    (False, 'no', 'No. Problem is, we are closed.', True),
+    # The whole turn holds only plain words, with no "?" or "!" anywhere.
+    (True, 'yes', 'Yes. We are open.', True),
+    (False, 'no', 'No. Problem is, we are closed.', False),
     (False, 'no', 'No problem, this is the clinic.', False),
     (False, 'no problem', 'No problem, this is the clinic.', False),
     (False, 'no', 'No idea, let me check.', False),
     (False, 'no', 'No worries, go ahead.', False),
-    (False, 'no', 'No problem. No.', True),
+    (False, 'no', 'No problem. No.', False),
     (True, 'yes', 'Yes, no idea though.', False),      # a no beside a yes
     (True, 'yes', 'Yes?', False),
     (False, 'no', 'No?', False),
     (True, 'yes?', 'Yes? Who is this?', False),
     (True, 'yes', 'Yes, who is calling?', False),
     (True, 'yes', 'Yes, sorry, wrong number.', False),
-    (True, 'yes', 'Yes? Yes, we are open.', True),
-    (True, 'yes', 'Yes. This is the clinic.', True),   # its own sentence
-    # Known limit, pinned: another sentence is not read unless it holds a
-    # no or a negation.
-    (True, 'yes', 'Yes. We are closed.', True),
+    (True, 'yes', 'Yes? Yes, we are open.', False),
+    (True, 'yes', 'Yes. We are closed.', False),
+    # A question or an exclamation that ends after a full stop or ellipsis.
+    (True, 'yes', 'Yes\u2026?', False),
+    (True, 'yes', 'Yes...?', False),
+    (True, 'yes', 'Yes!?', False),
+    (True, 'yes', 'Yes. Who is calling?', False),
+    (True, 'yes', 'Yes. Sorry, wrong number.', False),
     # Known limits, pinned: common confirmations refused, since one word in
-    # the answer's sentence is not plain.
+    # the turn is not plain, or it holds "!".
     (True, 'yes', 'Yes, this is the clinic.', False),
+    (True, 'yes', 'Yes. This is the clinic.', False),
+    (True, 'yes', 'Yes! We are open.', False),
+    (True, 'yes', 'Yes, we are open. Come by Tuesday at 3 pm.', False),
     (True, 'yes', 'Yes, we are open today.', False),
     (False, 'no', 'No, we are closed today.', False),
     (True, 'yeah', "Yeah, that's right.", False),
@@ -177,7 +188,7 @@ def test_engine_fields_are_typed_by_the_one_owner(client, fake):
     body = _outcome(client, fake, {
         'business_confirmed': True, 'business_confirmed_quote': 'yes',
         'reached': 'human', 'reached_quote': 'yes'},
-        ['Yes. This is the clinic.'])
+        ['Yes, it is.'])
     assert body['quoted'] == {'business_confirmed': True}
     assert 'reached' in body['not_quoted']
 
@@ -377,15 +388,18 @@ def test_a_character_that_is_not_read_leaves_a_time_not_quoted(client, fake,
                                                                said):
     """Dropping it would leave "Tuesday at 3 pm" and nothing else, which
     the first pair shows is quoted. A second, readable turn keeps the call
-    evaluated, so only the field is refused."""
-    for quote, turn, quoted in (
-            ('Tuesday at 3 pm', 'Tuesday at 3 pm', {'answer_time': PM}),
-            ('Tuesday at 3 pm', 'Tuesday at 3 pm' + said, {}),
-            ('Tuesday at 3 pm' + said, 'Tuesday at 3 pm', {})):
+    evaluated, so only the field is refused when the turn is unreadable."""
+    for quote, turn, quoted, evaluation in (
+            ('Tuesday at 3 pm', 'Tuesday at 3 pm', {'answer_time': PM},
+             'evaluated'),
+            ('Tuesday at 3 pm', 'Tuesday at 3 pm' + said, {}, 'evaluated'),
+            # An unreadable quote is compared with nothing.
+            ('Tuesday at 3 pm' + said, 'Tuesday at 3 pm', {},
+             'no_values_extracted')):
         body = _outcome(client, fake, {'answer_time': PM,
                                        'answer_time_quote': quote},
                         [turn, 'Thank you.'])
-        assert (body['quoted'], body['evaluation']) == (quoted, 'evaluated')
+        assert (body['quoted'], body['evaluation']) == (quoted, evaluation)
 
 
 def test_a_number_too_long_to_convert_is_not_quoted(client, fake):
@@ -408,14 +422,15 @@ def test_a_correction_in_a_later_turn_is_not_seen(client, fake):
 
 
 def test_the_answer_has_exactly_these_keys(client, fake):
-    """No monitor fills flags_json, so nothing is said about it."""
+    """The answer carries exactly these keys, and CAVEAT says each limit
+    a reader of the JSON needs."""
     body = _outcome(client, fake, {}, ['Yes.'])
     assert set(body) == {'action_id', 'status', 'disposition', 'duration_s',
                          'evaluation', 'quoted', 'not_quoted', 'caveat'}
     assert body['caveat'] == call_outcome.CAVEAT
     for said in ('not confirmed', 'week, month and year were not',
                  'local time of the office', 'not_quoted is unknown, not false',
-                 'does not end in a question mark'):
+                 'no question mark', 'no exclamation mark'):
         assert said in body['caveat']
 
 
@@ -467,11 +482,16 @@ def test_no_readable_callee_speech_is_not_evaluated(client, fake, callee,
     ({'answer_given': None, 'answer_given_quote': 'yes'},
      'no_values_extracted'),
     ({'not_a_field': True}, 'no_values_extracted'),   # not declared
+    # Never compared: enums, a value of the wrong type, no quote.
+    ({'reached': 'human', 'follow_up': 'none'}, 'no_values_extracted'),
+    ({'answer_given': 'yes', 'answer_given_quote': 'yes'},
+     'no_values_extracted'),
+    ({'answer_given': True}, 'no_values_extracted'),
     ({'answer_given': True, 'answer_given_quote': 'yes'}, 'evaluated'),
 ])
 def test_no_values_extracted_is_not_evaluated(client, fake, extracted,
                                              evaluation):
-    """The callee spoke, but the provider filled no declared field: a
+    """The callee spoke, but no field could be compared with the call: a
     wrong key mapping would look the same on every call."""
     body = _outcome(client, fake, extracted, ['Yes, we are open.'])
     assert body['evaluation'] == evaluation
@@ -645,7 +665,7 @@ def test_a_value_no_zone_can_hold_is_not_quoted(client, fake, value):
     resp = client.get('/r6/actions/%s/outcome' % action_id,
                       headers=_tenant_token())
     assert resp.status_code == 200
-    assert resp.get_json()['evaluation'] == 'evaluated'
+    assert resp.get_json()['evaluation'] == 'no_values_extracted'
     assert 'answer_time' in resp.get_json()['not_quoted']
 
 
