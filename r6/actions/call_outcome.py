@@ -28,14 +28,15 @@ from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 CAVEAT = (
     'Quoted means the callee said words that match the value. It is not '
     'confirmed: the words may answer another question or be corrected later '
-    'in the call. A yes or a no counts only when the whole turn holds the '
-    'answer and nothing else but a few plain words, with no question mark, '
-    'no exclamation mark and no opposite answer. For a time, only the hour, '
-    'the minute and the weekday or day of the month were compared; the '
-    'week, month and year were not. '
-    'A time without an offset is the local time of the office that was '
-    'called. A field in not_quoted is unknown, not false: the call was not '
-    'found to state it. Check with the business before acting on it.')
+    'in the call. A yes counts only when the whole turn holds the yes and '
+    'nothing else but a few plain words, with no question mark, no '
+    'exclamation mark and no "no" or negation. A no counts only when the turn '
+    'holds nothing but the no: "No, we are closed." is not read as a no. For '
+    'a time, only the hour, the minute and the weekday or day of the month '
+    'were compared; the week, month and year were not. A time without an '
+    'offset is the local time of the office that was called. A field in '
+    'not_quoted is unknown, not false: the call was not found to state it. '
+    'Check with the business before acting on it.')
 
 #: Typeset characters read as their plain forms.
 _TYPESET = str.maketrans({
@@ -49,10 +50,6 @@ _READABLE = re.compile(r'''[A-Za-z0-9 \t\r\n.,;:!?'"()-]*''')
 _YES = frozenset({'yes', 'yeah', 'yep', 'yup', 'correct', 'absolutely',
                   'definitely'})
 _NO = frozenset({'no', 'nope', 'nah'})
-#: Words that affirm: none may stand beside a no. The plain ones among them
-#: would otherwise pass the allow-list ("No, that works", "No, sure").
-_AFFIRMS = _YES | frozenset({'sure', 'ok', 'okay', 'fine', 'great', 'good',
-                             'perfect', 'works'})
 #: Words for a half of the day.
 _AM = frozenset({'am', 'morning', 'midnight'})
 _PM = frozenset({'pm', 'afternoon', 'evening', 'noon'})
@@ -128,30 +125,31 @@ def _contact_zone(action):
         return None
 
 
-def _answered(words, want):
+def _answered(words, want, plain):
     """Whether the words, a quote or a whole turn, answer with a word from
-    `want`: they hold one, and nothing else but _PLAIN words, other words
-    from `want` (such as "correct", which is not plain), and the ',' and
-    '|' tokens _words makes of commas, brackets, quotation marks, dashes,
-    full stops, colons, semicolons and line breaks. Every sentence is read,
-    and a
-    question mark or an exclamation mark anywhere refuses them. So "Yes,
-    we are open." answers; "Yes?", "Yes...?", "Yes!?", "Yes. Who is
-    calling?", "Yes. Sorry, wrong number." and "Yes. This is the clinic."
-    do not, nor does the no of "No problem"."""
+    `want`: they hold one, and nothing else but words from `plain`, other
+    words from `want` (such as "correct", which is not plain), and the ','
+    and '|' tokens _words makes of commas, brackets, quotation marks,
+    dashes, full stops, colons, semicolons and line breaks. Every sentence
+    is read, and a question mark or an exclamation mark anywhere refuses
+    them."""
     return bool(want & set(words)) and all(
-        w in _PLAIN or w in want or w in (',', '|') for w in words)
+        w in plain or w in want or w in (',', '|') for w in words)
 
 
 def _bool_carried(value, quote, turn):
-    """The quote and the whole turn each answer with the value (a yes for
-    true, a no for false), as _answered reads an answer. A no or a negation
-    ("not", "can't") beside a yes needs no check of its own: none is a
-    plain word, so _answered refuses the turn. A no beside a yes or another
-    word from _AFFIRMS does, since those words are plain."""
-    want = _YES if value else _NO
-    return bool(_answered(quote, want) and _answered(turn, want)
-                and (value or not _AFFIRMS & set(turn)))
+    """The quote and the whole turn each answer with the value, as
+    _answered reads an answer. A yes may stand with _PLAIN words: "Yes, we
+    are open." answers; "Yes?", "Yes...?", "Yes!?", "Yes. Who is calling?",
+    "Yes. Sorry, wrong number." and "Yes. This is the clinic." do not. A no
+    or a negation ("not", "can't") is not a plain word, so none can stand
+    beside a yes. A no may stand with no other word at all: "No." and "No,
+    no." answer. Plain words can affirm together ("No, we can do that"), so
+    a no beside them is refused, and so is a real no such as "No, we are
+    closed"."""
+    want, plain = (_YES, _PLAIN) if value else (_NO, frozenset())
+    return bool(_answered(quote, want, plain)
+                and _answered(turn, want, plain))
 
 
 def _half(words, i):
@@ -288,9 +286,9 @@ def typed_outcome(action, extracted, turns):
       turn, so a quote of the agent's turn does not count;
     - neither holds a character that is not read (see _READABLE);
     - the quote carries the value: for a boolean, the quote and the whole
-      turn answer with it and hold nothing else but plain words, with no
-      question or exclamation mark and no word of the opposite (see
-      _bool_carried); for a datetime, its time and day, with nothing in the
+      turn answer with it, with no question or exclamation mark, and hold
+      nothing else but answer words of that kind ("correct") and, for a
+      yes, plain words (see _bool_carried); for a datetime, its time and day, with nothing in the
       turn beyond that but a few plain words (see _datetime_carried).
     Enum fields (the engine's reached and follow_up) are never quoted: _typed
     builds no enum, so they are always in not_quoted.

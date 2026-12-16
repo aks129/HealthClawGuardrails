@@ -30,7 +30,7 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   evaluate a call with no readable turn  -> ..._no_readable_callee_speech_is_...
   count a turn with "?" in it            -> ..._bool_quote_must_carry_the_value
   count a turn with "!" in it            -> ..._bool_quote_must_carry_the_value
-  let a plain affirmative stand by a no  -> ..._bool_quote_must_carry_the_value
+  let a plain word stand by a no         -> ..._bool_quote_must_carry_the_value
   count a turn of punctuation as speech  -> ..._no_callee_speech_is_not_evaluated
   evaluate with no value extracted       -> ..._no_values_extracted_is_not_evaluated
   count an enum value as extracted       -> ..._no_values_extracted_is_not_evaluated
@@ -129,7 +129,8 @@ def _outcome(client, fake, extracted, callee):
     (False, "don't know", "I don't know if we can advise that.", False),
     (False, "can't say", "I can't say, you would need to ask.", False),
     (False, 'not', 'We are not sure.', False),
-    (False, 'not', 'We are not open.', False),     # no affirmative in it
+    (False, 'not', 'We are not open.', False),
+    (False, 'not', 'Not.', False),                 # a negation alone
     # A negation or a no anywhere in the turn: no yes is carried. None is a
     # plain word, so the allow-list refuses the turn.
     (True, 'yes', "Yes. We can't.", False),
@@ -164,10 +165,19 @@ def _outcome(client, fake, extracted, callee):
     (True, 'yes', 'Yes!?', False),
     (True, 'yes', 'Yes. Who is calling?', False),
     (True, 'yes', 'Yes. Sorry, wrong number.', False),
-    # A plain affirmative beside a no: the no answers nothing.
+    # A no stands alone: any other word beside it refuses it, since plain
+    # words can affirm together.
+    (False, 'no', 'No, no.', True),
     (False, 'no', 'No, that works.', False),
     (False, 'no', "No, that's fine.", False),
     (False, 'no', 'No, sure, we can do that.', False),
+    (False, 'no', 'No, we can do that.', False),
+    (False, 'no', 'No, we are open.', False),
+    (False, 'no', 'No, it is available.', False),
+    # Known limits, pinned: real no's refused, since a word stands beside.
+    (False, 'no', 'No, we are closed.', False),
+    (False, 'nope', 'Nope, not today.', False),
+    (False, 'no', 'No, I am sorry.', False),
     # Known limit, pinned: plain words that hedge together.
     (True, 'yes', "Yes, we'll see.", True),
     # Known limits, pinned: common confirmations refused, since one word in
@@ -278,9 +288,9 @@ DATETIME_ROWS = [
     (PM, '3 on Tuesday afternoon', True),
     (PM, "Tuesday at 3 o'clock in the afternoon", True),
     (AM, 'Good morning, Tuesday at 3', False),
-    (AM, 'Am I right, Tuesday at 3', False),
+    (AM, 'Am I free, Tuesday at 3', False),
     (AM, 'am I free, Tuesday at 3', False),
-    (AM, 'Tuesday at 3, am I right', False),
+    (AM, 'Tuesday at 3, am I free', False),
     (AM, 'We are open in the morning. Tuesday at 3', False),
     (PM, 'Good afternoon, 3 on Tuesday', False),
     (AM, 'Good morning, Tuesday at 3 am', True),
@@ -431,6 +441,18 @@ def test_a_correction_in_a_later_turn_is_not_seen(client, fake):
     assert 'corrected later in the call' in body['caveat']
 
 
+def test_an_unreadable_later_turn_is_not_seen(client, fake):
+    """Known limit, pinned: an unreadable character refuses the turn that
+    holds the quote, but a later turn in another script is set aside
+    without notice, as any later turn is read for nothing."""
+    body = _outcome(client, fake, {'answer_time': PM,
+                                   'answer_time_quote': 'Tuesday at 3 pm'},
+                    ['Tuesday at 3 pm.',
+                     '\u041d\u0435\u0442, \u0437\u0430\u043d\u044f\u0442\u043e.'])
+    assert (body['quoted'], body['evaluation']) == ({'answer_time': PM},
+                                                    'evaluated')
+
+
 def test_the_answer_has_exactly_these_keys(client, fake):
     """The answer carries exactly these keys, and CAVEAT says each limit
     a reader of the JSON needs."""
@@ -440,7 +462,8 @@ def test_the_answer_has_exactly_these_keys(client, fake):
     assert body['caveat'] == call_outcome.CAVEAT
     for said in ('not confirmed', 'week, month and year were not',
                  'local time of the office', 'not_quoted is unknown, not false',
-                 'no question mark', 'no exclamation mark'):
+                 'no question mark', 'no exclamation mark',
+                 'turn holds nothing but the no'):
         assert said in body['caveat']
 
 
