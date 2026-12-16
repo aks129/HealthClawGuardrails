@@ -8,7 +8,6 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   let an agent-turn quote count          -> ..._outcome_carries_no_callee_string
   drop the audit                         -> ..._outcome_carries_no_callee_string
   drop the bool answer-word check        -> ..._bool_quote_must_carry_the_value
-  ignore the other polarity in the turn  -> ..._bool_quote_must_carry_the_value
   accept a negation as a no              -> ..._bool_quote_must_carry_the_value
   count a turn with a word not plain     -> ..._bool_quote_must_carry_the_value
   drop each clause of _stated, one by one -> ..._datetime_quote_must_carry_the_value
@@ -124,7 +123,7 @@ def _outcome(client, fake, extracted, callee):
     (True, 'no', 'No.', False),                        # contradicts
     (True, 'yes', 'Yes. Actually no, we are closed.', False),  # both said
     (False, 'nope', 'Nope.', True),
-    (False, 'nah', 'Nah, sorry.', False),              # "sorry" is not plain
+    (False, 'nah', 'Nah, sorry.', False),    # any word beside a no refuses it
     # A negation is not an answer: "don't know" and "can't say" say neither.
     (False, "don't know", "I don't know if we can advise that.", False),
     (False, "can't say", "I can't say, you would need to ask.", False),
@@ -469,7 +468,8 @@ def test_the_answer_has_exactly_these_keys(client, fake):
     for said in ('not confirmed', 'week, month and year were not',
                  'local time of the office', 'not_quoted is unknown, not false',
                  'no question mark', 'no exclamation mark',
-                 'turn holds nothing but the no'):
+                 'turn holds nothing but the no',
+                 'other yes words such as "correct"'):
         assert said in body['caveat']
 
 
