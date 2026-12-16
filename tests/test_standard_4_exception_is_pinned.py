@@ -369,11 +369,12 @@ def test_the_development_guide_points_at_the_webhook_exception():
 
 
 def test_contributing_points_at_the_webhook_exception():
-    """MUTATION: restore CONTRIBUTING.md's "One written exception" -> red."""
+    """MUTATION: restore CONTRIBUTING.md's "One written exception", or
+    "Two written exceptions" -> red."""
     text = CONTRIBUTING.read_text(encoding="utf-8")
     start = text.index("- **Writes require a step-up token.**")
     bullet = _fold(text[start:text.index("\n- **", start + 1)])
-    assert "Two written exceptions to step-up" in bullet
+    assert "Three written exceptions to step-up" in bullet
     assert "for signed provider webhooks" in bullet
 
 
@@ -433,3 +434,23 @@ def test_standard_6_carries_the_settings_note():
     assert "**Exception: operator caller settings.**" in block
     assert ("The `caller_settings` row is deployment-wide and has no tenant "
             "column, under standard 4's third exception.") in block
+
+
+def test_the_development_guide_points_at_the_settings_exception():
+    """MUTATION: delete the third exception's bullet from
+    docs/development.md, or drop its pointer to standard 4 -> red."""
+    guide = DEVELOPMENT.read_text(encoding="utf-8")
+    start = guide.index("- A third written exception")
+    bullet = _fold(guide[start:guide.index("\n- **", start)])
+    assert "for the operator's caller settings" in bullet
+    assert "`.github/REVIEW_STANDARDS.md` standard 4" in bullet
+
+
+def test_contributing_points_at_the_settings_exception():
+    """MUTATION: drop "for the operator's caller settings" from
+    CONTRIBUTING.md's step-up bullet -> red."""
+    text = CONTRIBUTING.read_text(encoding="utf-8")
+    start = text.index("- **Writes require a step-up token.**")
+    bullet = _fold(text[start:text.index("\n- **", start + 1)])
+    assert "for the operator's caller settings" in bullet
+    assert "REVIEW_STANDARDS.md" in bullet
