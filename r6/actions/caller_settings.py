@@ -21,8 +21,15 @@ which fields changed and the new version, never the text.
 GET  /r6/admin/caller-settings          current settings, defaults, fixed texts
 PUT  /r6/admin/caller-settings          save, with the version last read
 POST /r6/admin/caller-settings/preview  render without saving
+
+The 200-character limits count Unicode code points of the composed (NFC)
+text, and apply to the template as saved (greeting_body with its {name} and
+{label}), not to the message once the name and business are filled in.
+A 422 names greeting_body or voicemail_message as its field, or null for an
+error about the request as a whole.
 """
 
+import re
 import unicodedata
 
 from flask import Blueprint, jsonify
@@ -49,7 +56,9 @@ DEFAULTS = {'greeting_body': DEFAULT_GREETING_BODY,
             'voicemail_message': VOICEMAIL_MESSAGE}
 _RULES = {'greeting_body': greeting_body_error,
           'voicemail_message': voicemail_message_error}
-UPDATED_BY_MAX = 64
+#: An opaque operator account id (such as acct_<hex>). The charset keeps
+#: an email address or a spaced name out of the row.
+_UPDATED_BY = re.compile(r'[A-Za-z0-9._:-]{1,64}')
 #: Shown in the preview. Synthetic; never a person's details.
 SAMPLE_NAME = 'Sam Sample'
 SAMPLE_LABEL = 'Example Street Pharmacy'
@@ -69,7 +78,10 @@ MESSAGES = {
     'braces': 'Curly braces are not allowed here.',
     'digits': 'Numbers are not allowed here.',
     'unknown_field': 'This request has a field that is not a setting.',
-    'invalid': 'This value is not valid.',
+    'invalid_settings': 'The settings must be an object.',
+    'invalid_version': 'The version must be the whole number last read.',
+    'invalid_updated_by': 'The operator id must be 1 to 64 letters, '
+                          'digits, dots, underscores, colons or hyphens.',
 }
 
 
@@ -113,14 +125,9 @@ def _view(row):
     }
 
 
-def _is_operator_id(value):
-    """An opaque operator id: printable, with no line break or tab. It is
-    stored on the row only, never returned and never audited."""
-    return all(ch == ' ' or unicodedata.category(ch)[0] not in 'CZ'
-               for ch in value)
-
-
 def _error(field, code):
+    """One 422 entry. field is a setting name, or None for an error that
+    is about the request rather than one setting."""
     return {'field': field, 'code': code, 'message': MESSAGES[code]}
 
 
@@ -133,9 +140,9 @@ def _merged(given, base):
     keeps its base value; null means the default. Unknown keys are refused
     under the field name `settings`, never echoed."""
     if not isinstance(given, dict):
-        return None, [_error('settings', 'required')]
+        return None, [_error(None, 'invalid_settings')]
     if not set(given) <= set(DEFAULTS):
-        return None, [_error('settings', 'unknown_field')]
+        return None, [_error(None, 'unknown_field')]
     merged, errors = dict(base), []
     for key in DEFAULTS:
         if key not in given:
@@ -184,7 +191,7 @@ def preview_caller_settings():
     if body is None:
         return jsonify({'error': 'A JSON object is required'}), 400
     if not set(body) <= {'settings'}:
-        return _invalid([_error('request', 'unknown_field')])
+        return _invalid([_error(None, 'unknown_field')])
     settings, errors = _merged(body.get('settings'), current())
     if errors:
         return _invalid(errors)
@@ -213,18 +220,15 @@ def save_caller_settings():
         return jsonify({'error': 'A JSON object is required'}), 400
     errors = []
     if not set(body) <= {'version', 'settings', 'updated_by'}:
-        errors.append(_error('request', 'unknown_field'))
+        errors.append(_error(None, 'unknown_field'))
     version = body.get('version')
     # bool is an int subclass: `true` is not version 1.
     if type(version) is not int or version < 0:
-        errors.append(_error('version', 'invalid'))
+        errors.append(_error(None, 'invalid_version'))
     updated_by = body.get('updated_by')
-    if not isinstance(updated_by, str) or not updated_by:
-        errors.append(_error('updated_by', 'required'))
-    elif len(updated_by) > UPDATED_BY_MAX:
-        errors.append(_error('updated_by', 'too_long'))
-    elif not _is_operator_id(updated_by):
-        errors.append(_error('updated_by', 'invalid'))
+    if (not isinstance(updated_by, str)
+            or _UPDATED_BY.fullmatch(updated_by) is None):
+        errors.append(_error(None, 'invalid_updated_by'))
     row = _row()
     before = _effective(row)
     settings, setting_errors = _merged(body.get('settings'), before)

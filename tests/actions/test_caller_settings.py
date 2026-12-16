@@ -87,7 +87,8 @@ def test_with_nothing_saved_the_shapes_and_texts_are_the_shipped_ones(client):
         'limits': {'greeting_body_max': 200, 'voicemail_max': 200},
         'version': 0, 'updated_at': None}
     assert OPENING == DISCLOSURE + ' ' + DEFAULT_GREETING_BODY
-    assert 'AI assistant' in DISCLOSURE and 'transcribed' in DISCLOSURE
+    assert DISCLOSURE == ('Hi, this is an AI assistant, and this call is '
+                          'being recorded and transcribed.')
 
 
 def test_the_defaults_render_byte_identical_to_the_constants():
@@ -138,7 +139,7 @@ def test_unknown_keys_are_refused_unnamed(client, settings):
                              json={'settings': settings})):
         assert resp.status_code == 422
         assert resp.get_json() == {'errors': [{
-            'field': 'settings', 'code': 'unknown_field',
+            'field': None, 'code': 'unknown_field',
             'message': cs.MESSAGES['unknown_field']}]}
     fixed = client.get(URL, headers=H).get_json()['fixed']
     assert fixed == {'disclosure': DISCLOSURE, 'call_rules': CALL_RULES}
@@ -203,19 +204,20 @@ def test_voicemail_rules(client, value, code):
 
 
 @pytest.mark.parametrize('body, field, code', [
-    ({'version': True}, 'version', 'invalid'),
-    ({'version': -1}, 'version', 'invalid'),
-    ({'version': '0'}, 'version', 'invalid'),
-    ({'version': None}, 'version', 'invalid'),
-    ({'updated_by': ''}, 'updated_by', 'required'),
-    ({'updated_by': None}, 'updated_by', 'required'),
-    ({'updated_by': 'a' * 65}, 'updated_by', 'too_long'),
-    ({'updated_by': SENTINEL + '\nx'}, 'updated_by', 'invalid'),
-    ({'updated_by': SENTINEL + '\u200b'}, 'updated_by', 'invalid'),
-    ({'updated_by': 7}, 'updated_by', 'required'),
-    ({'settings': [SENTINEL]}, 'settings', 'required'),
-    ({'settings': None}, 'settings', 'required'),
-    ({SENTINEL: 1}, 'request', 'unknown_field'),
+    ({'version': True}, None, 'invalid_version'),
+    ({'version': -1}, None, 'invalid_version'),
+    ({'version': '0'}, None, 'invalid_version'),
+    ({'version': None}, None, 'invalid_version'),
+    ({'updated_by': ''}, None, 'invalid_updated_by'),
+    ({'updated_by': None}, None, 'invalid_updated_by'),
+    ({'updated_by': 7}, None, 'invalid_updated_by'),
+    ({'updated_by': 'a' * 65}, None, 'invalid_updated_by'),
+    ({'updated_by': SENTINEL + '@example.test'}, None, 'invalid_updated_by'),
+    ({'updated_by': SENTINEL + ' Sample'}, None, 'invalid_updated_by'),
+    ({'updated_by': SENTINEL + '\u200b'}, None, 'invalid_updated_by'),
+    ({'settings': [SENTINEL]}, None, 'invalid_settings'),
+    ({'settings': None}, None, 'invalid_settings'),
+    ({SENTINEL: 1}, None, 'unknown_field'),
 ])
 def test_request_rules(client, body, field, code):
     full = dict({'version': 0, 'settings': {}, 'updated_by': 'op-7'}, **body)
@@ -227,16 +229,28 @@ def test_request_rules(client, body, field, code):
 
 
 @pytest.mark.parametrize('updated_by', [
-    'op-7', 'ops@example.test', 'Night shift | desk 2', 'a' * 64])
-def test_any_printable_operator_id_is_taken(client, updated_by):
+    'op-7', 'acct_9f2c4e1ab07d', 'a' * 64])
+def test_an_opaque_operator_id_is_taken(client, updated_by):
     assert _put(client, {}, updated_by=updated_by).status_code == 200
+
+
+def test_the_console_headers_are_accepted(client):
+    """The console sends X-Agent-Id beside the secret on every internal
+    call; it is neither required nor refused."""
+    headers = dict(H, **{'X-Agent-Id': 'careagents-worker'})
+    assert client.get(URL, headers=headers).status_code == 200
+    assert client.put(URL, headers=headers, json={
+        'version': 0, 'settings': {'greeting_body': GREETING},
+        'updated_by': 'acct_9f2c4e1ab07d'}).status_code == 200
+    assert client.post(URL + '/preview', headers=headers,
+                       json={'settings': {}}).status_code == 200
 
 
 def test_every_error_is_reported_at_once(client):
     resp = _put(client, {'greeting_body': SENTINEL,
                          'voicemail_message': SENTINEL + ' 5'}, version=True)
     assert [(e['field'], e['code']) for e in resp.get_json()['errors']] == [
-        ('version', 'invalid'), ('greeting_body', 'placeholders'),
+        (None, 'invalid_version'), ('greeting_body', 'placeholders'),
         ('voicemail_message', 'digits')]
 
 
