@@ -22,12 +22,14 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop OSError from the zone lookup      -> ..._zone_file_that_cannot_be_opened_...
   skip the callee-zone conversion        -> ..._aware_value_is_read_in_the_callee_zone
   drop the kind filter                   -> ..._another_kind_has_no_outcome
-  drop the action's tenant filter        -> ..._outcome_read_is_scoped_to_the_tenant
+  drop the action's tenant filter        -> ..._record_moved_to_the_reader_is_not_read
   drop the record's tenant filter        -> ..._record_of_another_tenant_is_not_read
   drop the grant                         -> ..._outcome_needs_a_tenant_token
   drop the caveat                        -> ..._answer_has_exactly_these_keys
   read stored JSON without checking it   -> ..._unreadable_stored_record_fails_closed
   evaluate a record with no callee words -> ..._no_callee_speech_is_not_evaluated
+  evaluate a call with no readable turn  -> ..._no_readable_callee_speech_is_...
+  count a "yes?" as a yes                -> ..._bool_quote_must_carry_the_value
   evaluate despite a playbook mismatch   -> ..._outcome_says_which_case_applies
   report no fields as evaluated          -> ..._outcome_says_which_case_applies
   type only the playbook's own fields    -> ..._engine_fields_are_typed_by_the_one_owner
@@ -136,6 +138,10 @@ def _outcome(client, fake, extracted, callee):
     (False, 'no', 'No worries, go ahead.', False),
     (False, 'no', 'No problem. No, we are closed today.', True),
     (True, 'yes', 'Yes, no idea though.', False),      # a no beside a yes
+    # A "Yes?" asks who is calling; it answers nothing.
+    (True, 'yes', 'Yes?', False),
+    (True, 'yes?', 'Yes? Who is this?', False),
+    (True, 'yes', 'Yes? Yes, we are open today.', True),
 ])
 def test_bool_quote_must_carry_the_value(client, fake, value, quote, turn,
                                          quoted):
@@ -227,6 +233,9 @@ DATETIME_ROWS = [
     (AM, 'I am free Tuesday at 3', False),
     (PM, 'I am free Tuesday at 3 pm', True),
     (PM, 'we have 3 people Tuesday afternoon', False),
+    # Known limit, pinned: without "people" every word is plain, so the 3
+    # reads as the hour, though it may be a count.
+    (PM, 'We have 3 on Tuesday afternoon', True),
     # The half of the day is said beside the hour, not somewhere else.
     (PM, 'Tuesday afternoon at 3', True),
     (PM, '3 on Tuesday afternoon', True),
@@ -258,6 +267,8 @@ DATETIME_ROWS = [
     (PM, 'I have work Tuesday at 3 pm', False),
     (PM, 'I have an appointment Tuesday at 3 pm', False),
     (PM, 'We can do Tuesday at 3 pm', True),
+    # Known limit, pinned: each word is plain alone, and together they hedge.
+    (PM, "Tuesday at 3 pm, we'll see", True),
     (PM, 'Yes, we have an opening Tuesday the 15th at 3 pm', True),
     (PM, 'Can you do Tuesday at 3 pm?', False),
     # Known limits, pinned: a question with no question mark, and a half of
@@ -346,12 +357,17 @@ def test_datetime_quote_must_carry_the_value(client, fake, value, quote,
 ])
 def test_a_character_that_is_not_read_leaves_a_time_not_quoted(client, fake,
                                                                said):
-    """Dropping it would leave "Tuesday at 3 pm" and nothing else."""
-    for quote, turn in (('Tuesday at 3 pm', 'Tuesday at 3 pm' + said),
-                        ('Tuesday at 3 pm' + said, 'Tuesday at 3 pm')):
+    """Dropping it would leave "Tuesday at 3 pm" and nothing else, which
+    the first pair shows is quoted. A second, readable turn keeps the call
+    evaluated, so only the field is refused."""
+    for quote, turn, quoted in (
+            ('Tuesday at 3 pm', 'Tuesday at 3 pm', {'answer_time': PM}),
+            ('Tuesday at 3 pm', 'Tuesday at 3 pm' + said, {}),
+            ('Tuesday at 3 pm' + said, 'Tuesday at 3 pm', {})):
         body = _outcome(client, fake, {'answer_time': PM,
-                                       'answer_time_quote': quote}, [turn])
-        assert (body['quoted'], body['evaluation']) == ({}, 'evaluated')
+                                       'answer_time_quote': quote},
+                        [turn, 'Thank you.'])
+        assert (body['quoted'], body['evaluation']) == (quoted, 'evaluated')
 
 
 def test_a_number_too_long_to_convert_is_not_quoted(client, fake):
@@ -407,6 +423,22 @@ def test_no_callee_speech_is_not_evaluated(client, fake, turns, disposition,
     assert body['disposition'] == disposition
 
 
+@pytest.mark.parametrize('callee,evaluation', [
+    (['S\u00ed, estamos abiertos.'], 'no_readable_callee_speech'),
+    (['Hola, habla Jos\u00e9.', '\u2705'], 'no_readable_callee_speech'),
+    # One readable turn is enough to evaluate.
+    (['Hola, habla Jos\u00e9.', 'Yes, we are open.'], 'evaluated'),
+])
+def test_no_readable_callee_speech_is_not_evaluated(client, fake, callee,
+                                                    evaluation):
+    """The callee spoke, but in nothing that is read: that is not "checked,
+    and found nothing"."""
+    body = _outcome(client, fake, {'answer_given': True,
+                                   'answer_given_quote': 'yes'}, callee)
+    assert body['evaluation'] == evaluation
+    assert ('answer_given' in body['quoted']) is (evaluation == 'evaluated')
+
+
 def test_outcome_needs_a_tenant_token(client, fake):
     action_id = _recorded(client, fake, extracted={}, turns=[])
     resp = client.get('/r6/actions/%s/outcome' % action_id,
@@ -434,6 +466,20 @@ def test_a_record_of_another_tenant_is_not_read(client, fake):
     db.session.commit()
     resp = client.get('/r6/actions/%s/outcome' % action_id,
                       headers=_tenant_token())
+    assert resp.status_code == 404
+
+
+def test_a_record_moved_to_the_reader_is_not_read(client, fake):
+    """The action is this tenant's and its record, moved by hand, is the
+    reader's: only the action's own tenant filter answers 404. No code path
+    does this; it pins the first query's filter."""
+    action_id = _recorded(client, fake, extracted={}, turns=[])
+    CallRecord.query.filter_by(action_id=action_id).update(
+        {'tenant_id': OTHER})
+    db.session.commit()
+    resp = client.get('/r6/actions/%s/outcome' % action_id, headers={
+        'X-Tenant-Id': OTHER,
+        'X-Step-Up-Token': generate_step_up_token(OTHER)})
     assert resp.status_code == 404
 
 

@@ -59,8 +59,10 @@ _PM = frozenset({'pm', 'afternoon', 'evening', 'noon'})
 #: The only other words a turn that states a time may hold ("?" is not one,
 #: so a question is refused where it is punctuated). A refusal, a
 #: correction, a number in words, another day: each needs a word that is not
-#: here, so none has to be listed. Never add one that could turn a time down,
-#: as "I have work" or "I have an appointment" does.
+#: here, so none has to be listed. Never add a word that by itself could turn
+#: a time down, as "work" in "I have work" or "appointment" does. That holds
+#: for single words only: together, plain words can still hedge ("we'll
+#: see"), a known limit.
 _PLAIN = frozenset(
     'yes yeah yep yup sure ok okay great good fine perfect thanks thank '
     'please hi hello i we you it that then there s ll re m a an the and '
@@ -126,9 +128,11 @@ def _contact_zone(action):
 
 def _answers(words):
     """The words that can answer, without the "no" of a "no problem", "no
-    idea" or "no worries"."""
+    idea" or "no worries", or a yes asked as a question: "Yes?", as a callee
+    picking up says it."""
     return {word for word, after in zip(words, words[1:] + [''])
-            if not (word == 'no' and after in _NOT_A_NO)}
+            if not (word == 'no' and after in _NOT_A_NO)
+            and not (word in _YES and after == '?')}
 
 
 def _bool_carried(value, quote, turn):
@@ -276,7 +280,7 @@ def typed_outcome(action, extracted, turns):
       the turn beyond that but a few plain words (see _datetime_carried).
     Anything else is not quoted, which is the honest default.
 
-    Quoted is not confirmed. It says the callee spoke words that state the
+    Quoted is not confirmed. It says the callee spoke words that match the
     value, not that they spoke them about this field: "Yes, we are open
     today" quotes a true callee_advised_urgent_care if the extractor put it
     there. Nothing here checks which question a "yes" answered, that the
@@ -289,7 +293,10 @@ def typed_outcome(action, extracted, turns):
     asked for none), playbook_version_mismatch (the plan's playbook is not
     the one on this server, so no field is evaluated), no_callee_speech (the
     record holds no words of the callee's: no one answered, the provider sent
-    none, or the tenant had disconnected), or evaluated."""
+    none, or the tenant had disconnected), no_readable_callee_speech (the
+    callee spoke, but no turn of theirs holds only characters that are read,
+    see _READABLE: another language, or a name with an accent), or
+    evaluated."""
     names = list(action.payload.get('outcome_fields') or ())
     if not names:
         return {}, [], 'no_fields_declared'
@@ -305,6 +312,9 @@ def typed_outcome(action, extracted, turns):
               if role == 'callee' and text.strip()]
     if not callee:
         return {}, names, 'no_callee_speech'
+    callee = [words for words in callee if words is not None]
+    if not callee:
+        return {}, names, 'no_readable_callee_speech'
     zone = _contact_zone(action)
     quoted, not_quoted = {}, []
     for name in names:
