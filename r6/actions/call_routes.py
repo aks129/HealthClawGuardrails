@@ -100,8 +100,9 @@ def voice_callback(provider):
         # terminal event that follows is the one audited.
         return jsonify({'ok': True, 'note': 'non-terminal event ignored'}), 200
 
-    # The record first: its unique action_id makes a repeat a no-op, and
-    # the guarded transition makes the state move at most once.
+    # The record first: it is looked up under the action's lock, so a repeat
+    # stores nothing. The unique action_id is the backstop, and it raises.
+    # The guarded transition makes the state move at most once.
     state, code = record_terminal_event(action, event, adapter.name)
     state = verdict_state(KIND, state)
     moved = transition_action(
@@ -119,8 +120,9 @@ def voice_callback(provider):
     settled = ProposedAction.query.filter_by(
         id=action_id, tenant_id=tenant_id).first()
     if settled is None:
-        # No longer this tenant's row, purged for example. The record stored
-        # above would outlive the purge, so it goes too.
+        # No longer this tenant's row. Purged: no record was written, or the
+        # purge took it. Moved to another tenant after the record was
+        # stored: that record is still here, and goes too.
         CallRecord.query.filter_by(
             action_id=action_id, tenant_id=tenant_id).delete()
         db.session.commit()
