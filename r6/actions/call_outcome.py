@@ -49,13 +49,6 @@ _READABLE = re.compile(r'''[A-Za-z0-9 \t\r\n.,;:!?'"()-]*''')
 _YES = frozenset({'yes', 'yeah', 'yep', 'yup', 'correct', 'absolutely',
                   'definitely'})
 _NO = frozenset({'no', 'nope', 'nah'})
-#: Negations. Never an answer ("don't know" says neither), but a turn that
-#: has one cannot carry a yes. "t" is what a contraction such as "can't"
-#: leaves once split; the rest are contractions written without the
-#: apostrophe.
-_NEGATIONS = frozenset(
-    'not never cannot t cant wont dont isnt arent wasnt werent didnt doesnt '
-    'couldnt wouldnt shouldnt hasnt havent'.split())
 #: Words for a half of the day.
 _AM = frozenset({'am', 'morning', 'midnight'})
 _PM = frozenset({'pm', 'afternoon', 'evening', 'noon'})
@@ -144,12 +137,13 @@ def _answered(words, want):
 
 def _bool_carried(value, quote, turn):
     """The quote and the whole turn each answer with the value (a yes for
-    true, a no for false), as _answered reads an answer, and the turn holds
-    no word of the opposite: for true, nothing from _NO or _NEGATIONS; for
-    false, nothing from _YES, which _PLAIN would otherwise let through."""
-    want, other = (_YES, _NO | _NEGATIONS) if value else (_NO, _YES)
+    true, a no for false), as _answered reads an answer. A no or a negation
+    ("not", "can't") beside a yes needs no check of its own: none is a
+    plain word, so _answered refuses the turn. A yes beside a no does, since
+    the yes words are plain."""
+    want = _YES if value else _NO
     return bool(_answered(quote, want) and _answered(turn, want)
-                and not other & set(turn))
+                and (value or not _YES & set(turn)))
 
 
 def _half(words, i):

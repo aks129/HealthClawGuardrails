@@ -10,7 +10,6 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop the bool answer-word check        -> ..._bool_quote_must_carry_the_value
   ignore the other polarity in the turn  -> ..._bool_quote_must_carry_the_value
   accept a negation as a no              -> ..._bool_quote_must_carry_the_value
-  drop negations from the turn check     -> ..._bool_quote_must_carry_the_value
   count a turn with a word not plain     -> ..._bool_quote_must_carry_the_value
   drop each clause of _stated, one by one -> ..._datetime_quote_must_carry_the_value
   add a word that refuses to _PLAIN      -> ..._datetime_quote_must_carry_the_value
@@ -88,8 +87,8 @@ def test_outcome_carries_no_callee_string(client, fake):
         'business_confirmed_quote': 'yes, it is',   # the agent said it
         'reached': SENTINEL, 'reached_quote': SENTINEL,
         'notes': SENTINEL, SENTINEL: True,
-    }, turns=[['agent', 'Hi, this is an AI assistant. Is this the clinic? '
-                        'Yes, it is.'],
+    }, turns=[['agent', 'Hi, this is an AI assistant calling the clinic.'],
+              ['agent', 'Yes, it is.'],
               ['callee', 'Yes, we are open.'],
               ['callee', 'Come by Tuesday at 3pm.'],
               # Its own turn: "two" in it is a number no time accounts for.
@@ -129,7 +128,8 @@ def _outcome(client, fake, extracted, callee):
     (False, "don't know", "I don't know if we can advise that.", False),
     (False, "can't say", "I can't say, you would need to ask.", False),
     (False, 'not', 'We are not sure.', False),
-    # A negation or a no anywhere in the turn: no yes is carried.
+    # A negation or a no anywhere in the turn: no yes is carried. None is a
+    # plain word, so the allow-list refuses the turn.
     (True, 'yes', "Yes. We can't.", False),
     (True, 'yes', 'Yes. We cant.', False),             # no apostrophe
     (True, 'yes', 'Yes. We arent.', False),
@@ -359,6 +359,8 @@ DATETIME_ROWS = [
     (PM, 'Tuesday at 3 pm', False, "We can't do Tuesday at 3 pm."),
     (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, sorry, 3 am I mean.'),
     (PM, 'Tuesday at 3 pm', True, 'Good morning. Tuesday at 3 pm.'),
+    # The time of a turn whose yes is refused can still be quoted.
+    (PM, 'Tuesday at 3 pm', True, 'Yes, we are open. Come by Tuesday at 3 pm.'),
 ]
 
 
