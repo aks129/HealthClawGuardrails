@@ -25,6 +25,7 @@ event is refused with a fixed detail before anything is written.
 """
 import json
 import os
+import re
 
 from flask import jsonify, request
 
@@ -38,6 +39,9 @@ from r6.actions.state import transition_action, verdict_state
 from r6.audit import add_audit_event
 
 KIND = 'delegated-call'
+#: What an action id can be. A lone surrogate or a NUL is one no database
+#: driver will look up, so it is refused as unbound before the lookup.
+_ACTION_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 
 
 def _refuse(status, reason):
@@ -65,7 +69,14 @@ def voice_callback(provider):
         event = adapter.parse_event(raw)
     except ValueError:   # the protocol's malformed body; anything else is a bug
         return _refuse(400, 'malformed body')
+    response = _settle(adapter, event)
+    # Last, and for a refused report too: it is signed, so the call is over,
+    # and a purged tenant's script must not outlive its action.
+    voice.release(adapter, event)
+    return response
 
+
+def _settle(adapter, event):
     # One signing secret serves every tenant, so the signature says the
     # provider sent this, not for whom. A leaked secret therefore lets
     # anyone forge an event for any tenant whose action id and provider ref
@@ -75,7 +86,7 @@ def voice_callback(provider):
     # before anything is written on the row.
     action = (ProposedAction.query.filter_by(
         id=event.metadata_action_id, kind=KIND).first()
-        if event.metadata_action_id else None)
+        if _ACTION_ID.fullmatch(event.metadata_action_id) else None)
     if action is None or not event.provider_ref:
         return _refuse(404, 'unbound')
     if event.metadata_tenant_id != action.tenant_id:

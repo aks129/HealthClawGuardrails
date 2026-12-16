@@ -17,15 +17,17 @@ from pathlib import Path
 
 import pytest
 import requests
+from flask import url_for
 
 from models import db
 from r6.actions import voice
 from r6.actions.call_records import CallRecord
 from r6.actions.models import ProposedAction
-from r6.actions.playbooks import OUTCOME_TYPES, load_all, outcome_schema
+from r6.actions.playbooks import OUTCOME_TYPES, load_all, outcome_schema, render
 from r6.actions.rails import _ProviderTransportError, delegated_call
 from r6.actions.registry import _REGISTRY
 from r6.actions.voice import retell
+from r6.models import AuditEventRecord
 from tests.actions.test_delegated_call_rail import _reap, _row
 
 FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures' / 'retell'
@@ -52,9 +54,9 @@ def _sealed():
     """The fields of a sealed office-info plan the adapter is handed."""
     return dict(
         to_e164=TO,
-        first_message='Hi, this is an AI assistant calling on behalf of '
-                      'Sunny. This call is transcribed. Am I speaking with '
-                      'Northside Family Practice?',
+        first_message='Hi, this is an AI assistant, and this call is being '
+                      'recorded and transcribed. I\'m calling on behalf of '
+                      'Sunny. Am I speaking with Northside Family Practice?',
         agent_prompt='CALL RULES ... Step 2, only after step 1. Ask: Could '
                      'you tell me your opening hours?',
         voicemail_message='Sorry, wrong number. Goodbye.',
@@ -65,12 +67,18 @@ def _sealed():
         idempotency_key='attempt-1')
 
 
+class _Raw(bytes):
+    """A response body that is not JSON."""
+
+
 class _Resp:
     def __init__(self, status, body):
         self.status_code = status
         self._body = body
 
     def json(self):
+        if isinstance(self._body, _Raw):
+            raise requests.exceptions.JSONDecodeError('unreadable', '', 0)
         return copy.deepcopy(self._body)
 
 
@@ -131,7 +139,7 @@ REWRITES = ('the agent adds provider prompt text or rewrites what it says '
 STORAGE = 'the agent may keep transcripts and recordings'
 OPEN_LINKS = 'the agent does not sign its recording links'
 LLM_EXTRA = 'the agent LLM has MCP servers or states'
-LLM_TOOL = 'the agent LLM has a tool beyond end_call and press_digit'
+LLM_TOOL = 'the agent LLM has a tool beyond end_call'
 NO_LLM = 'the agent does not run a readable Retell LLM'
 
 
@@ -182,6 +190,9 @@ def _set(http, path, **changes):
     (LLM, 'general_tools', ['end_call'], LLM_TOOL),
     (LLM, 'general_tools', {'type': 'end_call'}, LLM_TOOL),
     (LLM, 'general_tools', 5, LLM_TOOL),
+    # Keypad tones would walk a phone menu, which the sealed rules end on.
+    (LLM, 'general_tools', [{'type': 'press_digit', 'name': 'press_digit'}],
+     LLM_TOOL),
 ])
 def test_preflight_refuses_with_one_reason_per_branch(
         http, path, key, value, reason):
@@ -204,11 +215,84 @@ def test_preflight_refuses_what_it_cannot_read(http, path, reason):
 
 @pytest.mark.parametrize('webhook', [
     None, 5, 'https://app.example.test/r6/actions/voice-callback/retell',
-    BASE + '.evil.test/r6/actions/voice-callback/retell'])
-def test_preflight_refuses_a_webhook_off_public_base_url(http, webhook):
+    BASE + '.evil.test/r6/actions/voice-callback/retell',
+    # Under PUBLIC_BASE_URL but not the voice callback: every report, and
+    # with it every transcript, would be lost.
+    BASE + '/r6/actions/callback/retell',
+    BASE + '/r6/actions/voice-callback/retell/x',
+    BASE + '/r6/actions/voice-callback/fake'])
+def test_preflight_refuses_a_webhook_that_is_not_the_callback(http, webhook):
     _set(http, AGENT, webhook_url=webhook)
     assert retell.RetellVoiceProvider().preflight() == [
-        'the agent webhook is not under PUBLIC_BASE_URL']
+        "the agent webhook is not this server's voice callback"]
+
+
+def test_the_webhook_preflight_wants_is_the_route_that_verifies(app):
+    with app.test_request_context():
+        assert url_for('actions.voice_callback',
+                       provider='retell') == retell.WEBHOOK_PATH
+
+
+@pytest.mark.parametrize('path,key,reason', [
+    (AGENT, 'agent_id', 'the agent could not be read'),
+    (AGENT, 'version', 'the agent could not be read'),
+    (AGENT, 'last_modification_timestamp', 'the agent could not be read'),
+    (LLM, 'llm_id', NO_LLM),
+    (LLM, 'last_modification_timestamp', NO_LLM),
+])
+def test_preflight_refuses_a_response_missing_what_is_always_sent(
+        http, path, key, reason):
+    """The schema says these are always returned. Without one, the body is
+    not the documented one, and its absent settings prove nothing."""
+    _set(http, path, **{key: 'absent'})
+    assert retell.RetellVoiceProvider().preflight() == [reason]
+
+
+class _Seen(dict):
+    """A response body that remembers every key it was asked for."""
+    asked = set()
+
+    def get(self, key, default=None):
+        _Seen.asked.add(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        _Seen.asked.add(key)
+        return super().__getitem__(key)
+
+    def __contains__(self, key):
+        _Seen.asked.add(key)
+        return super().__contains__(key)
+
+
+def test_preflight_reads_only_documented_fields(http):
+    """Each name preflight reads is in Retell's response schema, taken from
+    its OpenAPI file (tests/fixtures/retell/documented_fields.json says
+    which revision). A misspelt name would read as absent, which preflight
+    takes as unset and safe."""
+    documented = json.loads((FIXTURES / 'documented_fields.json').read_text())
+    _Seen.asked = set()
+    for path in (AGENT, LLM):
+        status, body = http.routes[('GET', path)]
+        http.routes[('GET', path)] = (status, _Seen(body))
+    _Seen.asked.clear()
+    assert retell.RetellVoiceProvider().preflight() == []
+    agent_fields = set(documented['AgentResponse']['fields'])
+    llm_fields = set(documented['RetellLLMResponse']['fields'])
+    # The response engine's own keys belong to ResponseEngineRetellLm.
+    assert _Seen.asked - {'type'} <= agent_fields | llm_fields
+    for name in ('enable_colloquial_model', 'enable_expressive_mode',
+                 'handbook_config', 'contact_memory_config',
+                 'pre_session_tools', 'post_session_tools',
+                 'data_storage_setting', 'opt_in_signed_url', 'webhook_url',
+                 'webhook_events'):
+        assert name in _Seen.asked and name in agent_fields, name
+    for name in ('general_tools', 'knowledge_base_ids', 'mcps', 'states'):
+        assert name in _Seen.asked and name in llm_fields, name
+    assert set(documented['AgentResponse']['always']) == \
+        retell._AGENT_ALWAYS
+    assert set(documented['RetellLLMResponse']['always']) == \
+        retell._LLM_ALWAYS
 
 
 @pytest.mark.parametrize('events,refused', [
@@ -286,8 +370,10 @@ def test_place_call_sends_only_the_sealed_fields(http):
             'post_call_analysis_data': retell.analysis_fields(
                 OUTCOME_SCHEMA),
         }},
+        # The LLM's id rides along, so the report of the call names what
+        # to delete.
         'metadata': {'action_id': 'act-1', 'attempt_id': 'attempt-1',
-                     'tenant_id': TENANT},
+                     'tenant_id': TENANT, 'llm_id': 'llm_percall'},
         'idempotency_key': 'attempt-1',
     }
 
@@ -320,6 +406,49 @@ def test_a_variable_in_sealed_text_is_refused_before_any_request(http):
     assert http.sent == []
 
 
+@pytest.mark.parametrize('first', [
+    'Hi, this is an AI assistant, and this call is being transcribed.',
+    'Hi, this is an AI assistant. This call is recorded.',
+])
+def test_a_first_message_that_does_not_say_recorded_is_refused(http, first):
+    """Retell records every call while it runs."""
+    sealed = _sealed()
+    sealed['first_message'] = first
+    with pytest.raises(_ProviderTransportError) as exc:
+        retell.RetellVoiceProvider().place_call(**sealed)
+    assert exc.value.outcome_unknown is False
+    assert http.sent == []
+
+
+@pytest.mark.parametrize('body', [{}, {'llm_id': ''}, {'llm_id': 5},
+                                  {'llm_id': '../x'}, {'llm_id': 'a' * 129}])
+def test_an_llm_id_that_is_not_an_id_dials_nothing(http, body):
+    http.routes[('POST', '/create-retell-llm')] = (201, body)
+    with pytest.raises(_ProviderTransportError) as exc:
+        retell.RetellVoiceProvider().place_call(**_sealed())
+    assert exc.value.outcome_unknown is False
+    assert [s['path'] for s in http.sent] == ['/create-retell-llm']
+
+
+def test_the_llm_id_is_logged_before_the_call_goes_out(http, caplog):
+    """If nothing about the call ever comes back, the log line is how the
+    script at Retell is found."""
+    routed = requests.request   # the http fixture's router
+
+    def request(method, url, **kw):
+        if url.endswith('/v2/create-phone-call'):
+            assert 'llm_id=llm_percall attempt=attempt-1' in caplog.text
+            raise requests.Timeout()
+        return routed(method, url, **kw)
+
+    caplog.set_level('INFO', logger='r6.actions.voice.retell')
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr('requests.request', request)
+        with pytest.raises(_ProviderTransportError) as exc:
+            retell.RetellVoiceProvider().place_call(**_sealed())
+    assert exc.value.outcome_unknown is True
+
+
 def test_a_failed_llm_create_dials_nothing(http):
     http.routes[('POST', '/create-retell-llm')] = (500, {})
     with pytest.raises(_ProviderTransportError) as exc:
@@ -342,7 +471,9 @@ def test_a_timed_out_llm_create_is_never_sent(http, monkeypatch):
     assert http.sent == [retell.API + '/create-retell-llm']
 
 
-@pytest.mark.parametrize('status,unknown', [(400, False), (502, True)])
+@pytest.mark.parametrize('status,unknown', [
+    (400, False), (401, False), (402, False), (422, False), (429, False),
+    (302, True), (404, True), (409, True), (500, True), (502, True)])
 def test_a_refused_call_is_classified(http, status, unknown):
     http.routes[('POST', '/v2/create-phone-call')] = (status, {})
     with pytest.raises(_ProviderTransportError) as exc:
@@ -352,6 +483,38 @@ def test_a_refused_call_is_classified(http, status, unknown):
     # can be using it, and stays while one might be.
     assert [s['path'] for s in http.sent[2:]] == (
         [] if unknown else ['/delete-retell-llm/llm_percall'])
+
+
+@pytest.mark.parametrize('error', [
+    requests.Timeout, requests.ConnectionError,
+    requests.exceptions.ChunkedEncodingError, requests.RequestException,
+    requests.exceptions.InvalidJSONError])
+def test_a_call_step_failure_is_unknown(http, monkeypatch, error):
+    """Once the call request may have left, no failure says it did not
+    dial: failed would invite a second call."""
+    routed = requests.request   # the http fixture's router
+
+    def request(method, url, **kw):
+        if url.endswith('/v2/create-phone-call'):
+            http.sent.append({'path': '/v2/create-phone-call'})
+            raise error()
+        return routed(method, url, **kw)
+
+    monkeypatch.setattr('requests.request', request)
+    with pytest.raises(_ProviderTransportError) as exc:
+        retell.RetellVoiceProvider().place_call(**_sealed())
+    assert exc.value.outcome_unknown is True
+    # It may be live, so its LLM stays.
+    assert not any('delete' in s['path'] for s in http.sent)
+
+
+@pytest.mark.parametrize('body', [b'not json', b''])
+def test_an_unreadable_call_answer_is_unknown(http, body):
+    http.routes[('POST', '/v2/create-phone-call')] = (201, _Raw(body))
+    with pytest.raises(_ProviderTransportError) as exc:
+        retell.RetellVoiceProvider().place_call(**_sealed())
+    assert exc.value.outcome_unknown is True
+    assert not any('delete' in s['path'] for s in http.sent)
 
 
 def test_a_failed_llm_delete_does_not_change_the_verdict(http, monkeypatch):
@@ -456,6 +619,10 @@ def test_the_rails_call_resolves_by_its_own_signed_webhook(client, http,
     sent is what the body returns, so a tenant dropped anywhere on the way
     is refused here."""
     monkeypatch.setenv('VOICE_PROVIDER', 'retell')
+    # The opening #1268 seals; once it is on main this changes nothing.
+    monkeypatch.setattr(render, 'OPENING', render.OPENING.replace(
+        'this call is being transcribed',
+        'this call is being recorded and transcribed'))
     action_id = _row(age=timedelta(minutes=1), ref='call_fixture')
     result = delegated_call.DelegatedCallExecutor().execute(
         db.session.get(ProposedAction, action_id))
@@ -478,6 +645,11 @@ def test_the_rails_call_resolves_by_its_own_signed_webhook(client, http,
     record = CallRecord.query.one()
     assert (record.action_id, record.provider, record.disposition) == (
         action_id, 'retell', 'human')
+    # Every signed report of the finished call asks for its script to go,
+    # the refused one too: the 401 is not signed, so it asks nothing.
+    assert [s['path'] for s in http.sent if s['method'] == 'DELETE'] == [
+        '/delete-retell-llm/llm_percall'] * 2
+    assert http.sent[-1]['method'] == 'DELETE'
 
 
 def test_a_signed_malformed_body_is_an_audited_400(client, http,
@@ -486,6 +658,20 @@ def test_a_signed_malformed_body_is_an_audited_400(client, http,
     raw = b'{"event": "call_analyzed", "call": []}'
     assert client.post('/r6/actions/voice-callback/retell', data=raw,
                        headers=_signed(raw)).status_code == 400
+    details = [a.detail for a in AuditEventRecord.query.all()]
+    assert details == ['voice webhook rejected: malformed body']
+
+
+def test_an_adapter_bug_is_not_a_malformed_body(monkeypatch):
+    """A fault in this code raises as itself, so the route reports it as
+    the server's, not as the provider sending a bad body."""
+    def broken(call):
+        raise TypeError('a bug')
+
+    monkeypatch.setattr(retell, '_disposition', broken)
+    with pytest.raises(TypeError):
+        retell.RetellVoiceProvider().parse_event(
+            (FIXTURES / 'call_analyzed.json').read_bytes())
 
 
 # --- events and reconcile ------------------------------------------------
@@ -535,7 +721,18 @@ def test_the_tenant_round_trips_through_the_signed_body():
     % (b'0' * 30),
     b'{"event": "call_analyzed", "call": {"start_timestamp": 1%s}}'
     % (b'0' * 400),
-    b'\xff', b'[' * 200_000], ids=range(12))
+    b'\xff', b'[' * 200_000,
+    b'{"event": "call_analyzed", "call": {"metadata": {"llm_id": 5}}}',
+    b'{"event": "call_analyzed", "call": {"metadata": {"action_id": []}}}',
+    b'{"event": "call_analyzed", "call": {"transcript_object":'
+    b' [{"role": "user", "content": 5}]}}',
+    b'{"event": "call_analyzed", "call": {"start_timestamp": -1}}',
+    b'{"event": "call_analyzed", "call": {"start_timestamp": "1"}}',
+    b'{"event": "call_analyzed", "call": {"end_timestamp": true}}',
+    b'{"event": "call_analyzed", "call": {"call_analysis":'
+    b' {"custom_analysis_data": []}}}',
+    b'{"event": "call_analyzed", "call": {"call_id": 5}}',
+], ids=range(20))
 def test_a_malformed_body_raises_value_error(raw):
     with pytest.raises(ValueError):
         retell.RetellVoiceProvider().parse_event(raw)
@@ -545,6 +742,7 @@ def test_a_malformed_body_raises_value_error(raw):
     ('dial_no_answer', False, 'no_answer'),
     ('dial_busy', False, 'busy'),
     ('dial_failed', False, 'failed_to_connect'),
+    ('invalid_destination', False, 'failed_to_connect'),
     ('voicemail_reached', True, 'voicemail'),
     ('user_hangup', True, 'voicemail'),
     ('user_hangup', False, 'human'),
@@ -587,13 +785,15 @@ def test_a_hangup_is_human_only_if_the_call_says_a_person_answered(reached):
 def test_fetch_call_reads_get_call_for_reconcile(http):
     event = retell.RetellVoiceProvider().fetch_call('call_fixture')
     assert event.terminal is True and event.provider_ref == 'call_fixture'
+    assert event.release_ref == 'llm_percall'
     assert http.sent[0]['path'] == '/v2/get-call/call_fixture'
     status, call = http.routes[('GET', '/v2/get-call/call_fixture')]
-    http.routes[('GET', '/v2/get-call/call_fixture')] = (status, dict(
-        {k: v for k, v in call.items() if k != 'call_analysis'},
-        call_status='ended'))
-    assert retell.RetellVoiceProvider().fetch_call(
-        'call_fixture').terminal is False
+    http.routes[('GET', '/v2/get-call/call_fixture')] = (status, {
+        k: v for k, v in call.items()
+        if k not in ('call_analysis', 'transcript_object')})
+    event = retell.RetellVoiceProvider().fetch_call('call_fixture')
+    # Over, so its script can go; nothing said is left, so no record.
+    assert (event.terminal, event.release_ref) == (False, 'llm_percall')
     http.routes[('GET', '/v2/get-call/call_fixture')] = (404, {})
     assert retell.RetellVoiceProvider().fetch_call('call_fixture') is None
     http.routes[('GET', '/v2/get-call/call_fixture')] = (
@@ -605,45 +805,128 @@ def _without(*keys):
     return lambda call: {k: v for k, v in call.items() if k not in keys}
 
 
-#: What get-call may return once Retell has deleted a call's content.
+#: What get-call may return once Retell has deleted a call's content, and
+#: whether what is left is enough to be the call's record.
 DELETED = {
-    'analysis_gone': _without('call_analysis'),
-    'analysis_null': lambda call: dict(call, call_analysis=None),
-    'analysis_empty': lambda call: dict(call, call_analysis={}),
-    'answers_gone': lambda call: dict(call, call_analysis={
-        'in_voicemail': False}),
-    'transcript_gone': _without('transcript', 'transcript_object'),
-    'metadata_gone': _without('metadata'),
-    'status_gone': _without('call_status'),
-    'reason_gone': _without('disconnection_reason'),
-    'basic_only': lambda call: {k: call[k] for k in (
-        'call_id', 'call_status', 'start_timestamp', 'end_timestamp')},
-    'id_only': lambda call: {'call_id': call['call_id']},
+    'analysis_gone': (_without('call_analysis'), True),
+    'analysis_null': (lambda call: dict(call, call_analysis=None), True),
+    'answers_gone': (lambda call: dict(call, call_analysis={
+        'in_voicemail': False}), True),
+    'transcript_gone': (_without('transcript', 'transcript_object'), True),
+    'reason_gone': (_without('disconnection_reason'), True),
+    'content_gone': (_without('call_analysis', 'transcript',
+                              'transcript_object'), False),
+    'empty_answers_no_words': (lambda call: dict(
+        _without('transcript', 'transcript_object')(call),
+        call_analysis={'in_voicemail': None,
+                       'custom_analysis_data': {'reached': None}}), False),
+    'metadata_gone': (_without('metadata'), None),
+    'status_gone': (_without('call_status'), None),
+    'basic_only': (lambda call: {k: call[k] for k in (
+        'call_id', 'call_status', 'start_timestamp', 'end_timestamp',
+        'metadata')}, False),
+    'id_only': (lambda call: {'call_id': call['call_id']}, None),
 }
-#: The rows where get-call still carries enough to be the call's record.
-STORED = {'answers_gone', 'transcript_gone', 'reason_gone'}
 
 
 @pytest.mark.parametrize('left', DELETED)
 def test_reconcile_after_deletion_goes_to_a_person(client, http, monkeypatch,
                                                    left):
     """The webhook never came and Retell has deleted the call's content. A
-    call that may have connected is never failed, and an empty record is
-    never stored as if it were the call's."""
+    call that may have connected is never failed, an empty record is never
+    stored as if it were the call's, and the script goes whenever the call
+    is known to be over and still names it. None: not bound, so untouched."""
     monkeypatch.setenv('VOICE_PROVIDER', 'retell')
     monkeypatch.setitem(_REGISTRY, 'delegated-call',
                         delegated_call.DelegatedCallExecutor())
     action_id = _row(timedelta(hours=2), ref='call_fixture')
     call = http.routes[('GET', '/v2/get-call/call_fixture')][1]
     call['metadata'] = dict(call['metadata'], action_id=action_id)
-    http.routes[('GET', '/v2/get-call/call_fixture')] = (
-        200, DELETED[left](call))
+    left_of, stored = DELETED[left]
+    http.routes[('GET', '/v2/get-call/call_fixture')] = (200, left_of(call))
     _reap(client, monkeypatch)
-    assert http.sent[-1]['path'] == '/v2/get-call/call_fixture'
+    assert http.sent[0]['path'] == '/v2/get-call/call_fixture'
     action = ProposedAction.query.filter_by(id=action_id).one()
     assert action.status == 'needs_review'
-    stored = CallRecord.query.filter_by(action_id=action_id).count()
-    assert stored == (left in STORED)
+    assert CallRecord.query.filter_by(action_id=action_id).count() == (
+        stored is True)
+    deleted = [s['path'] for s in http.sent if s['method'] == 'DELETE']
+    assert deleted == ([] if stored is None
+                       else ['/delete-retell-llm/llm_percall'])
+
+
+def test_reconcile_fails_a_call_that_never_connected_after_deletion(
+        client, http, monkeypatch):
+    """The reason survives deletion and proves nothing was said."""
+    monkeypatch.setenv('VOICE_PROVIDER', 'retell')
+    monkeypatch.setitem(_REGISTRY, 'delegated-call',
+                        delegated_call.DelegatedCallExecutor())
+    action_id = _row(timedelta(hours=2), ref='call_fixture')
+    call = http.routes[('GET', '/v2/get-call/call_fixture')][1]
+    http.routes[('GET', '/v2/get-call/call_fixture')] = (200, {
+        'call_id': 'call_fixture', 'call_status': 'not_connected',
+        'disconnection_reason': 'dial_busy',
+        'metadata': dict(call['metadata'], action_id=action_id)})
+    _reap(client, monkeypatch)
+    action = ProposedAction.query.filter_by(id=action_id).one()
+    assert (action.status, action.outcome_summary) == ('failed', 'busy')
+    assert CallRecord.query.filter_by(action_id=action_id).one(
+        ).disposition == 'busy'
+
+
+def test_a_running_call_releases_nothing(http):
+    status, call = http.routes[('GET', '/v2/get-call/call_fixture')]
+    http.routes[('GET', '/v2/get-call/call_fixture')] = (
+        status, dict(call, call_status='ongoing'))
+    event = retell.RetellVoiceProvider().fetch_call('call_fixture')
+    assert (event.terminal, event.release_ref) == (False, '')
+
+
+# --- release ---------------------------------------------------------------
+
+def test_release_deletes_exactly_the_named_llm(http):
+    retell.RetellVoiceProvider().release('llm_percall')
+    assert [(s['method'], s['path']) for s in http.sent] == [
+        ('DELETE', '/delete-retell-llm/llm_percall')]
+
+
+@pytest.mark.parametrize('ref', ['../x', 'llm percall', 'a' * 129, '\x00'])
+def test_release_sends_nothing_for_an_id_that_is_not_an_id(http, ref):
+    retell.RetellVoiceProvider().release(ref)
+    assert http.sent == []
+
+
+@pytest.mark.parametrize('status', [400, 404, 422, 500])
+def test_a_failed_release_logs_the_id_only(http, caplog, status):
+    """Gone already on a repeat, or still there: either way it is logged
+    so it can be looked up, and nothing raises."""
+    http.routes[('DELETE', '/delete-retell-llm/llm_percall')] = (
+        status, {'message': 'Sunny 412-555-0177'})
+    retell.RetellVoiceProvider().release('llm_percall')
+    assert 'llm_id=llm_percall HTTP %d' % status in caplog.text
+    assert 'Sunny' not in caplog.text
+
+
+def test_voice_release_never_changes_the_verdict(caplog):
+    class Broken:
+        name = 'broken'
+
+        def release(self, ref):
+            raise RuntimeError('Sunny 412-555-0177')
+
+    event = retell.RetellVoiceProvider().parse_event(
+        (FIXTURES / 'call_analyzed.json').read_bytes())
+    voice.release(Broken(), event)   # does not raise
+    assert 'RuntimeError' in caplog.text and 'Sunny' not in caplog.text
+
+
+def test_only_a_finished_call_names_what_to_release():
+    body = _fixture('call_analyzed.json')
+    parse = retell.RetellVoiceProvider().parse_event
+    assert parse(json.dumps(body).encode()).release_ref == 'llm_percall'
+    for event in ('call_started', 'call_ended'):
+        body['event'] = event
+        assert parse(json.dumps(body).encode()).release_ref == ''
 
 
 def test_a_ref_cannot_change_the_path_it_is_read_from(http):

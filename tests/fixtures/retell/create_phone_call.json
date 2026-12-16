@@ -7,5 +7,10 @@
   "agent_id": "agent_fixture",
   "agent_version": 3,
   "call_status": "registered",
-  "metadata": {"action_id": "act-1", "attempt_id": "attempt-1", "tenant_id": "tenant-sample-1"}
+  "metadata": {
+    "action_id": "act-1",
+    "attempt_id": "attempt-1",
+    "tenant_id": "tenant-sample-1",
+    "llm_id": "llm_percall"
+  }
 }

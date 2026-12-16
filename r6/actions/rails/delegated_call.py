@@ -172,11 +172,16 @@ class DelegatedCallExecutor:
             event = adapter.fetch_call(action.external_ref)
         except _ProviderTransportError:
             return reconcile_needs_review()
-        if (event is None or not event.terminal
-                or event.provider_ref != action.external_ref
+        if (event is None or event.provider_ref != action.external_ref
                 or event.metadata_action_id != action.id):
             return reconcile_needs_review()
+        if not event.terminal:
+            # Over but with its content gone, perhaps: then there is still a
+            # script to delete.
+            voice.release(adapter, event)
+            return reconcile_needs_review()
         state, code = record_terminal_event(action, event, adapter.name)
+        voice.release(adapter, event)
         if state == 'failed':
             # The reaper stores a failed verdict's error as outcome_summary;
             # the fixed code (no_answer, busy, ...) is the only text it gets.

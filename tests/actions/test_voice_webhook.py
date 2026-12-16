@@ -41,12 +41,13 @@ def fake(monkeypatch):
 
 
 def _body(action_id, ref='fake_ref_1', terminal=True, disposition='human',
-          tenant=TENANT):
+          tenant=TENANT, release_ref='script_1'):
     """Indented, so its bytes are not what json.dumps of the parsed body
     would give back: verification must run over what was received."""
     return json.dumps({
         'provider_ref': ref, 'action_id': action_id, 'terminal': terminal,
         'tenant_id': tenant,
+        'release_ref': release_ref,
         'disposition': disposition,
         'turns': [['agent', 'Hi, this is an AI assistant. Open at 3pm?'],
                   ['callee', 'Yes, we are open today. ' + SENTINEL]],
@@ -479,3 +480,66 @@ def test_a_mismatched_tenant_is_refused_before_the_deferral(client, fake):
     resp = _post(client, fake, _body(action_id, tenant='voice-tenant-b'))
     assert resp.status_code == 404
     assert not AuditEventRecord.query.filter_by(resource_id=action_id).count()
+
+
+# --- what the provider still holds ----------------------------------------
+
+def test_the_script_is_released_after_the_call_is_recorded(client, fake):
+    action_id = _row(age=timedelta(minutes=1))
+    assert _post(client, fake, _body(action_id)).status_code == 200
+    assert fake.released == [('script_1', 1)]
+
+
+def test_a_non_terminal_report_releases_nothing(client, fake):
+    action_id = _row(age=timedelta(minutes=1))
+    resp = _post(client, fake, _body(action_id, terminal=False))
+    assert resp.status_code == 200 and fake.released == []
+
+
+@pytest.mark.parametrize('case', ['purged', 'ref_not_stored',
+                                  'other_tenant', 'repeat'])
+def test_a_signed_report_releases_even_when_refused(client, fake, case):
+    """Signed and terminal, so the call is over: its script goes even when
+    the report changes nothing here, and a purged tenant's above all."""
+    action_id = _row(age=timedelta(minutes=1),
+                     ref='' if case == 'ref_not_stored' else 'fake_ref_1')
+    if case == 'purged':
+        ProposedAction.query.filter_by(id=action_id).delete()
+        db.session.commit()
+    if case == 'repeat':
+        _post(client, fake, _body(action_id))
+    raw = _body(action_id, tenant='other' if case == 'other_tenant'
+                else TENANT)
+    resp = _post(client, fake, raw)
+    assert resp.status_code == {'purged': 404, 'ref_not_stored': 409,
+                                'other_tenant': 404, 'repeat': 200}[case]
+    assert [ref for ref, _ in fake.released][-1] == 'script_1'
+
+
+def test_an_unsigned_report_releases_nothing(client, fake):
+    action_id = _row(age=timedelta(minutes=1))
+    resp = _post(client, fake, _body(action_id), headers={})
+    assert resp.status_code == 401 and fake.released == []
+
+
+def test_a_failed_release_keeps_the_answer_and_the_verdict(client, fake,
+                                                         monkeypatch):
+    def broken(ref):
+        raise RuntimeError('provider down')
+
+    monkeypatch.setattr(fake, 'release', broken)
+    action_id = _row(age=timedelta(minutes=1))
+    resp = _post(client, fake, _body(action_id))
+    assert resp.get_json() == {'ok': True, 'advanced': True}
+    db.session.expire_all()
+    assert db.session.get(ProposedAction, action_id).status == 'needs_review'
+
+
+@pytest.mark.parametrize('bad', ['\ud800', '\x00'])
+def test_an_action_id_no_database_reads_is_unbound(client, fake, bad):
+    """A lone surrogate made the lookup raise: a 500 for a client error."""
+    action_id = _row(age=timedelta(minutes=1))
+    resp = _post(client, fake, _body(action_id + bad))
+    assert resp.status_code == 404
+    assert 'voice webhook rejected: unbound' in _details()
+    _unchanged(action_id)

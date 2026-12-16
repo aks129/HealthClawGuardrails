@@ -12,9 +12,12 @@ Two adapters: `retell` (voice/retell.py), the one real provider, and
 `fake`, which places no call. The fake's preflight refuses in production,
 so it can never stand in for a real call there.
 """
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Mapping, Optional, Protocol, runtime_checkable
+
+logger = logging.getLogger(__name__)
 
 #: disposition -> (end state, the fixed code ProposedAction.outcome_summary
 #: may carry). A call that connected to anything (a person, voicemail or a
@@ -58,6 +61,10 @@ class CallEvent:
     #: it. Only a cross-check: the webhook binds on the action id, kind and
     #: ref, and refuses an event whose tenant is not the bound row's.
     metadata_tenant_id: str = ''
+    #: What the provider holds for this one call and nothing else, such as a
+    #: stored copy of the script. Set only once the call is over: whatever is
+    #: named here is deleted.
+    release_ref: str = ''
 
 
 @runtime_checkable
@@ -88,7 +95,11 @@ class VoiceProvider(Protocol):
         DELEGATED_CALLS_TENANTS; nothing here checks that.
         The adapter attaches it to the call and the provider must return
         it, unchanged, inside the signed webhook body; parse_event reads it
-        back into metadata_action_id and metadata_tenant_id."""
+        back into metadata_action_id and metadata_tenant_id. An adapter may
+        add its own keys, to find what it must release.
+
+        The sealed opening line tells the callee the call is recorded and
+        transcribed. An adapter that does otherwise needs another line."""
         ...
 
     def verify_webhook(self, headers: Mapping[str, str],
@@ -98,6 +109,22 @@ class VoiceProvider(Protocol):
     # raises ValueError, and only ValueError, for a malformed body
 
     def fetch_call(self, provider_ref: str) -> Optional[CallEvent]: ...
+
+    def release(self, release_ref: str) -> None: ...
+    # deletes exactly what CallEvent.release_ref names; safe to repeat
+
+
+def release(adapter, event):
+    """Delete what the provider still holds for a finished call. Best
+    effort, after the call is recorded: a failure is logged without its text
+    and never changes what the call is reported as."""
+    if not event.release_ref:
+        return
+    try:
+        adapter.release(event.release_ref)
+    except Exception as exc:  # noqa: BLE001 - the verdict is already stored
+        logger.error('voice release failed: provider=%s (%s)', adapter.name,
+                     type(exc).__name__)
 
 
 def _fake():

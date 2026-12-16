@@ -15,14 +15,13 @@ Two limits on "the approved prompt is the prompt". Retell documents that the
 per-call response engine replaces the agent's, but its call object does not
 say which one ran, so nothing here can check it after the call: the runbook
 checks it by hand on a supervised call first. And two texts the person does
-not see also reach the model, both fixed here: the tool descriptions and the
-extraction-field descriptions.
+not see also reach the model, both fixed here: the end_call description and
+the extraction-field descriptions.
 
-The per-call LLM has only end_call and press_digit, no knowledge base and
-no MCP server. The agent it runs under is the operator's, so preflight
+The per-call LLM has only end_call, no knowledge base and no MCP server. The agent it runs under is the operator's, so preflight
 reads it, and its stored LLM, and refuses to run if a tool, knowledge base,
 MCP server, contact memory, handbook or rewriting mode is attached, or if
-its webhook does not point at PUBLIC_BASE_URL. Retell's schema makes those
+its webhook is not exactly this server's callback. Retell's schema makes those
 fields optional, so an absent one reads as unset, except contact memory,
 which must be there and off
 (test_preflight_refuses_with_one_reason_per_branch).
@@ -37,6 +36,11 @@ get-call cannot give the content back, so a webhook that never lands is a
 transcript lost, and reconcile sends that call to a person
 (test_reconcile_after_deletion_goes_to_a_person).
 
+That setting covers the call, not the per-call LLM, which holds the script.
+Its id travels as metadata llm_id, so the report of the call names it, and
+release deletes it once the call is over. What can still leave one behind,
+and how an operator finds it, is in the runbook.
+
 Webhooks are signed with X-Retell-Signature, "v=<ms>,d=<hex>", an
 HMAC-SHA256 of the raw body followed by the timestamp, keyed by the API key
 that carries the webhook badge, so rotating the key rotates verification
@@ -47,6 +51,7 @@ is written once (test_call_analyzed_is_the_terminal_event).
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import time
@@ -54,27 +59,38 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 
 from r6.actions.rails import _ProviderTransportError, _safe_json, _safe_request
-from r6.actions.voice import CallEvent, PlacedCall
+from r6.actions.voice import CallEvent, PlacedCall, verdict
 from r6.constant_time import equal
+
+logger = logging.getLogger(__name__)
 
 API = 'https://api.retellai.com'
 SIGNATURE_HEADER = 'x-retell-signature'
-# A body can be replayed inside this window; the webhook route stores one
-# record per action and moves its state once, so a replay changes nothing.
+# A body can be replayed inside this window. The webhook route then stores no
+# second record and moves no state; it does write one audit row per replay
+# (test_terminal_event_for_a_settled_action_is_not_advanced).
 TOLERANCE_MS = 5 * 60 * 1000
 # The timestamp's length is bounded here, before int() or any arithmetic
 # sees it: int() raises past 4300 digits.
 _SIGNATURE = re.compile(r'v=([0-9]{1,16}),d=([0-9a-f]{64})')
 
-#: The tools a call may use: hanging up, and keypad tones for phone menus.
-CALL_TOOLS = (
-    {'type': 'end_call', 'name': 'end_call',
-     'description': 'End the call when the call rules say to.'},
-    {'type': 'press_digit', 'name': 'press_digit',
-     'description': 'Press a keypad digit to move through a phone menu. '
-                    'Never to enter a fact about the person.'},
-)
-CALL_TOOL_TYPES = tuple(t['type'] for t in CALL_TOOLS)
+#: The one tool a call has. The sealed rules end the call at a phone menu,
+#: so there is no keypad tool.
+CALL_TOOLS = ({'type': 'end_call', 'name': 'end_call',
+               'description': 'End the call when the call rules say to.'},)
+WEBHOOK_PATH = '/r6/actions/voice-callback/retell'
+#: The call is recorded while it runs, so the first message must say so.
+RECORDING_NOTICE = 'this call is being recorded'
+#: What create-phone-call answers when it refuses, per its schema. Any other
+#: answer may have dialled.
+_REFUSALS = (400, 401, 402, 422, 429)
+#: An LLM id, checked before it is put in a URL or a call's metadata.
+_LLM_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
+#: Milliseconds up to the year 9999, the last a datetime holds.
+_MAX_MS = 253_402_300_799_999
+#: What the schema says every agent and LLM response carries (see preflight).
+_AGENT_ALWAYS = {'agent_id', 'version', 'last_modification_timestamp'}
+_LLM_ALWAYS = {'llm_id', 'last_modification_timestamp'}
 
 #: Sealed outcome type -> Retell post-call analysis type.
 _ANALYSIS_TYPES = {'bool': 'boolean', 'enum': 'enum', 'datetime': 'string',
@@ -173,6 +189,16 @@ class RetellVoiceProvider:
 
     # --- preflight ------------------------------------------------------
 
+    # The names read below are AgentResponse's and RetellLLMResponse's in
+    # https://docs.retellai.com/openapi-final.yaml (revision 2026-12-15),
+    # and the same in the Python SDK's types/agent_response.py and
+    # types/llm_response.py. The schema says only agent_id, version and
+    # last_modification_timestamp are always returned, and for an LLM its
+    # llm_id and last_modification_timestamp: a response without them is
+    # refused as unread. Without a Retell LLM as response_engine (required
+    # in the SDK's type) nothing runs either.
+    # test_preflight_reads_only_documented_fields pins the names, and
+    # scripts/retell_preflight_check.py checks them against a real account.
     def preflight(self):
         missing = [k for k in self.required_env if not os.environ.get(k)]
         if missing:
@@ -190,8 +216,10 @@ class RetellVoiceProvider:
                    and engine.get('llm_id') else None)
         except _ProviderTransportError:
             return ['the agent could not be read']
-        if agent is None:
+        if agent is None or not _AGENT_ALWAYS <= set(agent):
             return ['the agent could not be read']
+        if llm is not None and not _LLM_ALWAYS <= set(llm):
+            llm = None
         reasons = []
         if llm is None:
             reasons.append('the agent does not run a readable Retell LLM')
@@ -213,8 +241,9 @@ class RetellVoiceProvider:
                            'what it says (handbook, expressive or '
                            'colloquial mode)')
         webhook = agent.get('webhook_url')
-        if not isinstance(webhook, str) or not webhook.startswith(base + '/'):
-            reasons.append('the agent webhook is not under PUBLIC_BASE_URL')
+        if webhook != base + WEBHOOK_PATH:
+            reasons.append('the agent webhook is not this server\'s '
+                           'voice callback')
         # Unset (absent or null) defaults to call_started, call_ended and
         # call_analyzed, per Retell's agent schema; only a list set without
         # call_analyzed is refused.
@@ -230,9 +259,8 @@ class RetellVoiceProvider:
             tools = llm.get('general_tools') or []
             if not isinstance(tools, list) or any(
                     not isinstance(t, dict)
-                    or t.get('type') not in CALL_TOOL_TYPES for t in tools):
-                reasons.append('the agent LLM has a tool beyond end_call '
-                               'and press_digit')
+                    or t.get('type') != 'end_call' for t in tools):
+                reasons.append('the agent LLM has a tool beyond end_call')
         return reasons
 
     # --- placing a call -------------------------------------------------
@@ -245,6 +273,8 @@ class RetellVoiceProvider:
         # carries one.
         if any('{{' in text for text in
                (first_message, agent_prompt, voicemail_message)):
+            raise _refuse()
+        if RECORDING_NOTICE not in first_message:
             raise _refuse()
         analysis = analysis_fields(outcome_schema)
 
@@ -263,49 +293,72 @@ class RetellVoiceProvider:
                                  })
             llm = _safe_json(resp) if resp.status_code in (200, 201) else {}
         except _ProviderTransportError:
+            # It may exist all the same, with no id to delete it by.
+            logger.error('retell LLM create unanswered: attempt=%s',
+                         idempotency_key)
             raise _refuse() from None
         llm_id = llm.get('llm_id') if isinstance(llm, dict) else None
-        if not llm_id:
+        if not isinstance(llm_id, str) or not _LLM_ID.fullmatch(llm_id):
+            logger.error('retell LLM create gave no usable id: attempt=%s '
+                         'HTTP %s', idempotency_key, resp.status_code)
             raise _refuse()
+        # Logged before the call goes out: if nothing about the call ever
+        # comes back, this line is how the script at Retell is found.
+        logger.info('retell LLM created: llm_id=%s attempt=%s', llm_id,
+                    idempotency_key)
 
-        resp = _safe_request('POST', API + '/v2/create-phone-call',
-                             headers=self._headers(), json={
-            'from_number': os.environ.get('RETELL_FROM_NUMBER', ''),
-            'to_number': to_e164,
-            'override_agent_id': os.environ.get('RETELL_AGENT_ID', ''),
-            'override_agent_version': 'latest',
-            'agent_override': {'agent': {
-                'response_engine': {'type': 'retell-llm', 'llm_id': llm_id},
-                'max_call_duration_ms': max_duration_s * 1000,
-                'voicemail_option': {'action': {
-                    'type': 'static_text', 'text': voicemail_message}},
-                'post_call_analysis_data': analysis,
-            }},
-            'metadata': dict(metadata),
-            'idempotency_key': idempotency_key,
-        })
+        # From here the call may have gone out, so every failure is unknown
+        # except an answer that refuses it (test_a_call_step_failure).
+        try:
+            resp = _safe_request('POST', API + '/v2/create-phone-call',
+                                 headers=self._headers(), json={
+                'from_number': os.environ.get('RETELL_FROM_NUMBER', ''),
+                'to_number': to_e164,
+                'override_agent_id': os.environ.get('RETELL_AGENT_ID', ''),
+                'override_agent_version': 'latest',
+                'agent_override': {'agent': {
+                    'response_engine': {'type': 'retell-llm',
+                                        'llm_id': llm_id},
+                    'max_call_duration_ms': max_duration_s * 1000,
+                    'voicemail_option': {'action': {
+                        'type': 'static_text', 'text': voicemail_message}},
+                    'post_call_analysis_data': analysis,
+                }},
+                'metadata': dict(metadata, llm_id=llm_id),
+                'idempotency_key': idempotency_key,
+            })
+        except _ProviderTransportError:
+            raise _ProviderTransportError(outcome_unknown=True) from None
+        if resp.status_code in _REFUSALS:
+            self.release(llm_id)
+            raise _refuse()
         if resp.status_code not in (200, 201):
-            # A refusal (4xx) placed nothing. A server error may have
-            # (test_a_refused_call_is_classified).
-            unknown = resp.status_code >= 500
-            if not unknown:
-                self._delete_llm(llm_id)
-            raise _ProviderTransportError(outcome_unknown=unknown)
-        call = _safe_json(resp)
+            raise _ProviderTransportError(outcome_unknown=True)
+        call = _safe_json(resp)   # unreadable: raises unknown
         ref = call.get('call_id') if isinstance(call, dict) else None
         # An empty ref is the rail's to judge: it may have dialled
         # (test_empty_provider_ref_is_failed_and_outcome_unknown).
         return PlacedCall(provider_ref=ref if isinstance(ref, str) else '')
 
-    def _delete_llm(self, llm_id):
-        """Remove a per-call LLM no call is using: it holds the person's
-        name and number. Best effort; a call that was placed keeps its LLM
-        until #1259."""
+    def release(self, release_ref):
+        """Delete a per-call LLM: it holds the person's name and callback
+        number. Called only when no call is using it, because Retell's docs
+        do not say whether a live call needs it. Safe to repeat. Retell
+        itself refuses to delete one an agent still uses, so this cannot
+        take the operator's stored LLM."""
+        if not _LLM_ID.fullmatch(release_ref):
+            logger.error('retell LLM not deleted: the id is not an id')
+            return
         try:
-            _safe_request('DELETE', API + '/delete-retell-llm/%s'
-                          % _part(llm_id), headers=self._headers())
+            status = _safe_request(
+                'DELETE', API + '/delete-retell-llm/%s' % release_ref,
+                headers=self._headers()).status_code
         except _ProviderTransportError:
-            pass   # _safe_request has logged it
+            status = None
+        if status != 204:
+            # Gone already, on a repeat, or still there: look it up.
+            logger.error('retell LLM not deleted: llm_id=%s HTTP %s',
+                         release_ref, status)
 
     # --- webhooks and reconcile -----------------------------------------
 
@@ -325,71 +378,105 @@ class RetellVoiceProvider:
         return equal(given, expected)
 
     def parse_event(self, raw_body):
-        """The event in a verified body. Only ValueError for a body that is
-        not the documented shape; a missing tenant is '' and the route's to
-        refuse."""
+        """The event in a verified body. ValueError for a body that is not
+        the documented shape, and for nothing else: an error in this code
+        raises as itself (test_an_adapter_bug_is_not_a_malformed_body). A
+        missing tenant is '' and the route's to refuse."""
         try:
             data = json.loads(raw_body)
-            return _event(data['call'],
-                          terminal=data['event'] == 'call_analyzed')
-        except _NOT_THE_SHAPE as exc:
-            raise ValueError('not a Retell call event') from exc
+        except RecursionError:
+            raise ValueError('nested too deeply') from None
+        if not isinstance(data, dict):
+            raise ValueError('not a Retell event')
+        call = _checked(data.get('call'))
+        # The analysis, and with it the extraction, comes last. The call is
+        # over by then, so nothing needs its LLM.
+        done = data.get('event') == 'call_analyzed'
+        return _event(call, terminal=done, over=done)
 
     def fetch_call(self, provider_ref):
         call = self._get('/v2/get-call/%s' % _part(provider_ref))
         if call is None:
             return None
-        # Terminal only while the analysis, and with it the extraction, is
-        # there. Absent or empty means not analysed yet, or already deleted:
-        # either way this is not the call's record.
         try:
-            return _event(call, terminal=call.get('call_status') in (
-                'ended', 'error', 'not_connected')
-                and bool(call.get('call_analysis')))
-        except _NOT_THE_SHAPE:
+            _checked(call)
+        except ValueError:
             return None   # reconcile sends it to a person
+        over = call.get('call_status') in ('ended', 'error', 'not_connected')
+        # Terminal only with something to record: words or answers, or a
+        # reason that proves nothing was ever said. Without either, the
+        # content is not there yet or is already deleted, and an empty
+        # record would read as a silent call.
+        said = bool(call.get('transcript_object')) or any(
+            v is not None for v in _answers(call).values())
+        unconnected = verdict(_disposition(call))[0] == 'failed'
+        return _event(call, terminal=over and (said or unconnected),
+                      over=over)
 
 
-#: What reading a JSON value of the wrong type, size or depth raises.
-_NOT_THE_SHAPE = (ValueError, TypeError, AttributeError, KeyError,
-                  OverflowError, OSError, RecursionError)
+def _is(value, kind):
+    return value is None or (isinstance(value, kind)
+                             and not isinstance(value, bool))
+
+
+def _checked(call):
+    """`call`, or ValueError if a field read below has the wrong type."""
+    if not isinstance(call, dict):
+        raise ValueError('not a Retell call')
+    analysis, metadata = call.get('call_analysis'), call.get('metadata')
+    turns = call.get('transcript_object')
+    if not (_is(analysis, dict) and _is(metadata, dict) and _is(turns, list)
+            and _is((analysis or {}).get('custom_analysis_data'), dict)
+            and all(_is(call.get(k), str) for k in (
+                'call_id', 'disconnection_reason', 'call_status'))
+            and all(_is((metadata or {}).get(k), str) for k in (
+                'action_id', 'tenant_id', 'llm_id'))
+            and all(isinstance(t, dict) and _is(t.get('role'), str)
+                    and _is(t.get('content'), str) for t in turns or ())
+            and all(_is(call.get(k), int)
+                    and 0 <= (call.get(k) or 0) <= _MAX_MS for k in (
+                'start_timestamp', 'end_timestamp'))):
+        raise ValueError('not the documented call shape')
+    return call
 
 
 def _when(ms):
-    if not isinstance(ms, int) or isinstance(ms, bool):
+    if ms is None:
         return None
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).replace(
         tzinfo=None)
 
 
-def _disposition(call, analysis, extracted):
+def _answers(call):
+    return (call.get('call_analysis') or {}).get('custom_analysis_data') or {}
+
+
+def _disposition(call):
     disposition = _DISPOSITIONS.get(call.get('disconnection_reason'),
                                     'unknown')
     if disposition == 'human':
         # Who hung up does not show who was there, so a person needs the
         # call's own answer to say so. Both end needs_review either way.
-        if analysis.get('in_voicemail'):
+        if (call.get('call_analysis') or {}).get('in_voicemail'):
             return 'voicemail'
-        if extracted.get('reached') != 'human':
+        if _answers(call).get('reached') != 'human':
             return 'unknown'
     return disposition
 
 
-def _event(call, *, terminal):
-    analysis = call.get('call_analysis') or {}
-    extracted = dict(analysis.get('custom_analysis_data') or {})
+def _event(call, *, terminal, over):
     # As place_call sent it and the signed body returns it.
     metadata = call.get('metadata') or {}
     return CallEvent(
-        provider_ref=str(call.get('call_id') or ''),
-        metadata_action_id=str(metadata.get('action_id') or ''),
-        metadata_tenant_id=str(metadata.get('tenant_id') or ''),
+        provider_ref=call.get('call_id') or '',
+        metadata_action_id=metadata.get('action_id') or '',
+        metadata_tenant_id=metadata.get('tenant_id') or '',
+        release_ref=(metadata.get('llm_id') or '') if over else '',
         terminal=terminal,
-        disposition=(_disposition(call, analysis, extracted) if terminal
-                     else 'unknown'),
-        turns=tuple((_ROLES[u['role']], str(u.get('content') or ''))
-                    for u in call.get('transcript_object') or ()
-                    if u.get('role') in _ROLES),
-        extracted=extracted,
+        disposition=_disposition(call) if terminal else 'unknown',
+        turns=tuple((_ROLES[t['role']], t.get('content') or '')
+                    for t in call.get('transcript_object') or ()
+                    if t.get('role') in _ROLES),
+        extracted=dict(_answers(call)),
         started_at=_when(call.get('start_timestamp')),
         ended_at=_when(call.get('end_timestamp')))

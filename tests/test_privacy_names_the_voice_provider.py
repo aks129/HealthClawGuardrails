@@ -53,4 +53,7 @@ def test_section_4_says_deleting_the_space_deletes_calls():
                    text.index('<h2 id="third-party">')]
     assert 'until that space is deleted, and deleting it deletes them' \
         in section
+    # The audit row a call leaves is kept, as audit rows are.
+    assert 'how it ended and how long it lasted, with nothing that was said' \
+        in section
     assert 'call_records' in dict(_TENANT_TABLES)

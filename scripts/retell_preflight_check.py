@@ -1,0 +1,311 @@
+"""Check the Retell adapter's preflight against the real API. Places no call.
+
+For the owner or an operator to run once, with permission, before the first
+supervised call (docs/runbooks/retell-voice-agent.md). It:
+
+1. creates a placeholder LLM and an agent set up as the runbook says, reads
+   both back and runs preflight, which must find nothing to refuse;
+2. for each setting preflight refuses, creates one more agent (or LLM and
+   agent) with only that setting turned on, and checks preflight gives
+   exactly the expected reason;
+3. deletes everything it created, agents before LLMs, and the knowledge
+   base last, even if a step failed.
+
+With --save-fixtures it writes the clean agent and LLM, as read back, to
+tests/fixtures/retell/, with ids, timestamps and every text Retell made up
+replaced by fixed values.
+
+The key comes from RETELL_API_KEY and is never printed. Output is the name of
+each setting and PASS, FAIL or NOT CHECKED (Retell refused to create it,
+with the HTTP status). An id is printed only if its delete failed, so it can
+be deleted by hand. Any request other than creating, reading or deleting an
+agent, LLM or knowledge base is refused before it is sent: nothing here can
+place a call.
+
+Exit status: 0 if every check passed and everything was deleted, else 1.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+import requests
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+API = 'https://api.retellai.com'
+#: The only requests this script may send.
+ALLOWED = re.compile(
+    r'(POST /create-(agent|retell-llm|knowledge-base)'
+    r'|GET /get-(agent|retell-llm)/[A-Za-z0-9_-]+'
+    r'|DELETE /delete-(agent|retell-llm|knowledge-base)/[A-Za-z0-9_-]+)')
+BASE = 'https://staging.example.test'   # reserved: no report reaches it
+FROM_NUMBER = '+14125550100'            # fictional: nothing is dialled
+TIMEOUT = 30
+
+
+class Refused(Exception):
+    """A request this script must not send."""
+
+
+class Retell:
+    def __init__(self, key):
+        self._key = key
+        self.created = []   # (kind, id), in creation order
+
+    def send(self, method, path, **kw):
+        if not ALLOWED.fullmatch('%s %s' % (method, path.split('?')[0])):
+            raise Refused('%s %s' % (method, path))
+        return requests.request(
+            method, API + path, timeout=TIMEOUT,
+            headers={'Authorization': 'Bearer %s' % self._key}, **kw)
+
+    def create(self, kind, body):
+        """The new object's id, or the HTTP status Retell refused it with."""
+        if kind == 'knowledge-base':
+            resp = self.send('POST', '/create-knowledge-base',
+                             files={k: (None, v) for k, v in body.items()})
+            key = 'knowledge_base_id'
+        else:
+            resp = self.send('POST', '/create-%s' % kind, json=body)
+            key = 'agent_id' if kind == 'agent' else 'llm_id'
+        if resp.status_code not in (200, 201):
+            return None, resp.status_code
+        made = resp.json().get(key)
+        self.created.append((kind, made))
+        return made, resp.status_code
+
+    def read(self, kind, made):
+        resp = self.send('GET', '/get-%s/%s' % (kind, made))
+        return resp.json() if resp.status_code == 200 else None
+
+    def delete_all(self):
+        """Delete what was created, agents first. Returns what is left."""
+        order = {'agent': 0, 'retell-llm': 1, 'knowledge-base': 2}
+        left = []
+        for kind, made in sorted(self.created, key=lambda c: order[c[0]]):
+            try:
+                status = self.send('DELETE', '/delete-%s/%s'
+                                   % (kind, made)).status_code
+            except requests.RequestException:
+                status = None
+            if status not in (200, 204):
+                left.append((kind, made, status))
+        return left
+
+
+def placeholder_llm(**extra):
+    return dict({'start_speaker': 'user', 'begin_message': '',
+                 'general_prompt': 'End the call.',
+                 'general_tools': [{'type': 'end_call', 'name': 'end_call',
+                                    'description': 'End the call.'}],
+                 'knowledge_base_ids': []}, **extra)
+
+
+def clean_agent(llm_id, voice_id, **extra):
+    from r6.actions.voice.retell import WEBHOOK_PATH
+    return dict({'agent_name': 'Preflight check (delete me)',
+                 'response_engine': {'type': 'retell-llm', 'llm_id': llm_id},
+                 'voice_id': voice_id,
+                 'webhook_url': BASE + WEBHOOK_PATH,
+                 'webhook_events': ['call_ended', 'call_analyzed'],
+                 'contact_memory_config': {'enable_read': False,
+                                           'enable_update': False},
+                 'data_storage_setting': 'basic_attributes_only',
+                 'opt_in_signed_url': True,
+                 'signed_url_expiration_ms': 60000,
+                 'max_call_duration_ms': 600000}, **extra)
+
+
+TOOL_REASON = 'the agent LLM has a tool beyond end_call'
+#: name -> (which object, its settings, the one reason preflight must give).
+#: Contact memory's update flag needs stored data, so that row stores
+#: everything and expects that refusal too.
+CASES = {
+    'session tools': ('agent', {'post_session_tools': [{
+        'type': 'custom', 'name': 'check', 'url': BASE + '/tool',
+        'description': 'Never runs.'}]},
+        ['the agent has session tools attached']),
+    'contact memory read': ('agent', {'contact_memory_config': {
+        'enable_read': True, 'enable_update': False}},
+        ['the agent does not have contact memory explicitly off']),
+    'contact memory update': ('agent', {
+        'data_storage_setting': 'everything',
+        'contact_memory_config': {'enable_read': False,
+                                  'enable_update': True}},
+        ['the agent does not have contact memory explicitly off',
+         'the agent may keep transcripts and recordings']),
+    'handbook': ('agent', {'handbook_config': {'conversational': {}}},
+                 ['the agent adds provider prompt text or rewrites what it '
+                  'says (handbook, expressive or colloquial mode)']),
+    'expressive mode': ('agent', {'enable_expressive_mode': True},
+                        ['the agent adds provider prompt text or rewrites '
+                         'what it says (handbook, expressive or colloquial '
+                         'mode)']),
+    'colloquial mode': ('agent', {'enable_colloquial_model': True},
+                        ['the agent adds provider prompt text or rewrites '
+                         'what it says (handbook, expressive or colloquial '
+                         'mode)']),
+    'storage: everything': ('agent', {'data_storage_setting': 'everything'},
+                            ['the agent may keep transcripts and '
+                             'recordings']),
+    'storage: except PII': ('agent', {
+        'data_storage_setting': 'everything_except_pii'},
+        ['the agent may keep transcripts and recordings']),
+    'storage: unset': ('agent', {'data_storage_setting': None},
+                       ['the agent may keep transcripts and recordings']),
+    'signed links off': ('agent', {'opt_in_signed_url': False},
+                         ['the agent does not sign its recording links']),
+    'signed links unset': ('agent', {'opt_in_signed_url': None},
+                           ['the agent does not sign its recording links']),
+    'webhook elsewhere': ('agent', {
+        'webhook_url': BASE + '/r6/actions/callback/retell'},
+        ["the agent webhook is not this server's voice callback"]),
+    'webhook events': ('agent', {'webhook_events': ['call_ended']},
+                       ['the agent webhook does not receive call_analyzed']),
+    'knowledge base': ('llm', {'knowledge_base_ids': ['@kb']},
+                       ['the agent LLM has a knowledge base attached']),
+    'MCP server': ('llm', {'mcps': [{'name': 'check',
+                                     'url': BASE + '/mcp'}]},
+                   ['the agent LLM has MCP servers or states']),
+    'states': ('llm', {'states': [{'name': 'only',
+                                   'state_prompt': 'End the call.'}],
+                       'starting_state': 'only'},
+               ['the agent LLM has MCP servers or states']),
+    'keypad tool': ('llm', {'general_tools': [
+        {'type': 'end_call', 'name': 'end_call', 'description': 'End.'},
+        {'type': 'press_digit', 'name': 'press_digit',
+         'description': 'Press a digit.'}]}, [TOOL_REASON]),
+}
+
+
+def _without_unset(body):
+    """A None in a case means: leave the setting out."""
+    return {k: v for k, v in body.items() if v is not None}
+
+
+def preflight(agent_id):
+    from r6.actions.voice.retell import RetellVoiceProvider
+    os.environ['RETELL_AGENT_ID'] = agent_id
+    return RetellVoiceProvider().preflight()
+
+
+#: Values Retell makes up, replaced in a saved fixture.
+_SCRUB = {'agent_id': 'agent_fixture', 'llm_id': 'llm_stored',
+          'last_modification_timestamp': 1765650000000,
+          'agent_name': 'Delegated calls (staging)'}
+
+
+def scrub(body):
+    """A response fit to commit: our ids and times fixed, and any string we
+    did not send replaced."""
+    out = {}
+    for key, value in body.items():
+        if key in _SCRUB:
+            out[key] = _SCRUB[key]
+        elif key == 'response_engine' and isinstance(value, dict):
+            out[key] = dict(value, llm_id='llm_stored')
+        elif isinstance(value, str) and key not in (
+                'webhook_url', 'data_storage_setting', 'voice_id',
+                'general_prompt', 'begin_message', 'start_speaker',
+                'language'):
+            out[key] = 'scrubbed'
+        else:
+            out[key] = value
+    return out
+
+
+def run(retell, voice_id, save_fixtures):
+    results = {}
+    llm_id, status = retell.create('retell-llm', placeholder_llm())
+    if llm_id is None:
+        print('placeholder LLM: NOT CHECKED (HTTP %s)' % status)
+        return False
+    agent_id, status = retell.create('agent', clean_agent(llm_id, voice_id))
+    if agent_id is None:
+        print('clean agent: NOT CHECKED (HTTP %s)' % status)
+        return False
+    agent, llm = retell.read('agent', agent_id), retell.read('retell-llm',
+                                                               llm_id)
+    found = preflight(agent_id)
+    results['clean agent'] = found == []
+    print('clean agent: %s' % ('PASS' if found == [] else
+                               'FAIL, refused: %s' % '; '.join(found)))
+    if agent and llm:
+        documented = json.loads((ROOT / 'tests/fixtures/retell/'
+                                 'documented_fields.json').read_text())
+        for read, schema, kind in ((agent, 'AgentResponse', 'agent'),
+                                   (llm, 'RetellLLMResponse', 'LLM')):
+            unknown = sorted(set(read) - set(documented[schema]['fields']))
+            if unknown:
+                print('%s fields not in the recorded schema: %s'
+                      % (kind, ', '.join(unknown)))
+        if save_fixtures:
+            fixtures = ROOT / 'tests' / 'fixtures' / 'retell'
+            for file, body in (('get_agent.json', agent),
+                               ('get_retell_llm.json', llm)):
+                (fixtures / file).write_text(
+                    json.dumps(scrub(body), indent=2) + '\n')
+            print('fixtures saved: get_agent.json, get_retell_llm.json')
+
+    kb_id = None
+    for name, (target, settings, expected) in CASES.items():
+        if '@kb' in json.dumps(settings):
+            if kb_id is None:
+                kb_id, status = retell.create('knowledge-base', {
+                    'knowledge_base_name': 'Preflight check (delete me)'})
+            if kb_id is None:
+                print('%s: NOT CHECKED (HTTP %s)' % (name, status))
+                results[name] = False
+                continue
+            settings = json.loads(json.dumps(settings).replace('@kb', kb_id))
+        case_llm = llm_id
+        if target == 'llm':
+            case_llm, status = retell.create(
+                'retell-llm', _without_unset(placeholder_llm(**settings)))
+            settings = {}
+        made = None
+        if case_llm is not None:
+            made, status = retell.create('agent', _without_unset(
+                clean_agent(case_llm, voice_id, **settings)))
+        if made is None:
+            print('%s: NOT CHECKED (HTTP %s)' % (name, status))
+            results[name] = False
+            continue
+        found = preflight(made)
+        results[name] = found == expected
+        print('%s: %s' % (name, 'PASS' if found == expected else
+                          'FAIL, got: %s' % ('; '.join(found) or 'nothing')))
+    return all(results.values())
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--voice-id', required=True,
+                        help='a voice_id from list-voices')
+    parser.add_argument('--save-fixtures', action='store_true')
+    args = parser.parse_args(argv)
+    key = os.environ.get('RETELL_API_KEY', '')
+    if not key:
+        print('RETELL_API_KEY is not set')
+        return 1
+    os.environ.update(PUBLIC_BASE_URL=BASE, RETELL_FROM_NUMBER=FROM_NUMBER)
+    retell = Retell(key)
+    ok = False
+    try:
+        ok = run(retell, args.voice_id, args.save_fixtures)
+    finally:
+        left = retell.delete_all()
+        for kind, made, status in left:
+            print('NOT DELETED, delete by hand: %s %s (HTTP %s)'
+                  % (kind, made, status))
+        print('created %d, deleted %d' % (len(retell.created),
+                                         len(retell.created) - len(left)))
+    return 0 if ok and not left else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

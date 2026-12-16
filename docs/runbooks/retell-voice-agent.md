@@ -45,13 +45,16 @@ the script until it is deleted.
 1. Retell cannot take a whole prompt in the call request. Its per-call
    override reaches the first message, not the prompt. So the adapter
    creates one Retell LLM per call (`POST /create-retell-llm`) holding the
-   sealed prompt and first message verbatim, with only `end_call` and
-   `press_digit`, no knowledge base, and `start_speaker: user`.
+   sealed prompt and first message verbatim, with only `end_call`, no
+   knowledge base, and `start_speaker: user`. There is no keypad tool: the
+   sealed rules end the call at a phone menu. Its id is logged at INFO
+   (`retell LLM created: llm_id=... attempt=...`) before the call goes out.
+   The first message must say the call is recorded, or nothing is sent.
 2. It then calls `POST /v2/create-phone-call` with the configured agent
    (`override_agent_id`) and the new LLM as its response engine, the call's
    time limit, the fixed voicemail message and the extraction fields. The
-   action, attempt and tenant ids travel as `metadata`. No dynamic variables
-   are sent.
+   action, attempt and tenant ids, and the LLM's id, travel as `metadata`.
+   No dynamic variables are sent.
 3. Retell reports `call_analyzed` to the agent's webhook URL. The engine
    verifies `X-Retell-Signature` with `RETELL_API_KEY`
    ([format](https://docs.retellai.com/features/secure-webhook)).
@@ -62,19 +65,61 @@ retried like any other refusal. The docs do not give the interval, or say
 whether a retry is signed afresh. One sent with the first timestamp after 5
 minutes is refused here; reconcile then asks for the call.
 
-A per-call LLM is deleted only when Retell refuses the call. After a call is
-placed it stays: delete it by hand (`DELETE /delete-retell-llm/<llm_id>`)
-until that is automated (#1259).
+## Deleting the per-call LLM
+
+The per-call LLM holds the script, with the person's preferred name and
+callback number. The adapter deletes it (`DELETE /delete-retell-llm/<id>`):
+
+- at once, when Retell answers the call request with a refusal (400, 401, 402,
+  422 or 429), since no call can be using it;
+- when a signed `call_analyzed` report arrives, after the call is recorded,
+  even if the report is then refused (the action purged, the ref not yet
+  stored, another tenant): the call is over either way;
+- when reconcile finds the call over and get-call still names the LLM in
+  `metadata`.
+
+It never deletes one while the call may be live: Retell's docs do not say
+whether a running call needs it. A failed delete is logged with the id only
+(`retell LLM not deleted: llm_id=... HTTP ...`) and changes nothing else.
+Retell refuses to delete an LLM an agent still uses, so the agent's
+placeholder cannot be deleted this way.
+
+**What can still leave one behind:**
+
+- the LLM create timed out or answered without a usable id
+  (`retell LLM create unanswered`, `... gave no usable id`): it may exist,
+  and its id is not known;
+- the call request failed in a way that may have dialled (a timeout, a 5xx,
+  an unreadable answer), and Retell in fact placed no call, so no report ever
+  comes;
+- the process stopped between creating the LLM and placing the call;
+- no signed `call_analyzed` ever arrives (every retry lost or refused as
+  unverified), and reconcile cannot name the LLM because the action has no
+  stored ref or get-call no longer returns `metadata`;
+- the delete request failed.
+
+**How to find them.** Every per-call LLM's id is in an INFO log line. To list
+what Retell holds, with each id and its age and nothing else:
+
+```sh
+curl -sS 'https://api.retellai.com/v2/list-retell-llms?limit=1000' \
+  -H "Authorization: Bearer $RETELL_API_KEY" \
+  | jq -r '.items[] | "\(.llm_id) \(.last_modification_timestamp)"'
+```
+
+Every one except the agent's placeholder (`response_engine.llm_id` in
+get-agent) is a per-call LLM. Delete one only if it is more than a day old,
+so no call can be using it.
 
 ## Settings
 
 | Variable | Value |
 |---|---|
 | `VOICE_PROVIDER` | `retell` |
-| `RETELL_API_KEY` | The workspace API key that carries the **webhook** badge. Retell signs webhooks with it, so it is also the verification secret. Rotating it rotates both. |
+| `RETELL_API_KEY` | The workspace API key that carries the **webhook** badge. Retell signs webhooks with it, so it is also the verification secret. Rotating it rotates both. **If it leaks**, the holder can forge a call report for any tenant whose action id and call id they know, and can use the whole Retell API as us: place calls from our number, read any call Retell still holds, change or delete the agent. Rotate it on any suspicion, then rerun the checks below. |
 | `RETELL_AGENT_ID` | The agent created below |
 | `RETELL_FROM_NUMBER` | The Retell number calls come from, E.164 |
-| `PUBLIC_BASE_URL` | This environment's public URL. The agent's webhook must sit under it. |
+| `PUBLIC_BASE_URL` | This environment's public URL. The agent's webhook must be exactly `$PUBLIC_BASE_URL/r6/actions/voice-callback/retell`. |
 
 ## Create the agent (once per environment)
 
@@ -133,13 +178,44 @@ and its stored LLM (`GET /get-retell-llm/<llm_id>`). It refuses to call if:
 - the agent's contact memory is not explicitly off, read and update both;
 - the agent has a handbook entry, expressive mode or colloquial mode on, which
   add prompt text or rewrite what is said;
-- the agent's webhook URL is not under `PUBLIC_BASE_URL`, or excludes
-  `call_analyzed`;
-- the stored LLM has a knowledge base, an MCP server, states, or a tool
-  other than `end_call` and `press_digit`.
+- the agent's webhook URL is not exactly this server's voice callback, or
+  its events exclude `call_analyzed`;
+- the stored LLM has a knowledge base, an MCP server, states, or any tool but
+  `end_call`;
+- either response lacks a field Retell's schema says is always returned
+  (`agent_id`, `version`, `last_modification_timestamp`; for the LLM,
+  `llm_id` and `last_modification_timestamp`).
 
 Apart from contact memory, storage and signed links, where the default is
 unsafe, an absent field reads as unset: Retell's schema makes them optional.
+Each field name is taken from Retell's OpenAPI file and SDK types, and
+`tests/fixtures/retell/documented_fields.json` records which revision.
+
+A refused call logs only `preflight_failed`. To see the reasons, run this
+where the settings are set (it reads the agent and LLM, and places nothing):
+
+```sh
+uv run python -c "from r6.actions.voice.retell import RetellVoiceProvider as R; print(*(R().preflight() or ['ok']), sep='\n')"
+```
+
+## The no-dial check (before the first supervised call)
+
+`scripts/retell_preflight_check.py` checks preflight against the real API
+without placing a call. It creates a placeholder LLM and agent as the steps
+below do, runs preflight on them, then for each refused setting creates
+another agent or LLM with only that setting turned on and checks preflight
+refuses it with the expected reason. It deletes everything it created, and
+can save the clean responses, scrubbed, as the test fixtures. It reads the
+key from the environment and prints no key and no account data: only the
+names of the settings and pass or fail.
+
+```sh
+read -rs RETELL_API_KEY && export RETELL_API_KEY
+uv run python scripts/retell_preflight_check.py --voice-id <a voice from list-voices> [--save-fixtures]
+```
+
+It only creates, reads and deletes agents, LLMs and one knowledge base; it
+refuses any other request, so it cannot place a call.
 
 ## Check on the first supervised call
 
