@@ -8,8 +8,186 @@ scrubbed, by scripts/retell_preflight_check.py against the real account on
 create_retell_llm.json, are written from Retell's published API schema; no
 call has been placed to record them.
 
-The mutations each test catches are the table in the description of #1252,
-which added this file. They are not listed again here, so there is one list.
+MUTATION, each run against the committed tree, then the first test that
+fails (rows whose first catching test is in another file name it):
+  preflight: engine unreadable
+      -> test_preflight_refuses_a_response_missing_what_is_always_sent
+  preflight: another engine type with an llm_id
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: engine dict guard
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: pre_session_tools
+      -> test_preflight_reads_only_documented_fields
+  preflight: post_session_tools
+      -> test_preflight_reads_only_documented_fields
+  preflight: absent memory config is fine
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: memory read unchecked
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: memory update unchecked
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: absent memory key is fine
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: expressive mode
+      -> test_preflight_reads_only_documented_fields
+  preflight: colloquial mode
+      -> test_preflight_reads_only_documented_fields
+  preflight: handbook wrong type
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: handbook entries ignored
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: empty handbook entry is off
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: events unchecked
+      -> test_preflight_webhook_events
+  preflight: events wrong type
+      -> test_preflight_webhook_events
+  preflight: unset events refused
+      -> test_preflight_webhook_events
+  preflight: knowledge base
+      -> test_preflight_reads_only_documented_fields
+  preflight: MCP half
+      -> test_preflight_reads_only_documented_fields
+  preflight: states half
+      -> test_preflight_reads_only_documented_fields
+  preflight: tools wrong type
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: tool entry wrong type
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: missing setting not refused
+      -> test_preflight_fails_closed_without_a_setting
+  preflight: PUBLIC_BASE_URL not required
+      -> test_preflight_fails_closed_without_a_setting
+  outcome type with no analysis type
+      -> test_a_call_step_failure_is_unknown
+  storage: setting unchecked
+      -> test_preflight_reads_only_documented_fields
+  storage: unset setting allowed
+      -> test_preflight_refuses_with_one_reason_per_branch
+  storage: PII-scrubbed setting allowed
+      -> test_preflight_refuses_with_one_reason_per_branch
+  storage: signed links unchecked
+      -> test_preflight_reads_only_documented_fields
+  storage: unset signed links allowed
+      -> test_preflight_refuses_with_one_reason_per_branch
+  storage: any truthy value signs links
+      -> test_preflight_refuses_with_one_reason_per_branch
+  reconcile: missing reason reads as never connected
+      -> test_disconnection_reasons_map_to_dispositions
+  preflight: webhook only under PUBLIC_BASE_URL
+      -> test_preflight_refuses_a_webhook_that_is_not_the_callback
+  preflight: webhook unchecked
+      -> test_preflight_refuses_a_webhook_that_is_not_the_callback
+  preflight: keypad tool allowed
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: agent's always-returned fields unchecked
+      -> test_preflight_refuses_a_response_missing_what_is_always_sent
+  preflight: LLM's always-returned fields unchecked
+      -> test_preflight_refuses_a_response_missing_what_is_always_sent
+  recording notice unchecked
+      -> test_a_first_message_that_does_not_say_recorded_is_refused
+  prompt sent as a dynamic variable
+      -> test_place_call_sends_only_the_sealed_fields
+  tenant dropped by the adapter
+      -> test_place_call_sends_only_the_sealed_fields
+  llm_id left out of the metadata
+      -> test_place_call_sends_only_the_sealed_fields
+  LLM id shape unchecked
+      -> test_an_llm_id_that_is_not_an_id_dials_nothing
+  LLM id not logged before the call
+      -> test_the_llm_id_is_logged_before_the_call_goes_out
+  404 and 409 read as refusals
+      -> test_a_refused_call_is_classified
+  other answers read as not placed
+      -> test_a_refused_call_is_classified
+  call transport errors keep their class
+      -> test_a_call_step_failure_is_unknown
+  refused call keeps its LLM
+      -> test_a_refused_call_is_classified
+  LLM deleted when the call may be live
+      -> test_a_refused_call_is_classified
+  release: id unchecked
+      -> test_release_sends_nothing_for_an_id_that_is_not_an_id
+  release: transport failure raises
+      -> test_a_release_that_times_out_is_logged_not_raised
+  release: failure not logged
+      -> test_a_failed_release_logs_the_id_only
+  reconcile: over call keeps its script
+      -> test_reconcile_after_deletion_goes_to_a_person
+  reconcile: recorded call keeps its script
+      -> test_reconcile_after_deletion_goes_to_a_person
+  release named before the call is over
+      -> test_a_running_call_releases_nothing
+  call_ended releases
+      -> test_only_a_finished_call_names_what_to_release
+  call_ended is terminal
+      -> test_call_analyzed_is_the_terminal_event
+  fetch: a running call is over
+      -> test_a_running_call_releases_nothing
+  fetch: terminal with nothing said
+      -> test_fetch_call_reads_get_call_for_reconcile
+  fetch: never-connected needs words
+      -> test_reconcile_fails_a_call_that_never_connected_after_deletion
+  fetch: empty answers count as said
+      -> test_reconcile_after_deletion_goes_to_a_person
+  parse: shape unchecked
+      -> test_a_malformed_body_raises_value_error
+  parse: deep nesting escapes
+      -> test_a_malformed_body_raises_value_error
+  parse: time range unchecked
+      -> test_a_malformed_body_raises_value_error
+  parse: llm_id type unchecked
+      -> test_a_malformed_body_raises_value_error
+  fetch_call: malformed body raises
+      -> test_fetch_call_reads_get_call_for_reconcile
+  hangup is always a person
+      -> test_a_hangup_is_human_only_if_the_call_says_a_person_answered
+  hangup on voicemail is a person
+      -> test_disconnection_reasons_map_to_dispositions
+  opening stops saying recorded
+      -> test_the_rails_call_resolves_by_its_own_signed_webhook
+  release: long timeout
+      -> test_the_rails_call_resolves_by_its_own_signed_webhook
+  release: 200 read as not deleted
+      -> test_a_delete_that_answers_200_or_204_deleted
+  preflight: stored prompt and greeting unchecked
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: greeting unchecked
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: voice_prompt unchecked
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: reads the latest LLM, not the agent's
+      -> test_preflight_passes_a_clean_agent
+  {{ in sealed text allowed
+      -> test_a_variable_in_sealed_text_is_refused_before_any_request
+  tenant dropped by the executor
+      -> test_the_rails_call_resolves_by_its_own_signed_webhook
+  tenant read from the wrong key
+      -> test_the_rails_call_resolves_by_its_own_signed_webhook
+  tenant read from outside metadata
+      -> test_the_rails_call_resolves_by_its_own_signed_webhook
+  quote fields not asked for
+      -> test_the_analysis_schema_carries_a_quote_for_every_field
+  LLM create timeout reads as may-have-dialled
+      -> test_a_timed_out_llm_create_is_never_sent
+  signature: timestamp length unbounded
+      -> test_an_oversized_timestamp_is_a_bad_signature
+  signature: timestamp not signed
+      -> test_a_signed_malformed_body_is_an_audited_400
+  signature: tolerance removed
+      -> test_verify_webhook_refuses_a_time_outside_the_window
+  signature: future timestamps allowed
+      -> test_verify_webhook_refuses_a_time_outside_the_window
+  signature: plain ==
+      -> test_verify_webhook_compares_in_constant_time
+  signature: no key still verifies
+      -> test_verify_webhook_refuses_everything_without_a_key
+  signature: wrong header
+      -> test_a_signed_malformed_body_is_an_audited_400
+  mid-call error reads as never connected
+      -> test_disconnection_reasons_map_to_dispositions
+  ids not escaped in paths
+      -> test_a_ref_cannot_change_the_path_it_is_read_from
 """
 import copy
 import hashlib
@@ -27,7 +205,8 @@ from models import db
 from r6.actions import voice
 from r6.actions.call_records import CallRecord
 from r6.actions.models import ProposedAction
-from r6.actions.playbooks import OUTCOME_TYPES, load_all, outcome_schema, render
+from r6.actions.playbooks import (OUTCOME_TYPES, load_all, outcome_schema,
+                                  render)
 from r6.actions.rails import _ProviderTransportError, delegated_call
 from r6.actions.registry import _REGISTRY
 from r6.actions.voice import retell

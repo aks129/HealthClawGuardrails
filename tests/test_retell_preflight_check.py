@@ -3,18 +3,42 @@ needs the owner's permission and a key; this proves the script's own logic:
 what it sends, what it deletes and what it prints.
 
 MUTATION, each run against the committed tree:
-  let ALLOWED match create-phone-call
+  check: may place a call
       -> test_it_cannot_place_a_call
-  skip delete_all on a failed run
-      -> test_everything_it_creates_is_deleted_even_on_failure
-  print the key
+  check: nothing deleted
+      -> test_a_dry_run_sends_nothing_and_lists_every_request
+  check: prints the key
       -> test_it_prints_no_key_and_no_account_data
-  restore no setting at the end
+  check: a refusal that is not one passes
+      -> test_a_dry_run_sends_nothing_and_lists_every_request
+  check: fixtures not scrubbed
+      -> test_saved_fixtures_are_scrubbed
+  check: environment not put back
       -> test_it_puts_the_environment_back
-  run every case despite --only
-      -> test_only_runs_just_the_named_cases
-  attach the knowledge base before it has indexed
+  check: reads and deletes what it did not create
+      -> test_it_reads_and_deletes_only_what_it_created
+  check: real run unguarded
+      -> test_every_request_of_a_real_run_passes_the_check
+  check: dry run sends
+      -> test_a_dry_run_sends_nothing_and_lists_every_request
+  check: --only ignored
+      -> test_a_refused_create_says_why
+  check: knowledge base attached before indexing
+      -> test_a_knowledge_base_that_never_indexes_is_not_checked
+  check: knowledge base sent empty
       -> test_the_knowledge_base_has_content_and_is_indexed_first
+  check: MCP on an unresolvable host
+      -> test_the_mcp_case_names_a_public_reserved_host
+  check: unknown --only name accepted
+      -> test_only_refuses_a_name_it_does_not_know
+  check: scrub only the top level
+      -> test_saved_fixtures_are_scrubbed
+  check: list strings kept
+      -> test_saved_fixtures_are_scrubbed
+  check: a failed read-back passes a fixture run
+      -> test_a_failed_read_back_is_said_and_fails_a_fixture_run
+  check: MCP id dropped
+      -> test_the_mcp_case_names_a_public_reserved_host
 """
 import copy
 import importlib.util

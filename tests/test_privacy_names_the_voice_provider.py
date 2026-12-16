@@ -6,12 +6,16 @@ parameter fails here until the page covers it. What an adapter sends beyond
 these parameters is not seen.
 
 MUTATION, each run against the committed tree:
-  drop the Retell entry from privacy.html section 5
-      -> test_section_5_says_what_a_call_sends
-  add a parameter to VoiceProvider.place_call
-      -> test_section_5_says_what_a_call_sends
-  drop call_records from the purge list
+  privacy: transcripts not purged
       -> test_section_4_says_deleting_the_space_deletes_calls
+  privacy: section 4 sentence dropped
+      -> test_section_4_says_deleting_the_space_deletes_calls
+  privacy: audit sentence dropped
+      -> test_section_4_says_deleting_the_space_deletes_calls
+  privacy: Retell entry dropped
+      -> test_section_5_says_what_a_call_sends
+  privacy: a new place_call parameter
+      -> test_section_5_says_what_a_call_sends
 """
 import inspect
 from pathlib import Path
