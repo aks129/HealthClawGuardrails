@@ -25,19 +25,21 @@ literal text, so a value that looks like a placeholder stays literal.
 Checked is not screened: a stated Rx number is any 4 to 20 letters, digits
 and hyphens, and the builder's red-flag screen covers what that allows.
 
-An operator may replace two of those texts deployment-wide (the caller
-settings): the greeting that follows the disclosure, and the voicemail
-message. Never the disclosure, which comes first in every opening line,
-and never the call rules. The builder passes the settings in at propose,
-so a plan already proposed keeps the words it was approved with.
+An operator may replace two texts deployment-wide (the caller settings):
+the greeting that follows the disclosure, and the voicemail text that
+follows the voicemail prefix. Never the disclosure, which comes first in
+every opening line, never the voicemail prefix, which says it is an AI
+assistant first in every voicemail, and never the call rules. The builder
+passes the settings in at propose, so a plan already proposed keeps the
+words it was approved with.
 
-What the code enforces on a saved text is its form, not its meaning:
-plain printable characters, a length limit, {name} and {label} once each
-in the greeting, and no braces and no numerals in the voicemail. A
-spelled-out number passes. That the voicemail names no one, no business
-and no reason for the call, and that the greeting does not contradict the
-disclosure, holds for the shipped texts only; for a saved text the
-approval card, which shows both verbatim, is the only check.
+What the code checks on a saved text: plain printable characters, a
+length limit, {name} and {label} once each in the greeting, no braces and
+no numerals in the voicemail, and, in both, none of the phrases in
+_DENIES_AI. That last is a phrase list, not a meaning check: a denial
+worded some other way, a spelled-out number, or a voicemail that names a
+business all pass. The approval card, which shows both texts verbatim, is
+still the last control on what they say.
 """
 from __future__ import annotations
 
@@ -54,10 +56,11 @@ OPENING = ('Hi, this is an AI assistant, and this call is being recorded '
            'and transcribed. '
            "I'm calling on behalf of {name}. Am I speaking with {label}?")
 
-#: Spoken by the provider when it reaches voicemail, unless the operator
-#: saved another. This one has no name, no number, no business and no
-#: reason for the call: a voicemail is heard by whoever plays it back. A
-#: saved one is held to its form only (see the module docstring).
+#: Spoken by the provider when it reaches voicemail. Its first sentence is
+#: a fixed prefix; the rest is the operator's to replace. As shipped it has
+#: no name, no number, no business and no reason for the call: a voicemail
+#: is heard by whoever plays it back. A saved text is held to the checks in
+#: the module docstring only.
 VOICEMAIL_MESSAGE = ('Hello, this is an AI assistant. Sorry we missed you. '
                      'Goodbye.')
 
@@ -136,14 +139,67 @@ if not OPENING.endswith(' ' + DEFAULT_GREETING_BODY):
     raise RuntimeError('OPENING must end with the default greeting')
 #: The AI disclosure and the recording notice. Always first; fixed.
 DISCLOSURE = OPENING[:-len(DEFAULT_GREETING_BODY) - 1]
+#: The voicemail as shipped after its prefix, and the one used while
+#: nothing is saved.
+DEFAULT_VOICEMAIL_BODY = 'Sorry we missed you. Goodbye.'
+if not VOICEMAIL_MESSAGE.endswith(' ' + DEFAULT_VOICEMAIL_BODY):
+    raise RuntimeError('VOICEMAIL_MESSAGE must end with the default body')
+#: Says it is an AI assistant. First in every voicemail; fixed.
+VOICEMAIL_PREFIX = VOICEMAIL_MESSAGE[:-len(DEFAULT_VOICEMAIL_BODY) - 1]
 GREETING_MAX = 200
 VOICEMAIL_MAX = 200
 _PLACEHOLDERS = ('{name}', '{label}')
 
+#: Phrases that deny being an AI or claim to be human. A phrase list, not a
+#: meaning check: see the module docstring. Matched by _denies_ai.
+_DENIES_AI = ('not an ai', 'not a robot', 'not automated', 'not a machine',
+              'not a bot', 'real person', 'live person', 'human being',
+              'a human', 'i am a person', "i'm a person", 'this is a person',
+              'not an assistant')
+
+
+def _letters(text):
+    """(letters, breaks) for text: its letters and digits, NFKC-folded,
+    case-folded and stripped of combining marks, run together; and the
+    positions in that run where the text had anything else between two of
+    them (or began or ended). Spacing and punctuation become breaks, so
+    'n.o.t a-n  A I' and 'not an AI' read the same."""
+    text = unicodedata.normalize('NFKC', text).casefold()
+    text = unicodedata.normalize('NFKD', text)
+    letters, breaks = [], {0}
+    for ch in text:
+        kind = unicodedata.category(ch)[0]
+        if kind == 'M':
+            continue
+        if kind in 'LN':
+            letters.append(ch)
+        else:
+            breaks.add(len(letters))
+    breaks.add(len(letters))
+    return ''.join(letters), breaks
+
+
+_DENIAL_RUNS = tuple(_letters(phrase)[0] for phrase in _DENIES_AI)
+
+
+def _denies_ai(text):
+    """True if text holds a phrase from _DENIES_AI, starting and ending
+    where the text has a break, so 'a humane' and 'personal' do not count
+    and 'not-an-A.I.' does."""
+    run, breaks = _letters(text)
+    for phrase in _DENIAL_RUNS:
+        start = run.find(phrase)
+        while start != -1:
+            if start in breaks and start + len(phrase) in breaks:
+                return True
+            start = run.find(phrase, start + 1)
+    return False
+
 
 #: Symbols (categories N, P, S) that render as blank space. The plain-text
 #: rule admits those categories, so these are named: Braille pattern blank,
-#: and the musical null notehead. Listed, not inferred: this is the known set, not a proof.
+#: and the musical null notehead. Listed, not inferred: the known set, not
+#: a proof.
 _BLANK_SYMBOLS = frozenset([0x2800, 0x1D159])
 
 
@@ -179,13 +235,15 @@ def greeting_body_error(value):
         rest = rest.replace(placeholder, '')
     if '{' in rest or '}' in rest:
         return 'placeholders'
+    if _denies_ai(rest):
+        return 'denies_ai'
     return None
 
 
 def voicemail_message_error(value):
-    """None, or the code for why value cannot be left on a voicemail. No
-    braces and no numerals of any script. A number spelled out in words
-    passes; this is a check on form, not on meaning."""
+    """None, or the code for why value cannot follow the voicemail
+    prefix. No braces, no numerals of any script, and no phrase from
+    _DENIES_AI. A number spelled out in words passes."""
     code = _plain_text_error(value, VOICEMAIL_MAX)
     if code is not None:
         return code
@@ -193,7 +251,18 @@ def voicemail_message_error(value):
         return 'braces'
     if any(ch.isnumeric() for ch in value):
         return 'digits'
+    if _denies_ai(value):
+        return 'denies_ai'
     return None
+
+
+def voicemail_line(voicemail_message):
+    """The voicemail prefix, then the operator's text. RenderError for a
+    text the settings rule refuses."""
+    if voicemail_message_error(voicemail_message) is not None:
+        raise RenderError('voicemail_message is not valid')
+    return (VOICEMAIL_PREFIX + ' '
+            + unicodedata.normalize('NFC', voicemail_message))
 
 
 def opening_line(greeting_body, *, name, label):
@@ -319,7 +388,7 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
                        stated: Mapping[str, str] | None = None,
                        record: Mapping[str, str] | None = None,
                        greeting_body: str = DEFAULT_GREETING_BODY,
-                       voicemail_message: str = VOICEMAIL_MESSAGE
+                       voicemail_message: str = DEFAULT_VOICEMAIL_BODY
                        ) -> CallScript:
     """The script for one call.
 
@@ -330,6 +399,8 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
     the terminology service by code, never from a record's own text.
     greeting_body and voicemail_message are the caller settings, read by
     the builder at propose only; the defaults are the shipped texts.
+    voicemail_message is the text after VOICEMAIL_PREFIX; the script's
+    voicemail_message is the whole line.
     """
     stated, record = stated or {}, record or {}
     if callee_kind not in playbook.callee_kinds:
@@ -344,8 +415,7 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
                               'profile')] + [d for d, _ in slots]
 
     first = opening_line(greeting_body, name=name, label=label)
-    if voicemail_message_error(voicemail_message) is not None:
-        raise RenderError('voicemail_message is not valid')
+    voicemail = voicemail_line(voicemail_message)
     request = _fill(playbook.request_template,
                     {d.slot: spoken for d, spoken in slots})
     # The callback number is not a fact to offer: it is given once, in the
@@ -370,6 +440,6 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
     ))
     return CallScript(
         playbook.id, playbook.version, first, prompt,
-        unicodedata.normalize('NFC', voicemail_message),
+        voicemail,
         tuple(disclosures), tuple(c.id for c in playbook.commitments),
         tuple(outcome_field_names(outcome_schema(playbook))))

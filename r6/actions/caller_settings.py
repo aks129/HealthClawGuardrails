@@ -1,11 +1,13 @@
 """Caller settings: what the AI caller says, set by the operator.
 
 One row for the whole deployment, not per tenant: the greeting spoken after
-the fixed disclosure, and the message left on a voicemail. No row means the
-shipped texts, so nothing changes until someone saves.
+the fixed disclosure, and the voicemail text left after the fixed voicemail
+prefix. No row means the shipped texts, so nothing changes until someone
+saves.
 
-The disclosure (the AI assistant line and the recording notice) and the call
-rules are not settings. They are shown read-only, from the code constants in
+The disclosure (the AI assistant line and the recording notice), the
+voicemail prefix (the AI assistant line) and the call rules are not
+settings. They are shown read-only, from the code constants in
 r6/actions/playbooks/render.py, which also owns the rules every saved text
 must pass.
 
@@ -39,9 +41,11 @@ from models import db
 from r6.access import audit, audit_unattributed_refusal
 from r6.actions.models import _utcnow
 from r6.actions.playbooks.render import (CALL_RULES, DEFAULT_GREETING_BODY,
-                                         DISCLOSURE, GREETING_MAX,
-                                         VOICEMAIL_MAX, VOICEMAIL_MESSAGE,
+                                         DEFAULT_VOICEMAIL_BODY, DISCLOSURE,
+                                         GREETING_MAX, VOICEMAIL_MAX,
+                                         VOICEMAIL_PREFIX,
                                          greeting_body_error, opening_line,
+                                         voicemail_line,
                                          voicemail_message_error)
 from r6.body_guard import json_body_within_depth
 from r6.internal_auth import internal_secret_presented
@@ -53,7 +57,7 @@ rate_limit_middleware(admin_blueprint)
 
 _ROW_ID = 1
 DEFAULTS = {'greeting_body': DEFAULT_GREETING_BODY,
-            'voicemail_message': VOICEMAIL_MESSAGE}
+            'voicemail_message': DEFAULT_VOICEMAIL_BODY}
 #: Room for every setting name, comma-joined.
 CHANGED_MAX = 64
 _RULES = {'greeting_body': greeting_body_error,
@@ -80,6 +84,8 @@ MESSAGES = {
                     'curly braces.',
     'braces': 'Curly braces are not allowed here.',
     'digits': 'Numbers are not allowed here.',
+    'denies_ai': 'The caller must not deny being an AI or claim to be a '
+                 'person.',
     'unknown_field': 'This request has a field that is not a setting.',
     'invalid_settings': 'The settings must be an object.',
     'invalid_version': 'The version must be the whole number last read.',
@@ -140,7 +146,9 @@ def _view(row):
     return {
         'settings': _effective(row),
         'defaults': dict(DEFAULTS),
-        'fixed': {'disclosure': DISCLOSURE, 'call_rules': CALL_RULES},
+        'fixed': {'disclosure': DISCLOSURE,
+                  'voicemail_prefix': VOICEMAIL_PREFIX,
+                  'call_rules': CALL_RULES},
         'limits': {'greeting_body_max': GREETING_MAX,
                    'voicemail_max': VOICEMAIL_MAX},
         'version': 0 if row is None else row.version,
@@ -221,7 +229,7 @@ def preview_caller_settings():
     return jsonify({
         'first_message': opening_line(settings['greeting_body'],
                                       name=SAMPLE_NAME, label=SAMPLE_LABEL),
-        'voicemail_message': settings['voicemail_message'],
+        'voicemail_message': voicemail_line(settings['voicemail_message']),
     })
 
 

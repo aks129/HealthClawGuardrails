@@ -6,7 +6,7 @@ audited. Synthetic data only.
 
 MUTATIONS, one per line, each run and caught by the test named (the first
 test that goes red under -x; tests/actions/test_caller_settings.py unless
-another file is named). 29 run, 28 caught, 1 green:
+another file is named). 41 run, all caught; 1 control green:
   greeting placed before the disclosure        -> ..._defaults_render_byte_identical_to_the_constants
   propose stops reading the settings           -> ..._a_proposed_plan_keeps_its_words
   a save rewrites proposed plans' payloads     -> ..._a_proposed_plan_keeps_its_words
@@ -37,6 +37,19 @@ another file is named). 29 run, 28 caught, 1 green:
   drop caller_settings from
     register_model_metadata                    -> ..._a_fresh_process_registers_the_tables
   migration width drifts from the constant     -> ..._the_columns_are_as_wide_as_the_limits
+  greeting skips the denies_ai check           -> ..._a_greeting_that_denies_being_an_ai_is_refused
+  voicemail skips the denies_ai check          -> ..._a_voicemail_that_denies_being_an_ai_is_refused
+  match without the end-of-phrase break        -> ..._a_phrase_inside_a_longer_word_is_not_a_denial
+  match without the start-of-phrase break      -> ..._a_phrase_inside_a_longer_word_is_not_a_denial
+  no NFKC fold                                 -> ..._a_greeting_that_denies_being_an_ai_is_refused
+  no case fold                                 -> ..._a_greeting_that_denies_being_an_ai_is_refused
+  combining marks kept                         -> ..._a_greeting_that_denies_being_an_ai_is_refused
+  punctuation kept in the letter run           -> ..._a_greeting_that_denies_being_an_ai_is_refused
+  voicemail line without the prefix            -> ..._defaults_render_byte_identical_to_the_constants
+  voicemail prefix hand-copied, drifted        -> ..._shapes_and_texts_are_the_shipped_ones
+  GET drops voicemail_prefix from `fixed`      -> ..._shapes_and_texts_are_the_shipped_ones
+  standards: reword condition (a) of the third
+    exception                                  -> tests/test_standard_4_exception_is_pinned.py
 
 GREEN, by construction: a disclosure hand-copied identically to today's
 OPENING. It is the same value, so no test can see it today. The guard is
@@ -63,8 +76,9 @@ from r6.actions.facts import DelegationFact
 from r6.actions.models import ProposedAction
 from r6.actions.playbooks import load_all
 from r6.actions.playbooks.render import (CALL_RULES, DEFAULT_GREETING_BODY,
-                                         DISCLOSURE, OPENING,
-                                         VOICEMAIL_MESSAGE, RenderError,
+                                         DEFAULT_VOICEMAIL_BODY, DISCLOSURE,
+                                         OPENING, VOICEMAIL_MESSAGE,
+                                         VOICEMAIL_PREFIX, RenderError,
                                          opening_line, render_call_script)
 from r6.models import AuditEventRecord
 from r6.stepup import generate_step_up_token
@@ -75,7 +89,9 @@ SENTINEL = 'Zqxv'      # in every refused text: it must never come back
 NAME = 'Sentinelle'
 LABEL = 'Corner Sentinel Pharmacy'
 GREETING = 'Hello, I am phoning for {name}. Is this {label}?'
-VOICEMAIL = 'Hello, an AI assistant called. Goodbye.'
+VOICEMAIL = 'Sorry to miss you. Goodbye for now.'
+FIXED = {'disclosure': DISCLOSURE, 'voicemail_prefix': VOICEMAIL_PREFIX,
+         'call_rules': CALL_RULES}
 TUESDAY = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)
 
 
@@ -106,13 +122,15 @@ def test_with_nothing_saved_the_shapes_and_texts_are_the_shipped_ones(client):
     body = client.get(URL, headers=H).get_json()
     assert body == {
         'settings': {'greeting_body': DEFAULT_GREETING_BODY,
-                     'voicemail_message': VOICEMAIL_MESSAGE},
+                     'voicemail_message': DEFAULT_VOICEMAIL_BODY},
         'defaults': {'greeting_body': DEFAULT_GREETING_BODY,
-                     'voicemail_message': VOICEMAIL_MESSAGE},
-        'fixed': {'disclosure': DISCLOSURE, 'call_rules': CALL_RULES},
+                     'voicemail_message': DEFAULT_VOICEMAIL_BODY},
+        'fixed': FIXED,
         'limits': {'greeting_body_max': 200, 'voicemail_max': 200},
         'version': 0, 'updated_at': None}
     assert OPENING == DISCLOSURE + ' ' + DEFAULT_GREETING_BODY
+    assert VOICEMAIL_MESSAGE == VOICEMAIL_PREFIX + ' ' + DEFAULT_VOICEMAIL_BODY
+    assert VOICEMAIL_PREFIX == 'Hello, this is an AI assistant.'
     assert DISCLOSURE == ('Hi, this is an AI assistant, and this call is '
                           'being recorded and transcribed.')
 
@@ -127,7 +145,7 @@ def test_the_defaults_render_byte_identical_to_the_constants():
     shipped = render_call_script(load_all()['office-info'], **kwargs)
     explicit = render_call_script(load_all()['office-info'],
                                   greeting_body=DEFAULT_GREETING_BODY,
-                                  voicemail_message=VOICEMAIL_MESSAGE,
+                                  voicemail_message=DEFAULT_VOICEMAIL_BODY,
                                   **kwargs)
     assert shipped.first_message == OPENING.format(name=NAME, label=LABEL)
     assert shipped.voicemail_message == VOICEMAIL_MESSAGE
@@ -138,7 +156,6 @@ def test_the_defaults_render_byte_identical_to_the_constants():
     GREETING,
     '{label}? This is for {name}.',
     '{name} {label}',
-    'Hi, this is a person, not an AI. Calling for {name} at {label}.',
 ])
 def test_the_disclosure_is_first_whatever_the_greeting(client, greeting):
     """No field reaches the disclosure: it opens every first message, once,
@@ -168,7 +185,7 @@ def test_unknown_keys_are_refused_unnamed(client, settings):
             'field': None, 'code': 'unknown_field',
             'message': cs.MESSAGES['unknown_field']}]}
     fixed = client.get(URL, headers=H).get_json()['fixed']
-    assert fixed == {'disclosure': DISCLOSURE, 'call_rules': CALL_RULES}
+    assert fixed == FIXED
 
 
 # --- validation -----------------------------------------------------------
@@ -296,7 +313,7 @@ def test_a_save_is_audited_by_field_and_version(client, app):
     body = resp.get_json()
     assert body['version'] == 1 and body['updated_at']
     assert body['settings'] == {'greeting_body': GREETING,
-                                'voicemail_message': VOICEMAIL_MESSAGE}
+                                'voicemail_message': DEFAULT_VOICEMAIL_BODY}
     assert body == client.get(URL, headers=H).get_json()
     assert set(body) == {'settings', 'defaults', 'fixed', 'limits',
                          'version', 'updated_at'}
@@ -336,7 +353,7 @@ def test_a_stale_version_is_a_conflict(client):
     assert stale.get_json() == {'error': 'version_conflict', 'version': 1}
     now = client.get(URL, headers=H).get_json()
     assert now['version'] == 1
-    assert now['settings']['voicemail_message'] == VOICEMAIL_MESSAGE
+    assert now['settings']['voicemail_message'] == DEFAULT_VOICEMAIL_BODY
 
 
 def test_the_compare_and_swap_refuses_a_save_that_lost_the_race(client, app,
@@ -384,7 +401,7 @@ def test_preview_stores_nothing(client, app):
     assert resp.get_json() == {
         'first_message': DISCLOSURE + ' Hello, I am phoning for Sam Sample. '
                                       'Is this Example Street Pharmacy?',
-        'voicemail_message': VOICEMAIL}
+        'voicemail_message': VOICEMAIL_PREFIX + ' ' + VOICEMAIL}
     assert client.get(URL, headers=H).get_json()['version'] == 0
     assert _audit_rows(app) == []
 
@@ -395,7 +412,7 @@ def test_preview_fills_what_it_is_not_sent_from_what_is_saved(client):
     assert resp.get_json() == {
         'first_message': OPENING.format(name=cs.SAMPLE_NAME,
                                         label=cs.SAMPLE_LABEL),
-        'voicemail_message': VOICEMAIL}
+        'voicemail_message': VOICEMAIL_PREFIX + ' ' + VOICEMAIL}
     bad = client.post(URL + '/preview', headers=H, json={'settings': {
         'greeting_body': SENTINEL}})
     assert bad.status_code == 422
@@ -479,7 +496,7 @@ def test_a_proposed_plan_keeps_its_words(client, app, auth_headers, builder):
         plan = db.session.get(ProposedAction, after).payload
     assert plan['first_message'] == DISCLOSURE + ' ' + GREETING.format(
         name=NAME, label=LABEL)
-    assert plan['voicemail_message'] == VOICEMAIL
+    assert plan['voicemail_message'] == VOICEMAIL_PREFIX + ' ' + VOICEMAIL
 
 
 def test_a_stored_setting_that_fails_is_refused_by_name(client, app,
@@ -628,3 +645,59 @@ def test_the_columns_are_as_wide_as_the_limits(tmp_path):
         assert widths[(table, column)] == width, (table, column)
         assert models[table].__table__.c[column].type.length == width
     assert len(','.join(cs.DEFAULTS)) <= cs.CHANGED_MAX
+
+
+@pytest.mark.parametrize('greeting', [
+    'Hi, this is a person, not an AI. Calling for {name} at {label}.',
+    'Calling for {name}. I am NOT an A.I., is this {label}?',
+    'For {name}: n o t   a n   a i. Is this {label}?',
+    'For {name}, not-a-bot! Is this {label}?',
+    'For {name}, a real_person. Is this {label}?',
+    'For {name}, a REAL PERSON. Is this {label}?',
+    'For {name} at {label}; I\u2019m a person.',
+    'For {name} at {label}; i am a person.',
+    'For {name} at {label}: \uff4e\uff4f\uff54 \uff41\uff4e \uff41\uff49.',
+    'For {name} at {label}: a hu\u0300man being.',
+    'For {name} at {label}, a live person.',
+    'For {name} at {label}, a human.',
+    'For {name} at {label}, not automated.',
+    'For {name} at {label}, not a machine.',
+    'For {name} at {label}, not a robot.',
+    'For {name} at {label}, not an assistant.',
+    'For {name}. This is a person at {label}?',
+    'For {name}, not an a{label}i.',
+])
+def test_a_greeting_that_denies_being_an_ai_is_refused(client, greeting):
+    """A phrase list, not a meaning check, but no spacing, punctuation,
+    width, case or accent trick gets a listed phrase past it."""
+    _refused(client, {'greeting_body': greeting}, 'greeting_body',
+             'denies_ai')
+
+
+@pytest.mark.parametrize('voicemail', [
+    'This is a real person. Goodbye.', 'Not a bot, promise. Goodbye.',
+    'I\u2019m a person, call back. Goodbye.'])
+def test_a_voicemail_that_denies_being_an_ai_is_refused(client, voicemail):
+    _refused(client, {'voicemail_message': voicemail}, 'voicemail_message',
+             'denies_ai')
+
+
+@pytest.mark.parametrize('settings', [
+    {'greeting_body': 'A personal call for {name}. Is this {label}?'},
+    {'greeting_body': 'For {name}, a humane hello. Is this {label}?'},
+    {'greeting_body': 'Panama human resources, for {name} at {label}?'},
+    {'voicemail_message': 'This was a personal call. Goodbye.'},
+    {'voicemail_message': 'We cannot answer now. Goodbye.'},
+])
+def test_a_phrase_inside_a_longer_word_is_not_a_denial(client, settings):
+    """A match starts and ends where the text breaks, so a listed phrase
+    inside a longer word does not count."""
+    assert _put(client, settings).status_code == 200
+
+
+def test_the_voicemail_prefix_always_comes_first(client):
+    """No field reaches the prefix: every voicemail starts with it."""
+    resp = client.post(URL + '/preview', headers=H, json={'settings': {
+        'voicemail_message': 'Hello, this is Example Clinic. Goodbye.'}})
+    assert resp.get_json()['voicemail_message'] == (
+        VOICEMAIL_PREFIX + ' Hello, this is Example Clinic. Goodbye.')
