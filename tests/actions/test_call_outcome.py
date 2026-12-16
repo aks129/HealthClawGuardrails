@@ -143,7 +143,8 @@ def _outcome(client, fake, extracted, callee):
     # A character that is not read could turn the answer round. Each call
     # has a second, readable turn: the unreadable turn is set aside, so no
     # turn left holds the quote, and the field is not quoted while the call
-    # is evaluated (not no_readable_callee_speech).
+    # is evaluated (not no_readable_callee_speech). The quote row after
+    # them has one turn and an unreadable quote: no_values_extracted.
     (True, 'yes', ['Yes. \u041d\u0435\u0442.', 'Thank you.'], False),
     (True, 'yes', ['Yes \U0001f44e', 'Thank you.'], False),
     (True, 'yes \U0001f44e', 'Yes, we are open.', False),
@@ -200,8 +201,11 @@ def test_bool_quote_must_carry_the_value(client, fake, value, quote, turn,
     turns = turn if isinstance(turn, list) else [turn]
     body = _outcome(client, fake, {'answer_given': value,
                                    'answer_given_quote': quote}, turns)
-    if len(turns) > 1:
-        assert body['evaluation'] == 'evaluated'
+    # Every row reaches the comparison, so none passes by examining
+    # nothing; an unreadable quote is the one way to no_values_extracted.
+    readable = call_outcome._words(quote) is not None
+    assert body['evaluation'] == ('evaluated' if readable
+                                  else 'no_values_extracted')
     assert ('answer_given' in body['quoted']) is quoted
     if quoted:
         assert body['quoted']['answer_given'] is value
@@ -446,7 +450,7 @@ def test_a_number_too_long_to_convert_is_not_quoted(client, fake):
 
 
 def test_a_correction_in_a_later_turn_is_not_seen(client, fake):
-    """Known limit, pinned: only the turn that holds the quote is read. The
+    """Known limit, pinned: only turns that hold the quote are read. The
     caveat in the answer says so."""
     body = _outcome(client, fake, {'answer_time': PM,
                                    'answer_time_quote': 'Tuesday at 3 pm'},
@@ -458,7 +462,7 @@ def test_a_correction_in_a_later_turn_is_not_seen(client, fake):
 def test_an_unreadable_later_turn_is_not_seen(client, fake):
     """Known limit, pinned: an unreadable character refuses the turn that
     holds the quote, but a later turn in another script is set aside
-    without notice, as any later turn is read for nothing."""
+    without notice, as a turn that does not hold the quote is read for nothing."""
     body = _outcome(client, fake, {'answer_time': PM,
                                    'answer_time_quote': 'Tuesday at 3 pm'},
                     ['Tuesday at 3 pm.',
