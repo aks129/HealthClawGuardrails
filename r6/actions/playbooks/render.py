@@ -5,14 +5,15 @@ script out. It reads no record, stores nothing and places no call. The
 builder that calls it renders once, when the call is proposed, and seals the
 result, so the bytes the person approves are the bytes the voice agent gets.
 
-Three texts are constants here, identical for every playbook, and no
-playbook key can reach them (the schema is closed):
-- the opening line, which says it is an AI assistant and that the call is
-  recorded and transcribed before it says anything else, then names the
-  person by the name they asked to be called, then asks who answered;
-- the call rules, which hold every fact back until the business and a person
-  are confirmed;
-- the voicemail message, which names no one and carries no number.
+Three texts are the same for every playbook, and no playbook key can reach
+them (the schema is closed):
+- the opening line. Its first sentence, the disclosure, is a constant: it
+  says it is an AI assistant and that the call is recorded and transcribed
+  before it says anything else. The greeting after it names the person by
+  the name they asked to be called, then asks who answered;
+- the call rules, a constant, which hold every fact back until the business
+  and a person are confirmed;
+- the voicemail message.
 
 The business label, the person's name and the callback number reach the
 prompt only as quoted data, never inside an instruction or a line the agent
@@ -29,6 +30,14 @@ settings): the greeting that follows the disclosure, and the voicemail
 message. Never the disclosure, which comes first in every opening line,
 and never the call rules. The builder passes the settings in at propose,
 so a plan already proposed keeps the words it was approved with.
+
+What the code enforces on a saved text is its form, not its meaning:
+plain printable characters, a length limit, {name} and {label} once each
+in the greeting, and no braces and no numerals in the voicemail. A
+spelled-out number passes. That the voicemail names no one, no business
+and no reason for the call, and that the greeting does not contradict the
+disclosure, holds for the shipped texts only; for a saved text the
+approval card, which shows both verbatim, is the only check.
 """
 from __future__ import annotations
 
@@ -45,9 +54,10 @@ OPENING = ('Hi, this is an AI assistant, and this call is being recorded '
            'and transcribed. '
            "I'm calling on behalf of {name}. Am I speaking with {label}?")
 
-#: Spoken by the provider when it reaches voicemail. No name, no number, no
-#: business and no reason for the call: a voicemail is heard by whoever
-#: plays it back.
+#: Spoken by the provider when it reaches voicemail, unless the operator
+#: saved another. This one has no name, no number, no business and no
+#: reason for the call: a voicemail is heard by whoever plays it back. A
+#: saved one is held to its form only (see the module docstring).
 VOICEMAIL_MESSAGE = ('Hello, this is an AI assistant. Sorry we missed you. '
                      'Goodbye.')
 
@@ -131,10 +141,17 @@ VOICEMAIL_MAX = 200
 _PLACEHOLDERS = ('{name}', '{label}')
 
 
+#: Symbols (categories N, P, S) that render as blank space. The plain-text
+#: rule admits those categories, so these are named: Braille pattern blank,
+#: and the musical null notehead. Listed, not inferred: this is the known set, not a proof.
+_BLANK_SYMBOLS = frozenset([0x2800, 0x1D159])
+
+
 def _plain_text_error(value, limit):
     """None, or why value is not plain printable text of at most limit
-    characters: letters, marks, numbers, punctuation, symbols and the
-    ordinary space, nothing invisible, no line breaks."""
+    code points (of the NFC form): letters, marks, numbers, punctuation,
+    symbols and the ordinary space, no line breaks or tabs, and none of the
+    blank characters listed in _REFUSED_IN_NAMES and _BLANK_SYMBOLS."""
     if not isinstance(value, str) or not value.strip():
         return 'required'
     value = unicodedata.normalize('NFC', value)
@@ -143,7 +160,8 @@ def _plain_text_error(value, limit):
     if value != value.strip(' '):
         return 'surrounding_space'
     if not all((ch == ' ' or unicodedata.category(ch)[0] in 'LMNPS')
-               and ord(ch) not in _REFUSED_IN_NAMES for ch in value):
+               and ord(ch) not in _REFUSED_IN_NAMES
+               and ord(ch) not in _BLANK_SYMBOLS for ch in value):
         return 'invalid_characters'
     return None
 
@@ -166,7 +184,8 @@ def greeting_body_error(value):
 
 def voicemail_message_error(value):
     """None, or the code for why value cannot be left on a voicemail. No
-    braces and no digit of any script, so it cannot carry a number."""
+    braces and no numerals of any script. A number spelled out in words
+    passes; this is a check on form, not on meaning."""
     code = _plain_text_error(value, VOICEMAIL_MAX)
     if code is not None:
         return code

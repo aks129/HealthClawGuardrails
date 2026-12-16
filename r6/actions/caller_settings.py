@@ -54,11 +54,14 @@ rate_limit_middleware(admin_blueprint)
 _ROW_ID = 1
 DEFAULTS = {'greeting_body': DEFAULT_GREETING_BODY,
             'voicemail_message': VOICEMAIL_MESSAGE}
+#: Room for every setting name, comma-joined.
+CHANGED_MAX = 64
 _RULES = {'greeting_body': greeting_body_error,
           'voicemail_message': voicemail_message_error}
 #: An opaque operator account id (such as acct_<hex>). The charset keeps
 #: an email address or a spaced name out of the row.
-_UPDATED_BY = re.compile(r'[A-Za-z0-9._:-]{1,64}')
+UPDATED_BY_MAX = 64
+_UPDATED_BY = re.compile(r'[A-Za-z0-9._:-]{1,%d}' % UPDATED_BY_MAX)
 #: Shown in the preview. Synthetic; never a person's details.
 SAMPLE_NAME = 'Sam Sample'
 SAMPLE_LABEL = 'Example Street Pharmacy'
@@ -94,7 +97,20 @@ class CallerSettings(db.Model):
     greeting_body = db.Column(db.String(GREETING_MAX), nullable=True)
     voicemail_message = db.Column(db.String(VOICEMAIL_MAX), nullable=True)
     updated_at = db.Column(db.DateTime, nullable=False)
-    updated_by = db.Column(db.String(64), nullable=False)
+    updated_by = db.Column(db.String(UPDATED_BY_MAX), nullable=False)
+
+
+class CallerSettingsSave(db.Model):
+    """Who saved which version, and which fields it changed. Never the
+    text. One row per successful save, written in the save's transaction;
+    the settings row keeps only the latest. Read from the table: no route
+    returns it."""
+    __tablename__ = 'caller_settings_saves'
+
+    version = db.Column(db.Integer, primary_key=True)
+    updated_by = db.Column(db.String(UPDATED_BY_MAX), nullable=False)
+    changed = db.Column(db.String(CHANGED_MAX), nullable=False)
+    saved_at = db.Column(db.DateTime, nullable=False)
 
 
 def _row():
@@ -111,6 +127,13 @@ def _effective(row):
 def current():
     """The settings a call proposed now is rendered with."""
     return _effective(_row())
+
+
+def failing_fields(settings):
+    """The names of the settings that fail their rule, sorted. Names only:
+    for a log line or a refusal, never the text."""
+    return sorted(key for key in DEFAULTS
+                  if _RULES[key](settings.get(key)) is not None)
 
 
 def _view(row):
@@ -138,7 +161,7 @@ def _invalid(errors):
 def _merged(given, base):
     """(settings, errors) for a `settings` object over base. A key left out
     keeps its base value; null means the default. Unknown keys are refused
-    under the field name `settings`, never echoed."""
+    with field null and code unknown_field, never echoed."""
     if not isinstance(given, dict):
         return None, [_error(None, 'invalid_settings')]
     if not set(given) <= set(DEFAULTS):
@@ -259,11 +282,21 @@ def save_caller_settings():
             fields, synchronize_session=False)
         if moved != 1:
             return _conflict()
-    changed = [key for key in DEFAULTS if settings[key] != before[key]]
+    changed = ','.join(key for key in DEFAULTS
+                       if settings[key] != before[key]) or 'none'
+    db.session.add(CallerSettingsSave(
+        version=version + 1, updated_by=updated_by, changed=changed,
+        saved_at=fields['updated_at']))
+    try:
+        db.session.flush()
+    except IntegrityError:
+        return _conflict()   # a racing save already recorded this version
+    # Read by no tenant-scoped audit query: an untenanted row. The operator
+    # reads the save trail from caller_settings_saves.
     audit(tenant=None, event_type='update', resource_type='CallerSettings',
           agent_id='operator',
           detail='caller settings saved; changed=%s; version=%d'
-          % (','.join(changed) or 'none', version + 1))
+          % (changed, version + 1))
     db.session.commit()
     db.session.expire_all()
     return jsonify(_view(_row()))

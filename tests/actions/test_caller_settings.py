@@ -4,28 +4,53 @@ One deployment-wide row behind the internal secret. The disclosure is never
 a setting, a proposed plan never changes, and nothing submitted is echoed or
 audited. Synthetic data only.
 
-MUTATIONS, each caught by the test named beside it:
-  put the greeting before the disclosure       -> ..._disclosure_is_first_whatever_the_greeting
+MUTATIONS, one per line, each run and caught by the test named (the first
+test that goes red under -x; tests/actions/test_caller_settings.py unless
+another file is named). 29 run, 28 caught, 1 green:
+  greeting placed before the disclosure        -> ..._defaults_render_byte_identical_to_the_constants
   propose stops reading the settings           -> ..._a_proposed_plan_keeps_its_words
   a save rewrites proposed plans' payloads     -> ..._a_proposed_plan_keeps_its_words
-  drop the {name}/{label} count check          -> test_greeting_rules
+  placeholder count `!= 1` -> `< 1`            -> test_greeting_rules
   drop the no-other-braces check               -> test_greeting_rules
-  isdigit -> ASCII-only digit check            -> test_voicemail_rules
+  isnumeric -> ASCII digits only               -> test_voicemail_rules
   let `true` pass as a version                 -> test_request_rules
-  skip the version compare                     -> ..._a_stale_version_is_a_conflict
+  skip the early version compare               -> ..._a_stale_version_is_a_conflict
+  CAS update without the version filter        -> ..._lost_the_race
   accept unknown setting keys                  -> ..._unknown_keys_are_refused_unnamed
-  audit the save under the operator's id       -> ..._a_save_is_audited_by_field_and_version
   drop the refusal audit                       -> ..._refusals_are_audited_without_a_tenant
   open the gate when no secret is set          -> ..._refusals_are_audited_without_a_tenant
+  accept a tenant step-up token at the gate    -> ..._a_tenant_token_of_any_scope_is_refused
   put the text in the save's audit detail      -> ..._a_save_is_audited_by_field_and_version
-  store from preview                           -> ..._preview_stores_nothing
+  audit the save under the operator's id       -> ..._a_save_is_audited_by_field_and_version
+  drop the updated_by charset check            -> test_request_rules
+  preview stores a row                         -> ..._the_console_headers_are_accepted
   substitute twice (re-expand a value)         -> ..._substitution_is_literal
-  hand-copy the disclosure, not cut OPENING    -> ..._shapes_and_texts_are_the_shipped_ones
-  CAS update without the version filter        -> ..._lost_the_race
-  render without re-checking the settings      -> ..._render_refuses_a_bad_setting_handed_in
+  opening_line skips the greeting check        -> ..._render_refuses_a_bad_setting_handed_in
+  render skips the voicemail check             -> ..._render_refuses_a_bad_setting_handed_in
+  allow separator and control categories       -> test_greeting_rules
+  drop the blank-symbol refusal                -> test_greeting_rules
+  drop the surrounding-space rule              -> test_greeting_rules
+  limit `>` -> `>=`                            -> ..._a_greeting_of_exactly_the_limit_is_saved
+  disclosure hand-copied, drifted from OPENING -> ..._shapes_and_texts_are_the_shipped_ones
+  propose skips the stored-settings check      -> ..._a_stored_setting_that_fails_is_refused_by_name
+  drop the save-history row                    -> ..._each_save_is_recorded_without_its_text
+  drop caller_settings from
+    register_model_metadata                    -> ..._a_fresh_process_registers_the_tables
+  migration width drifts from the constant     -> ..._the_columns_are_as_wide_as_the_limits
+
+GREEN, by construction: a disclosure hand-copied identically to today's
+OPENING. It is the same value, so no test can see it today. The guard is
+the import-time check that OPENING ends with the greeting, plus the test
+that OPENING == DISCLOSURE + ' ' + greeting: an OPENING edit that leaves a
+hand copy behind turns that red.
 """
 
 import json
+import logging
+import os
+import pathlib
+import subprocess
+import sys
 from datetime import datetime, timezone
 
 import pytest
@@ -42,6 +67,7 @@ from r6.actions.playbooks.render import (CALL_RULES, DEFAULT_GREETING_BODY,
                                          VOICEMAIL_MESSAGE, RenderError,
                                          opening_line, render_call_script)
 from r6.models import AuditEventRecord
+from r6.stepup import generate_step_up_token
 
 SECRET = 'caller-settings-test-secret'
 URL = '/r6/admin/caller-settings'
@@ -169,10 +195,12 @@ def _refused(client, settings, field, code):
     (SENTINEL + ' {name} {label}' + 'a' * 200, 'too_long'),
     (SENTINEL + ' {name}\n{label}', 'invalid_characters'),
     (SENTINEL + ' {name}\t{label}', 'invalid_characters'),
-    (SENTINEL + ' {name}​ {label}', 'invalid_characters'),
-    (SENTINEL + ' {name}‮ {label}', 'invalid_characters'),
-    (SENTINEL + ' {name}ㅤ {label}', 'invalid_characters'),
-    (SENTINEL + ' {name} {label}', 'invalid_characters'),
+    (SENTINEL + ' {name}\u200b {label}', 'invalid_characters'),
+    (SENTINEL + ' {name}\u202e {label}', 'invalid_characters'),
+    (SENTINEL + ' {name}\u3164 {label}', 'invalid_characters'),
+    (SENTINEL + ' {name}\u2028{label}', 'invalid_characters'),
+    (SENTINEL + ' {name}\u2800 {label}', 'invalid_characters'),
+    (SENTINEL + ' {name}\U0001d159 {label}', 'invalid_characters'),
     (' ' + SENTINEL + ' {name} {label}', 'surrounding_space'),
     ('', 'required'), ('   ', 'required'), (7, 'required'),
 ])
@@ -188,14 +216,14 @@ def test_a_greeting_of_exactly_the_limit_is_saved(client):
 
 @pytest.mark.parametrize('value, code', [
     (SENTINEL + ' call 5.', 'digits'),
-    (SENTINEL + ' call ٥.', 'digits'),       # Arabic-Indic five
-    (SENTINEL + ' call ５.', 'digits'),       # fullwidth five
-    (SENTINEL + ' call ².', 'digits'),       # superscript two
+    (SENTINEL + ' call \u0665.', 'digits'),       # Arabic-Indic five
+    (SENTINEL + ' call \uff15.', 'digits'),       # fullwidth five
+    (SENTINEL + ' call \u00b2.', 'digits'),       # superscript two
     (SENTINEL + ' for {name}.', 'braces'),
     (SENTINEL + ' }', 'braces'),
     (SENTINEL + ' ' + 'a' * 200, 'too_long'),
     (SENTINEL + '\nGoodbye.', 'invalid_characters'),
-    (SENTINEL + ' ​Goodbye.', 'invalid_characters'),
+    (SENTINEL + ' \u200bGoodbye.', 'invalid_characters'),
     (SENTINEL + ' ', 'surrounding_space'),
     ('', 'required'), (5, 'required'),
 ])
@@ -452,3 +480,151 @@ def test_a_proposed_plan_keeps_its_words(client, app, auth_headers, builder):
     assert plan['first_message'] == DISCLOSURE + ' ' + GREETING.format(
         name=NAME, label=LABEL)
     assert plan['voicemail_message'] == VOICEMAIL
+
+
+def test_a_stored_setting_that_fails_is_refused_by_name(client, app,
+                                                        auth_headers, builder,
+                                                        tenant_id, caplog):
+    """A stored row that skipped the rule refuses every propose with a
+    reason of its own and a log line naming the field, never the text, and
+    never blames the caller."""
+    with app.app_context():
+        db.session.add(cs.CallerSettings(
+            id=1, version=1, greeting_body=SENTINEL + ' Hello.',
+            updated_at=TUESDAY.replace(tzinfo=None), updated_by='op-7'))
+        db.session.commit()
+    with caplog.at_level(logging.ERROR, logger='r6.actions.calls'):
+        resp = client.post('/r6/actions/calls/propose', headers=auth_headers,
+                           json={'playbook_id': 'office-info',
+                                 'contact_id': builder,
+                                 'stated': {'topic': 'hours'}})
+    assert resp.status_code == 503
+    assert resp.get_json()['error_code'] == 'calls_not_enabled'
+    assert SENTINEL not in resp.get_data(as_text=True)
+    assert 'stored caller settings fail the render check: greeting_body' \
+        in caplog.text
+    assert SENTINEL not in caplog.text
+    with app.app_context():
+        details = [r.detail for r in AuditEventRecord.query.filter_by(
+            tenant_id=tenant_id)]
+        assert ProposedAction.query.filter_by(tenant_id=tenant_id).count() == 0
+    assert 'call plan refused; reason=caller_settings_invalid' in details
+
+
+@pytest.mark.parametrize('scope', [None, 'write', 'read'])
+def test_a_tenant_token_of_any_scope_is_refused(client, app, tenant_id,
+                                                scope):
+    """A tenant's step-up token, sent every way a tenant can send one,
+    reaches nothing here: 403, one refusal row, nothing stored."""
+    token = generate_step_up_token(tenant_id, scope=scope)
+    headers = {'X-Tenant-Id': tenant_id, 'X-Step-Up-Token': token,
+               'Authorization': 'Bearer ' + token}
+    resp = client.put(URL, headers=headers, json={
+        'version': 0, 'settings': {'greeting_body': GREETING},
+        'updated_by': 'op-7'})
+    assert resp.status_code == 403
+    assert [row[:3] for row in _audit_rows(app)] == [
+        (None, 'failure', cs.REFUSED)]
+    with app.app_context():
+        assert db.session.get(cs.CallerSettings, 1) is None
+        assert cs.CallerSettingsSave.query.count() == 0
+
+
+def test_an_unchanged_save_still_bumps_the_version(client, app):
+    assert _put(client, {}).get_json()['version'] == 1
+    assert _put(client, {'greeting_body': DEFAULT_GREETING_BODY},
+                version=1).get_json()['version'] == 2
+    assert [row[2] for row in _audit_rows(app)] == [
+        'caller settings saved; changed=none; version=1',
+        'caller settings saved; changed=none; version=2']
+
+
+def test_each_save_is_recorded_without_its_text(client, app):
+    _put(client, {'greeting_body': GREETING}, updated_by='acct_01')
+    _put(client, {'voicemail_message': VOICEMAIL}, version=1,
+         updated_by='acct_02')
+    with app.app_context():
+        saves = [(r.version, r.updated_by, r.changed) for r in
+                 cs.CallerSettingsSave.query.order_by(
+                     cs.CallerSettingsSave.version)]
+    assert saves == [(1, 'acct_01', 'greeting_body'),
+                     (2, 'acct_02', 'voicemail_message')]
+
+
+def test_a_first_save_that_lost_the_race_is_a_conflict(client, app,
+                                                       monkeypatch):
+    """Two first saves both read no row; the second insert hits the primary
+    key and answers 409 with the winner's version."""
+    with app.app_context():
+        db.session.add(cs.CallerSettings(
+            id=1, version=1, updated_at=TUESDAY.replace(tzinfo=None),
+            updated_by='op-1'))
+        db.session.commit()
+    real, reads = cs._row, []
+
+    def first_read_sees_nothing():
+        reads.append(1)
+        return None if len(reads) == 1 else real()
+    monkeypatch.setattr(cs, '_row', first_read_sees_nothing)
+    resp = _put(client, {'greeting_body': GREETING}, version=0)
+    assert resp.status_code == 409
+    assert resp.get_json() == {'error': 'version_conflict', 'version': 1}
+    with app.app_context():
+        assert db.session.get(cs.CallerSettings, 1).greeting_body is None
+
+
+_METADATA_PROBE = """
+from r6.database_migrations import register_model_metadata
+register_model_metadata()
+from models import db
+print(sorted(t for t in db.metadata.tables if t.startswith('caller_')))
+"""
+
+
+def test_a_fresh_process_registers_the_tables():
+    """Alembic's env imports register_model_metadata and nothing else. In
+    this process main.py has already imported the module, so only a fresh
+    one shows the registry itself is complete."""
+    root = pathlib.Path(__file__).resolve().parents[2]
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+    result = subprocess.run([sys.executable, '-c', _METADATA_PROBE],
+                            cwd=root, env=env, text=True,
+                            capture_output=True, timeout=120, check=False)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip().splitlines()[-1] == str(
+        ['caller_settings', 'caller_settings_saves'])
+
+
+def test_the_columns_are_as_wide_as_the_limits(tmp_path):
+    """The migration writes the widths as literals and the model reads the
+    constants: both must equal the limits."""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect
+
+    root = pathlib.Path(__file__).resolve().parents[2]
+    url = 'sqlite:///%s' % (tmp_path / 'widths.db')
+    config = Config(str(root / 'alembic.ini'))
+    config.set_main_option('script_location', str(root / 'migrations'))
+    config.set_main_option('sqlalchemy.url', url)
+    config.attributes['database_url'] = url
+    command.upgrade(config, 'head')
+    engine = create_engine(url)
+    schema = inspect(engine)
+    widths = {(table, c['name']): getattr(c['type'], 'length', None)
+              for table in ('caller_settings', 'caller_settings_saves')
+              for c in schema.get_columns(table)}
+    engine.dispose()
+    expected = {
+        ('caller_settings', 'greeting_body'): cs.GREETING_MAX,
+        ('caller_settings', 'voicemail_message'): cs.VOICEMAIL_MAX,
+        ('caller_settings', 'updated_by'): cs.UPDATED_BY_MAX,
+        ('caller_settings_saves', 'updated_by'): cs.UPDATED_BY_MAX,
+        ('caller_settings_saves', 'changed'): cs.CHANGED_MAX,
+    }
+    models = {'caller_settings': cs.CallerSettings,
+              'caller_settings_saves': cs.CallerSettingsSave}
+    for (table, column), width in expected.items():
+        assert widths[(table, column)] == width, (table, column)
+        assert models[table].__table__.c[column].type.length == width
+    assert len(','.join(cs.DEFAULTS)) <= cs.CHANGED_MAX

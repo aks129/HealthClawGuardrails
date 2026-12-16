@@ -321,6 +321,16 @@ def propose_call():
                         'The person has not saved the name to use on calls '
                         'and a callback number.', errors.PAYLOAD_INVALID,
                         errors=missing)
+    settings = caller_settings.current()
+    failing = caller_settings.failing_fields(settings)
+    if failing:
+        # The operator's stored text, not anything this caller sent. Names
+        # only in the log, never the text.
+        logger.error('stored caller settings fail the render check: %s',
+                     ','.join(failing))
+        return _refused(tenant, 'caller_settings_invalid', 503,
+                        'Calls cannot be prepared until the caller '
+                        'settings are fixed.', errors.CALLS_NOT_ENABLED)
     try:
         script = render_call_script(
             playbook, contact_label=contact.label,
@@ -328,7 +338,7 @@ def propose_call():
             facts={k: f.value for k, f in facts.items()}, stated=stated,
             # Read here and nowhere later: the words are sealed with the
             # plan, so a settings change never reaches a proposed call.
-            **caller_settings.current())
+            **settings)
     except RenderError:
         # The message names caller-supplied keys; it stays off the wire.
         return _refused(tenant, 'not_renderable', 422,
