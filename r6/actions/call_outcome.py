@@ -4,8 +4,9 @@ GET /r6/actions/<id>/outcome takes a tenant-bound token, so the agent can
 read it. A call's transcript is callee speech: untrusted input that may be
 written to steer a model. The read carries the disposition, the typed fields
 that are quoted (see typed_outcome for what that checks and what it does
-not), the names of the fields that are not, and the flags. No string the
-callee spoke. The transcript itself is served nowhere.
+not), the names of the fields that are not, and a fixed caveat. No string
+the callee spoke. The transcript itself is served nowhere: no page shows it
+to a person yet either.
 """
 import json
 import re
@@ -22,10 +23,10 @@ from r6.actions.models import ProposedAction
 from r6.actions.playbooks import QUOTE_SUFFIX, load_all, outcome_schema
 from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 
-#: The disclosure monitor's flags. Only these keys, with boolean values,
-#: are ever read back from a record.
-FLAGS = ('disclosed_before_business_confirmed', 'disclosed_on_voicemail',
-         'keypad_matches_disclosure')
+#: Sent with every answer, so a reader that sees only the JSON has it.
+CAVEAT = ('Quoted means the callee said words that state the value. It is not '
+          'confirmed: the words may answer another question or be corrected '
+          'later in the call. Check with the business before acting on it.')
 
 #: Answer words: a quote states a boolean only with one of these.
 _YES = frozenset({'yes', 'yeah', 'yep', 'yup', 'correct', 'absolutely',
@@ -35,22 +36,26 @@ _NO = frozenset({'no', 'nope', 'nah'})
 _NOT_A_NO = frozenset({'problem', 'idea', 'worries'})
 #: Negations. Never an answer ("don't know" says neither), but a turn that
 #: has one cannot carry a yes. "t" is what a contraction such as "can't"
-#: leaves after normalizing.
-_NEGATIONS = frozenset({'not', 'never', 'cannot', 't'})
-#: Words that put an hour said on a 12-hour clock in its half of the day.
+#: leaves after normalizing; the rest are contractions written without the
+#: apostrophe.
+_NEGATIONS = frozenset({'not', 'never', 'cannot', 't', 'cant', 'wont', 'dont'})
+#: Words for a half of the day.
 _AM = frozenset({'am', 'morning', 'midnight'})
-_PM = frozenset({'pm', 'afternoon', 'evening', 'noon', 'tonight'})
+_PM = frozenset({'pm', 'afternoon', 'evening', 'noon'})
+#: The only other words a turn that states a time may hold. A refusal, a
+#: correction, a number in words, another day: each needs a word that is not
+#: here, so none has to be listed. Never add one that could turn a time down.
+_PLAIN = frozenset(
+    'yes yeah yep yup sure ok okay great good fine perfect thanks thank '
+    'please hi hello i we you it that then there s ll re m p a an the and '
+    'is are will be can do have see come by at on in for of o clock open '
+    'free available opening appointment slot works work'.split())
+#: All that may stand between an hour and its half: "3 in the afternoon",
+#: "afternoon at 3", "3 o'clock in the morning".
+_BETWEEN = frozenset({'in', 'the', 'at', 'on', 'o', 'clock'})
 #: The hour a word names by itself. No other hour may stand beside it.
 _NAMED_HOURS = {'noon': 12, 'midnight': 0}
 _ORDINALS = frozenset({'st', 'nd', 'rd', 'th'})
-#: Numbers said in words. None is read, so any of them is unaccounted for.
-_NUMBER_WORDS = frozenset(
-    'zero one two three four five six seven eight nine ten eleven twelve '
-    'thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty '
-    'thirty forty fifty first second third fourth fifth sixth seventh '
-    'eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth '
-    'sixteenth seventeenth eighteenth nineteenth twentieth thirtieth '
-    'half quarter'.split())
 _WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
              'saturday', 'sunday')
 _MONTHS = ('january', 'february', 'march', 'april', 'may', 'june', 'july',
@@ -109,40 +114,62 @@ def _bool_carried(value, quote, turn):
                 and not other & set(_tokens(turn)))
 
 
-def _halves(words):
-    """The halves of the day the words name. The "am" of "I am" is a verb."""
-    found = set()
-    for i, word in enumerate(words):
-        before = words[i - 1] if i else ''
-        if word in _AM and not (word == 'am' and before == 'i'):
-            found.add('am')
-        elif word in _PM:
-            found.add('pm')
-        elif word == 'm' and before in ('a', 'p'):
-            found.add(before + 'm')
-    return found
+def _half(words, i):
+    """The half of the day words[i] names, or None. A greeting ("good
+    morning") names none, nor does the verb of "I am" and "am I"."""
+    word = words[i]
+    before = words[i - 1] if i else ''
+    after = words[i + 1] if i + 1 < len(words) else ''
+    if word == 'm' and before in ('a', 'p'):
+        return before + 'm'
+    if before == 'good' or (word == 'am' and 'i' in (before, after)
+                            and not before.isdigit()):
+        return None
+    return 'am' if word in _AM else 'pm' if word in _PM else None
+
+
+def _half_beside(words, first, last, weekday):
+    """Whether a half of the day is said right beside the hour that fills
+    words[first] to words[last], with nothing but _BETWEEN, and after the
+    hour the value's weekday, in between. A half said about something else
+    does not count: "We are open in the morning. Tuesday at 3." """
+    i = last + 1
+    while i < len(words) and words[i] in _BETWEEN | {weekday}:
+        i += 1
+    if words[i:i + 2] in (['a', 'm'], ['p', 'm']):
+        return True
+    if i < len(words) and _half(words, i):
+        return True
+    i = first - 1
+    while i >= 0 and words[i] in _BETWEEN:
+        i -= 1
+    return i >= 0 and words[i] not in ('am', 'm') and bool(_half(words, i))
 
 
 def _stated(value, words):
     """Which of 'hour' and 'day' the words state for this value, or None
-    when they hold any number, half of the day or weekday it does not
-    account for. Every number must be one of:
+    when they hold any number, half of the day or other word that neither the
+    value nor _PLAIN accounts for. Every number must be one of:
     - the value's day: an ordinal (15th), or the number after its month;
     - its hour on a 12-hour clock (3), with the value's half of the day said
-      somewhere in the words for it to count as stated;
+      right beside it for it to count as stated;
     - its hour on a 24-hour clock (15:00, 03:00), with the minute;
     - its minute: the two digits right after an hour. An hour said without
       one is on the hour, so 3 is not 3:15 and 3:30 is not 3:00."""
     half = 'pm' if value.hour >= 12 else 'am'
-    halves = _halves(words)
-    if (halves - {half} or _NUMBER_WORDS & set(words)
+    weekday = _WEEKDAYS[value.weekday()]
+    known = _PLAIN | _ORDINALS | _AM | _PM | {
+        weekday, _MONTHS[value.month - 1]}
+    if (value.second or value.microsecond   # no one says the seconds
+            or any(not w.isdigit() and w not in known for w in words)
+            or {_half(words, i) for i in range(len(words))} - {half, None}
             or any(word in words and value.hour != hour
-                   for word, hour in _NAMED_HOURS.items())
-            or (set(_WEEKDAYS) - {_WEEKDAYS[value.weekday()]}) & set(words)):
+                   for word, hour in _NAMED_HOURS.items())):
         return None
-    stated = {'day'} if _WEEKDAYS[value.weekday()] in words else set()
+    stated = {'day'} if weekday in words else set()
     i = 0
     while i < len(words):
+        first = i
         word = words[i]
         before = words[i - 1] if i else ''
         after = words[i + 1] if i + 1 < len(words) else ''
@@ -160,7 +187,8 @@ def _stated(value, words):
         if minute:
             i += 1
         if word == str(value.hour % 12 or 12):
-            stated |= {'hour'} if halves else set()
+            if _half_beside(words, first, i - 1, weekday):
+                stated.add('hour')
         elif not minute or word != '%02d' % value.hour:
             return None
         else:
@@ -170,16 +198,13 @@ def _stated(value, words):
 
 def _datetime_carried(value, quote, turn):
     """The quote and the whole callee turn each state the value's hour and
-    day, and neither holds a number, half of the day or weekday the value
-    does not account for (see _stated). So a correction in the turn, such as
-    "3 pm, actually 4" or "9 pm, sorry, 9 am", leaves the field not quoted,
-    whichever half the extractor quoted. This fails closed: an unrelated
-    number, or "Good morning" beside an afternoon time, does the same.
+    day, and neither holds a word or number that _stated cannot account for.
+    So "3 pm, actually 4", "we can't do 3 pm" and "3 pm is gone" all leave
+    the field not quoted, whichever part the extractor quoted. This fails
+    closed: most turns that say more than the time do the same.
 
-    What it does not catch: a correction with no number, half of the day or
-    weekday in it ("no, tomorrow"), and the month and year, which are not
-    checked. A number that happens to be the value's hour reads as the hour,
-    whatever it counts."""
+    What it does not catch: a correction or refusal in a later turn, a
+    question in plain words ("Can you do Tuesday at 3 pm?"), and the year."""
     both = {'hour', 'day'}
     return (_stated(value, _tokens(quote)) == both
             and _stated(value, _tokens(turn)) == both)
@@ -196,20 +221,18 @@ def _serialized(value):
 
 
 def _stored(record):
-    """(extracted, turns, flags) from a record, or None when what is
-    stored is not the shape the webhook writes. A read then fails closed."""
+    """(extracted, turns) from a record, or None when what is stored is not
+    the shape the webhook writes. A read then fails closed."""
     try:
         extracted = json.loads(record.outcome_json)
         turns = json.loads(record.transcript_json)
-        flags = json.loads(record.flags_json)
     except ValueError:
         return None
-    if not (isinstance(extracted, dict) and isinstance(flags, dict)
-            and isinstance(turns, list)
+    if not (isinstance(extracted, dict) and isinstance(turns, list)
             and all(isinstance(t, list) and len(t) == 2
                     and all(isinstance(x, str) for x in t) for t in turns)):
         return None
-    return extracted, turns, flags
+    return extracted, turns
 
 
 def typed_outcome(action, extracted, turns):
@@ -221,20 +244,23 @@ def typed_outcome(action, extracted, turns):
       count;
     - the quote carries the value: a yes or a no matching a boolean, with
       no opposite in that turn; a datetime's time and day, with nothing in
-      the turn that names another (see _datetime_carried).
+      the turn beyond that but a few plain words (see _datetime_carried).
     Anything else is not quoted, which is the honest default.
 
     Quoted is not confirmed. It says the callee spoke words that state the
     value, not that they spoke them about this field: "Yes, we are open
     today" quotes a true callee_advised_urgent_care if the extractor put it
     there. Nothing here checks which question a "yes" answered, that the
-    callee was right, or that the provider read the call correctly. Do not
-    act on a quoted value without a person reading the call.
+    callee was right, or that the provider read the call correctly. No page
+    shows a person the transcript yet, so a quoted value can only be checked
+    with the business. CAVEAT says so in the answer.
 
     `evaluation` says which case applies, so an empty result is never
     mistaken for "the callee said nothing": no_fields_declared (the plan
     asked for none), playbook_version_mismatch (the plan's playbook is not
-    the one on this server, so no field is evaluated), or evaluated."""
+    the one on this server, so no field is evaluated), no_callee_speech (the
+    record holds no words of the callee's: no one answered, the provider sent
+    none, or the tenant had disconnected), or evaluated."""
     names = list(action.payload.get('outcome_fields') or ())
     if not names:
         return {}, [], 'no_fields_declared'
@@ -246,7 +272,10 @@ def typed_outcome(action, extracted, turns):
     # engine's alike. Enum fields are never quoted (_typed has no enum).
     types = {f['name']: f['type'] for f in outcome_schema(loaded)['fields']
              if not f['name'].endswith(QUOTE_SUFFIX)}
-    callee = [_norm(text) for role, text in turns if role == 'callee']
+    callee = [_norm(text) for role, text in turns
+              if role == 'callee' and text.strip()]
+    if not callee:
+        return {}, names, 'no_callee_speech'
     zone = _contact_zone(action)
     quoted, not_quoted = {}, []
     for name in names:
@@ -287,14 +316,12 @@ def call_outcome(action_id):
     if stored is None:
         audit(tenant=tenant, event_type='read',
               resource_type='ProposedAction', resource_id=action.id,
-              outcome='failure',
+              agent_id=request.headers.get('X-Agent-Id'), outcome='failure',
               detail='call outcome read refused; reason=unreadable')
         db.session.commit()
         return _error(422, 'The call record could not be read')
-    extracted, turns, stored_flags = stored
+    extracted, turns = stored
     quoted, not_quoted, evaluation = typed_outcome(action, extracted, turns)
-    flags = {k: stored_flags[k] for k in FLAGS
-             if isinstance(stored_flags.get(k), bool)}
     audit(tenant=tenant, event_type='read', resource_type='ProposedAction',
           resource_id=action.id, agent_id=request.headers.get('X-Agent-Id'),
           detail='call outcome read')
@@ -304,4 +331,4 @@ def call_outcome(action_id):
                     'duration_s': record.duration_s,
                     'evaluation': evaluation,
                     'quoted': quoted, 'not_quoted': not_quoted,
-                    'flags': flags})
+                    'caveat': CAVEAT})

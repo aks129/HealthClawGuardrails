@@ -13,15 +13,19 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   drop negations from the turn check     -> ..._bool_quote_must_carry_the_value
   count the no of "no problem"           -> ..._bool_quote_must_carry_the_value
   drop each clause of _stated, one by one -> ..._datetime_quote_must_carry_the_value
+  add a word that refuses to _PLAIN      -> ..._datetime_quote_must_carry_the_value
   check the quote only, or the turn only -> ..._datetime_quote_must_carry_the_value
   leave astimezone outside the try       -> ..._value_no_zone_can_hold_is_not_quoted
   catch ValueError only                  -> ..._value_no_zone_can_hold_is_not_quoted
   drop OSError from the zone lookup      -> ..._zone_file_that_cannot_be_opened_...
   skip the callee-zone conversion        -> ..._aware_value_is_read_in_the_callee_zone
   drop the kind filter                   -> ..._another_kind_has_no_outcome
-  drop the tenant filter                 -> ..._outcome_read_is_scoped_to_the_tenant
-  pass flags_json keys through           -> ..._flags_are_a_fixed_set
+  drop the action's tenant filter        -> ..._outcome_read_is_scoped_to_the_tenant
+  drop the record's tenant filter        -> ..._record_of_another_tenant_is_not_read
+  drop the grant                         -> ..._outcome_needs_a_tenant_token
+  drop the caveat                        -> ..._answer_has_exactly_these_keys
   read stored JSON without checking it   -> ..._unreadable_stored_record_fails_closed
+  evaluate a record with no callee words -> ..._no_callee_speech_is_not_evaluated
   evaluate despite a playbook mismatch   -> ..._outcome_says_which_case_applies
   report no fields as evaluated          -> ..._outcome_says_which_case_applies
   type only the playbook's own fields    -> ..._engine_fields_are_typed_by_the_one_owner
@@ -39,7 +43,8 @@ from r6.actions.call_records import CallRecord
 from r6.actions.models import ProposedAction
 from r6.models import AuditEventRecord
 from r6.stepup import generate_step_up_token
-from tests.actions.test_delegated_call_rail import SENTINEL, TENANT, _row
+from tests.actions.test_delegated_call_rail import (SENTINEL, TENANT,
+                                                    _close_tenant, _row)
 from tests.actions.test_voice_webhook import _details, _post, _provider
 
 
@@ -48,11 +53,11 @@ def fake(monkeypatch):
     return _provider(monkeypatch)
 
 
-def _recorded(client, fake, extracted, turns):
+def _recorded(client, fake, extracted, turns, disposition='human'):
     action_id = _row(age=timedelta(minutes=1))
     raw = json.dumps({'provider_ref': 'fake_ref_1', 'action_id': action_id,
                       'tenant_id': TENANT,
-                      'terminal': True, 'disposition': 'human',
+                      'terminal': True, 'disposition': disposition,
                       'turns': turns, 'extracted': extracted}).encode()
     assert _post(client, fake, raw).status_code == 200
     return action_id
@@ -113,6 +118,7 @@ def _outcome(client, fake, extracted, callee):
     (False, "can't say", "I can't say, you would need to ask.", False),
     (False, 'not', 'We are not sure.', False),
     (True, 'yes', "Yes, but we can't today.", False),  # negation in the turn
+    (True, 'yes', 'Yes, but we cant today.', False),   # no apostrophe
     # These say "no" and answer nothing.
     (False, 'no', 'No problem, this is the clinic.', False),
     (False, 'no problem', 'No problem, this is the clinic.', False),
@@ -209,11 +215,45 @@ DATETIME_ROWS = [
     # "I am" names no half of the day.
     (AM, 'I am free Tuesday at 3', False),
     (PM, 'I am free Tuesday at 3 pm', True),
-    # Known limit, pinned so it stays visible: a number that is the value's
-    # hour reads as the hour, whatever it counts.
-    (PM, 'we have 3 people Tuesday afternoon', True),
+    (PM, 'we have 3 people Tuesday afternoon', False),
+    # The half of the day is said beside the hour, not somewhere else.
+    (PM, 'Tuesday afternoon at 3', True),
+    (PM, '3 on Tuesday afternoon', True),
+    (PM, "Tuesday at 3 o'clock in the afternoon", True),
+    (AM, 'Good morning, Tuesday at 3', False),
+    (AM, 'Am I right, Tuesday at 3', False),
+    (AM, 'am I free, Tuesday at 3', False),
+    (AM, 'Tuesday at 3, am I right', False),
+    (AM, 'We are open in the morning. Tuesday at 3', False),
+    (PM, 'Good afternoon, 3 on Tuesday', False),
+    (AM, 'Good morning, Tuesday at 3 am', True),
+    # No one says the seconds, so a value that has them is not stated.
+    ('2026-12-15T15:00:45', 'Tuesday at 3 pm', False),
+    ('2026-12-15T15:00:00.5', 'Tuesday at 3 pm', False),
+    # A time that is turned down, or is not the time meant.
+    (PM, "We can't do Tuesday at 3 pm", False),
+    (PM, 'We cannot do Tuesday at 3 pm', False),
+    (PM, 'no openings Tuesday at 3 pm', False),
+    (PM, 'not Tuesday at 3 pm, Wednesday at 4 pm', False),
+    (PM, 'anything but Tuesday at 3 pm', False),
+    (PM, "Tuesday at 3 pm won't work", False),
+    (PM, 'Tuesday at 3 pm is taken', False),
+    (PM, 'Tuesday at 3 pm is gone', False),
+    (PM, 'Tuesday at 3 pm went to somebody else', False),
+    (PM, 'We are full Tuesday at 3 pm', False),
+    (PM, 'The doctor is off Tuesday at 3 pm', False),
+    (PM, 'Tuesday, January 15 at 3 pm', False),
+    (PM, 'next Tuesday at 3 pm', False),
+    (PM, 'We can do Tuesday at 3 pm', True),
+    (PM, 'Yes, we have an opening Tuesday the 15th at 3 pm', True),
+    # Known limit, pinned: a question in plain words reads as a statement.
+    (PM, 'Can you do Tuesday at 3 pm?', True),
+    # Known limits, pinned: these are refused though the callee agrees.
+    (PM, 'No, Tuesday at 3 pm works', False),
+    (PM, 'Tuesday at three p.m.', False),
+    (PM, 'Tuesday at 3 pm with Dr. Smith', False),
     # The turn, not only the quote: an extractor that quotes the first half
-    # of a correction does not get it confirmed.
+    # of a correction does not get it quoted.
     (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, actually 4 pm.'),
     (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm. Sorry, 3:30 pm.'),
     (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, no wait, Wednesday.'),
@@ -231,10 +271,11 @@ DATETIME_ROWS = [
     (M15, 'Tuesday at 3:15 pm', False, 'Tuesday at 3:15 pm, no, 3 pm.'),
     (M15, 'Tuesday afternoon at 3', False, 'Tuesday afternoon at 3:15.'),
     (PM, 'Tuesday the 15', False, 'Tuesday the 15th.'),
-    # Known limits, pinned: a correction with no number, half of the day or
-    # weekday in it, and fail-closed on an unrelated greeting.
-    (PM, 'Tuesday at 3 pm', True, 'Tuesday at 3 pm. No, tomorrow.'),
-    (PM, 'Tuesday at 3 pm', False, 'Good morning. Tuesday at 3 pm.'),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm. No, tomorrow.'),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm. Sorry, tomorrow.'),
+    (PM, 'Tuesday at 3 pm', False, "We can't do Tuesday at 3 pm."),
+    (PM, 'Tuesday at 3 pm', False, 'Tuesday at 3 pm, sorry, 3 am I mean.'),
+    (PM, 'Tuesday at 3 pm', True, 'Good morning. Tuesday at 3 pm.'),
 ]
 
 
@@ -251,15 +292,45 @@ def test_datetime_quote_must_carry_the_value(client, fake, value, quote,
     assert body['evaluation'] == 'evaluated'
 
 
-def test_flags_are_a_fixed_set(client, fake):
-    action_id = _recorded(client, fake, extracted={}, turns=[])
-    CallRecord.query.filter_by(action_id=action_id).update({'flags_json': json.dumps(
-        {'disclosed_on_voicemail': True, 'injected_key': True,
-         'keypad_matches_disclosure': 'yes'})})
-    db.session.commit()
+def test_a_correction_in_a_later_turn_is_not_seen(client, fake):
+    """Known limit, pinned: only the turn that holds the quote is read. The
+    caveat in the answer says so."""
+    body = _outcome(client, fake, {'answer_time': PM,
+                                   'answer_time_quote': 'Tuesday at 3 pm'},
+                    ['Tuesday at 3 pm.', 'Oh, no, that one is taken.'])
+    assert body['quoted'] == {'answer_time': PM}
+    assert 'corrected later in the call' in body['caveat']
+
+
+def test_the_answer_has_exactly_these_keys(client, fake):
+    """No monitor fills flags_json, so nothing is said about it."""
+    body = _outcome(client, fake, {}, ['Yes.'])
+    assert set(body) == {'action_id', 'status', 'disposition', 'duration_s',
+                         'evaluation', 'quoted', 'not_quoted', 'caveat'}
+    assert body['caveat'] == call_outcome.CAVEAT
+
+
+@pytest.mark.parametrize('turns,disposition,closed', [
+    ([], 'human', False),
+    ([], 'no_answer', False),
+    ([['agent', 'Hi, this is an AI assistant.']], 'voicemail', False),
+    ([['callee', '  ']], 'human', False),
+    # Nothing said is kept for a tenant that has disconnected (#1264).
+    ([['callee', 'Yes, we are open.']], 'human', True),
+])
+def test_no_callee_speech_is_not_evaluated(client, fake, turns, disposition,
+                                           closed):
+    if closed:
+        _close_tenant()
+    action_id = _recorded(client, fake, disposition=disposition, turns=turns,
+                          extracted={'answer_given': True,
+                                     'answer_given_quote': 'yes'})
     body = client.get('/r6/actions/%s/outcome' % action_id,
                       headers=_tenant_token()).get_json()
-    assert body['flags'] == {'disclosed_on_voicemail': True}
+    assert body['evaluation'] == 'no_callee_speech'
+    assert body['quoted'] == {}
+    assert 'answer_given' in body['not_quoted']
+    assert body['disposition'] == disposition
 
 
 def test_outcome_needs_a_tenant_token(client, fake):
@@ -278,6 +349,18 @@ def test_the_outcome_read_is_scoped_to_the_tenant(client, fake):
         'X-Tenant-Id': OTHER,
         'X-Step-Up-Token': generate_step_up_token(OTHER)})
     assert outcome.status_code == 404
+
+
+def test_a_record_of_another_tenant_is_not_read(client, fake):
+    """The action is this tenant's and the record, moved by hand, is not.
+    No code path does this; it pins the second query's own filter."""
+    action_id = _recorded(client, fake, extracted={}, turns=[])
+    CallRecord.query.filter_by(action_id=action_id).update(
+        {'tenant_id': OTHER})
+    db.session.commit()
+    resp = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token())
+    assert resp.status_code == 404
 
 
 @pytest.mark.parametrize('which', ['other-tenant', 'no-such-action'])
@@ -300,16 +383,26 @@ def test_a_miss_is_unaudited_and_names_nothing(client, fake, which):
     assert SENTINEL not in text and action_id not in text
 
 
-def test_unreadable_stored_record_fails_closed(client, fake):
+@pytest.mark.parametrize('column,stored', [
+    ('transcript_json', '[["callee"]]'),
+    ('transcript_json', '[["callee", 5]]'),
+    ('transcript_json', '[5]'),
+    ('transcript_json', '{}'),
+    ('transcript_json', 'not json'),
+    ('outcome_json', '[1]'),
+    ('outcome_json', 'not json'),
+])
+def test_unreadable_stored_record_fails_closed(client, fake, column, stored):
     action_id = _recorded(client, fake, extracted={}, turns=[])
-    CallRecord.query.filter_by(action_id=action_id).update(
-        {'transcript_json': '[["callee"]]', 'outcome_json': '[1]'})
+    CallRecord.query.filter_by(action_id=action_id).update({column: stored})
     db.session.commit()
-    resp = client.get('/r6/actions/%s/outcome' % action_id,
-                      headers=_tenant_token())
+    resp = client.get('/r6/actions/%s/outcome' % action_id, headers=dict(
+        _tenant_token(), **{'X-Agent-Id': 'agent-7'}))
     assert resp.status_code == 422
     assert resp.get_json() == {'error': 'The call record could not be read'}
-    assert 'call outcome read refused; reason=unreadable' in _details()
+    [row] = AuditEventRecord.query.filter_by(
+        detail='call outcome read refused; reason=unreadable').all()
+    assert (row.agent_id, row.outcome) == ('agent-7', 'failure')
 
 
 def _row_with(payload):
