@@ -26,7 +26,8 @@ FACTS = {'preferred_name': NAME, 'callback_phone': PHONE,
          'legal_name': CANARY, 'date_of_birth': '1961-02-03',
          'member_id': 'ZXQ998877', 'group_number': 'GRP4455',
          'payer_name': 'Canary Mutual'}
-AI_FIRST = 'Hi, this is an AI assistant, and this call is being transcribed.'
+AI_FIRST = ('Hi, this is an AI assistant, and this call is being recorded and '
+            'transcribed.')
 
 
 def _office_info():

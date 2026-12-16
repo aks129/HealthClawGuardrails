@@ -8,8 +8,8 @@ result, so the bytes the person approves are the bytes the voice agent gets.
 Three texts are constants here, identical for every playbook, and no
 playbook key can reach them (the schema is closed):
 - the opening line, which says it is an AI assistant and that the call is
-  transcribed before it says anything else, then names the person by the
-  name they asked to be called, then asks who answered;
+  recorded and transcribed before it says anything else, then names the
+  person by the name they asked to be called, then asks who answered;
 - the call rules, which hold every fact back until the business and a person
   are confirmed;
 - the voicemail message, which names no one and carries no number.
@@ -35,7 +35,8 @@ from typing import Mapping
 from r6.actions.playbooks import (Playbook, outcome_field_names,
                                   outcome_schema)
 
-OPENING = ('Hi, this is an AI assistant, and this call is being transcribed. '
+OPENING = ('Hi, this is an AI assistant, and this call is being recorded '
+           'and transcribed. '
            "I'm calling on behalf of {name}. Am I speaking with {label}?")
 
 #: Spoken by the provider when it reaches voicemail. No name, no number, no
