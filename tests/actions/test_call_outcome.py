@@ -38,6 +38,7 @@ PYTHONDONTWRITEBYTECODE=1); the PR's mutation table is the full record:
   leave not_quoted out of the caveat     -> ..._answer_has_exactly_these_keys
   leave the other yes words out of the caveat -> ..._answer_has_exactly_these_keys
   call any unreadable turn no_readable_callee_speech -> ..._bool_quote_must_carry_the_value
+  evaluate only a call that quoted a field -> ..._bool_quote_must_carry_the_value
   serve call text from another route     -> ..._only_two_modules_touch_the_call_text
   evaluate despite a playbook mismatch   -> ..._outcome_says_which_case_applies
   report no fields as evaluated          -> ..._outcome_says_which_case_applies
@@ -201,11 +202,12 @@ def test_bool_quote_must_carry_the_value(client, fake, value, quote, turn,
     turns = turn if isinstance(turn, list) else [turn]
     body = _outcome(client, fake, {'answer_given': value,
                                    'answer_given_quote': quote}, turns)
-    # Every row reaches the comparison, so none passes by examining
-    # nothing; an unreadable quote is the one way to no_values_extracted.
-    readable = call_outcome._words(quote) is not None
-    assert body['evaluation'] == ('evaluated' if readable
-                                  else 'no_values_extracted')
+    # Every row with a readable quote reaches the comparison, so none passes
+    # by examining nothing. The one unreadable-quote row is named here, not
+    # worked out with the code under test.
+    assert body['evaluation'] == ('no_values_extracted'
+                                  if quote == 'yes \U0001f44e'
+                                  else 'evaluated')
     assert ('answer_given' in body['quoted']) is quoted
     if quoted:
         assert body['quoted']['answer_given'] is value
