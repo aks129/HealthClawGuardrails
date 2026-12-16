@@ -3,7 +3,8 @@
 Each record is written by the signed webhook (tests/actions/
 test_voice_webhook.py), through the fake adapter.
 
-Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
+A summary of the mutations each test must catch (run with
+PYTHONDONTWRITEBYTECODE=1); the PR's mutation table is the full record:
   include extracted values in the answer -> ..._outcome_carries_no_callee_string
   let an agent-turn quote count          -> ..._outcome_carries_no_callee_string
   drop the audit                         -> ..._outcome_carries_no_callee_string
@@ -35,6 +36,7 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   count an enum value as extracted       -> ..._no_values_extracted_is_not_evaluated
   count a value with no quote as checkable -> ..._no_values_extracted_is_...
   leave not_quoted out of the caveat     -> ..._answer_has_exactly_these_keys
+  leave the other yes words out of the caveat -> ..._answer_has_exactly_these_keys
   serve call text from another route     -> ..._only_two_modules_touch_the_call_text
   evaluate despite a playbook mismatch   -> ..._outcome_says_which_case_applies
   report no fields as evaluated          -> ..._outcome_says_which_case_applies
@@ -137,9 +139,11 @@ def _outcome(client, fake, extracted, callee):
     (True, 'yes', 'Yes. We arent.', False),
     (True, 'yes', 'Yes. No.', False),
     (False, 'no', 'No. Yes.', False),
-    # A character that is not read could turn the answer round.
-    (True, 'yes', 'Yes. \u041d\u0435\u0442.', False),
-    (True, 'yes', 'Yes \U0001f44e', False),
+    # A character that is not read could turn the answer round. Each call
+    # has a second, readable turn, so the call is evaluated and the field is
+    # refused by the per-field rule, not as no_readable_callee_speech.
+    (True, 'yes', ['Yes. \u041d\u0435\u0442.', 'Thank you.'], False),
+    (True, 'yes', ['Yes \U0001f44e', 'Thank you.'], False),
     (True, 'yes \U0001f44e', 'Yes, we are open.', False),
     (True, 'yes', 'Yes \u2014 we\u2019re open\u2026', True),   # typeset
     # The whole turn holds only plain words, with no "?" or "!" anywhere.
@@ -191,8 +195,11 @@ def _outcome(client, fake, extracted, callee):
 ])
 def test_bool_quote_must_carry_the_value(client, fake, value, quote, turn,
                                          quoted):
+    turns = turn if isinstance(turn, list) else [turn]
     body = _outcome(client, fake, {'answer_given': value,
-                                   'answer_given_quote': quote}, [turn])
+                                   'answer_given_quote': quote}, turns)
+    if len(turns) > 1:
+        assert body['evaluation'] == 'evaluated'
     assert ('answer_given' in body['quoted']) is quoted
     if quoted:
         assert body['quoted']['answer_given'] is value
