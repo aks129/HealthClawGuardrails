@@ -203,9 +203,9 @@ def test_a_repeat_does_not_wait_on_a_purge_that_waits_on_it(app):
 
 @postgres_only
 def test_a_purge_already_past_the_records_fails_loudly(app, monkeypatch):
-    """The record is written after the purge's call_records delete and
-    commits before its action delete returns. The purge must not report
-    success; run again, it takes the record."""
+    """A purge that has to wait for a new record has already passed
+    call_records. It must not report success; run again, it takes the
+    record. MUTATION: skip the count check in purge_tenant -> red."""
     action_id = _row(age=timedelta(minutes=1))
     written, go_on = threading.Event(), threading.Event()
     real = call_records.add_audit_event

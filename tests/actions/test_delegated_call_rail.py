@@ -22,7 +22,7 @@ PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
   8  drop call_records from the purge list         -> ..._purge_removes_call_records
   9  register without checking VOICE_PROVIDER      -> ..._unregistered_without_a_provider
   10 drop the production refusal in fake preflight -> ..._fake_refuses_in_production
-  11 drop the unique constraint on action_id       -> ..._terminal_event_is_recorded_once
+  11 drop the unique constraint on action_id       -> ..._duplicate_lookup_is_tenant_scoped
   12 drop the action-id term of the reconcile guard -> ..._another_action_is_not_recorded
   13 drop the provider-ref term                    -> ..._for_another_call_is_not_recorded
   14 drop the terminal term                        -> ..._non_terminal_event_after_grace_...

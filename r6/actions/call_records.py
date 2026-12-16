@@ -23,9 +23,9 @@ MAX_PLAUSIBLE_DURATION_S = 3600
 
 class CallRecord(db.Model):
     __tablename__ = 'call_records'
-    # Unique: a provider retries its webhook, and reconcile can race it; the
-    # second terminal event for an action inserts nothing. Named as the
-    # migration names it.
+    # Unique as a backstop: record_terminal_event looks for the record under
+    # the action's lock, so a second terminal event inserts nothing. An
+    # insert that still reaches this raises. Named as the migration names it.
     __table_args__ = (
         db.UniqueConstraint('action_id', name='uq_call_records_action_id'),)
 
@@ -66,13 +66,17 @@ def record_terminal_event(action, event, provider):
     even its audit row, and returns the verdict of the first. An action that
     is gone, purged for example, gets no record and no audit row.
 
-    The action's row stays locked until the commit, so a purge of it is
-    either finished before the record is written, and nothing is, or waits
-    and then sees the record (#1265). One already past its call_records
-    delete fails its own count check, rolls back and reports the error; run
-    again, it deletes the record. The lock comes before anything else is
-    written or waited for: a purge that holds the record's row wants the
-    action's next. SQLite has no row locks.
+    The action's row stays locked until the commit (#1265). A purge that got
+    there first finishes, and then nothing is written. A purge that has to
+    wait for a new record fails its count check and must be run again: it
+    deletes call_records before the action, so it has already missed the
+    record. It reports the error and rolls back. The lock comes before
+    anything else is written or waited for: a purge that holds the record's
+    row wants the action's next.
+
+    SQLite has no row locks. Two reports at the same moment can both find no
+    record there, and the second insert raises: the webhook answers 500 and
+    the provider's retry finds the first.
 
     A closed tenant takes no new records. The call was placed before the
     person disconnected, so how it ended is still kept, but nothing said on
