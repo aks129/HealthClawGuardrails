@@ -24,10 +24,22 @@ from r6.actions.playbooks import QUOTE_SUFFIX, load_all, outcome_schema
 from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 
 #: Sent with every answer, so a reader that sees only the JSON has it.
-CAVEAT = ('Quoted means the callee said words that state the value. It is not '
-          'confirmed: the words may answer another question or be corrected '
-          'later in the call. Check with the business before acting on it.')
+CAVEAT = (
+    'Quoted means the callee said words that match the value. It is not '
+    'confirmed: the words may answer another question or be corrected later '
+    'in the call. For a time, only the hour, the minute and the weekday or '
+    'day of the month were compared; the week, month and year were not. A '
+    'time without an offset is the local time of the office that was called. '
+    'Check with the business before acting on it.')
 
+#: Typeset characters read as their plain forms.
+_TYPESET = str.maketrans({
+    '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"',
+    '\u2013': '-', '\u2014': '-', '\u2026': '.', '\u00a0': ' ',
+    '\u202f': ' '})
+#: The only characters a text that states anything may hold. Another script,
+#: an emoji or a symbol can turn an answer round, and none of them is read.
+_READABLE = re.compile(r'''[A-Za-z0-9 \t\r\n.,;:!?'"()-]*''')
 #: Answer words: a quote states a boolean only with one of these.
 _YES = frozenset({'yes', 'yeah', 'yep', 'yup', 'correct', 'absolutely',
                   'definitely'})
@@ -36,19 +48,22 @@ _NO = frozenset({'no', 'nope', 'nah'})
 _NOT_A_NO = frozenset({'problem', 'idea', 'worries'})
 #: Negations. Never an answer ("don't know" says neither), but a turn that
 #: has one cannot carry a yes. "t" is what a contraction such as "can't"
-#: leaves after normalizing; the rest are contractions written without the
+#: leaves once split; the rest are contractions written without the
 #: apostrophe.
-_NEGATIONS = frozenset({'not', 'never', 'cannot', 't', 'cant', 'wont', 'dont'})
+_NEGATIONS = frozenset(
+    'not never cannot t cant wont dont isnt arent wasnt werent didnt doesnt '
+    'couldnt wouldnt shouldnt hasnt havent'.split())
 #: Words for a half of the day.
 _AM = frozenset({'am', 'morning', 'midnight'})
 _PM = frozenset({'pm', 'afternoon', 'evening', 'noon'})
-#: The only other words a turn that states a time may hold. A refusal, a
+#: The only other words a turn that states a time may hold ("?" is not one,
+#: so a question is refused where it is punctuated). A refusal, a
 #: correction, a number in words, another day: each needs a word that is not
 #: here, so none has to be listed. Never add one that could turn a time down,
 #: as "I have work" or "I have an appointment" does.
 _PLAIN = frozenset(
     'yes yeah yep yup sure ok okay great good fine perfect thanks thank '
-    'please hi hello i we you it that then there s ll re m p a an the and '
+    'please hi hello i we you it that then there s ll re m a an the and '
     'is are will be can do have see come by at on in for of o clock open '
     'free available opening slot works'.split())
 #: All that may stand between an hour and its half: "3 in the afternoon",
@@ -63,12 +78,23 @@ _MONTHS = ('january', 'february', 'march', 'april', 'may', 'june', 'july',
            'august', 'september', 'october', 'november', 'december')
 
 
-def _tokens(text):
-    return re.findall(r'[a-z]+|[0-9]+', str(text).lower())
+def _words(text):
+    """The text as lower-case words and numbers, with '|' for the end of a
+    sentence, ',' for a lesser break and '?', or None when it holds anything
+    _READABLE does not: a character dropped here is one no check below can
+    see. "p.m." and "p m" are the word pm."""
+    text = text.translate(_TYPESET)
+    if not _READABLE.fullmatch(text):
+        return None
+    text = re.sub(r'(?<![a-z])([ap])\.?\s*m(?![a-z])', r'\1m', text.lower())
+    # A dot or colon inside a number (3.15, 3:15) is no break.
+    found = re.findall(r'[a-z]+|[0-9]+|[,()"?;!\r\n-]|[.:](?![0-9])', text)
+    return ['|' if w in '.:;!\r\n' else ',' if w in ',()"-' else w
+            for w in found]
 
 
-def _norm(text):
-    return ' %s ' % ' '.join(_tokens(text))
+def _norm(words):
+    return ' %s ' % ' '.join(w for w in words or () if w.isalnum())
 
 
 def _typed(kind, value, zone=None):
@@ -98,10 +124,9 @@ def _contact_zone(action):
         return None
 
 
-def _answers(text):
-    """The words of a text that can answer, without the "no" of a "no
-    problem", "no idea" or "no worries"."""
-    words = _tokens(text)
+def _answers(words):
+    """The words that can answer, without the "no" of a "no problem", "no
+    idea" or "no worries"."""
     return {word for word, after in zip(words, words[1:] + [''])
             if not (word == 'no' and after in _NOT_A_NO)}
 
@@ -109,10 +134,11 @@ def _answers(text):
 def _bool_carried(value, quote, turn):
     """The quote says the value with an answer word (a yes for true, a no
     for false), it is an answer in the turn too, and the turn never says the
-    other: no "no" and no negation beside a yes, no yes beside a no."""
+    other: no "no" and nothing from _NEGATIONS beside a yes, no yes beside a
+    no."""
     want, other = (_YES, _NO | _NEGATIONS) if value else (_NO, _YES)
     return bool(want & _answers(quote) and want & _answers(turn)
-                and not other & set(_tokens(turn)))
+                and not other & set(turn))
 
 
 def _half(words, i):
@@ -120,10 +146,7 @@ def _half(words, i):
     morning") names none, nor does the verb of "I am" and "am I"."""
     word = words[i]
     before = words[i - 1] if i else ''
-    after = words[i + 1] if i + 1 < len(words) else ''
-    if word == 'm' and before in ('a', 'p'):
-        return before + 'm'
-    if before == 'good' or (word == 'am' and 'i' in (before, after)
+    if before == 'good' or (word == 'am' and 'i' in (before, *words[i+1:i+2])
                             and not before.isdigit()):
         return None
     return 'am' if word in _AM else 'pm' if word in _PM else None
@@ -131,26 +154,27 @@ def _half(words, i):
 
 def _half_beside(words, first, last, weekday):
     """Whether a half of the day is said right beside the hour that fills
-    words[first] to words[last], with nothing but _BETWEEN, and after the
-    hour the value's weekday, in between. A half said about something else
-    does not count: "We are open in the morning. Tuesday at 3." """
+    words[first] to words[last]: after it, with nothing but _BETWEEN and the
+    value's weekday in between, or before it, with nothing but _BETWEEN and a
+    comma. A half in another sentence or clause does not count: "We are open
+    in the morning. Tuesday at 3", "Tuesday at 3. In the morning we ..." """
     i = last + 1
     while i < len(words) and words[i] in _BETWEEN | {weekday}:
         i += 1
-    if words[i:i + 2] in (['a', 'm'], ['p', 'm']):
-        return True
     if i < len(words) and _half(words, i):
         return True
     i = first - 1
-    while i >= 0 and words[i] in _BETWEEN:
+    while i >= 0 and words[i] in _BETWEEN | {','}:
         i -= 1
-    return i >= 0 and words[i] not in ('am', 'm') and bool(_half(words, i))
+    return i >= 0 and bool(_half(words, i))
 
 
 def _stated(value, words):
     """Which of 'hour' and 'day' the words state for this value, or None
     when they hold any number, half of the day or other word that neither the
-    value nor _PLAIN accounts for. Every number must be one of:
+    value nor _PLAIN accounts for. The value's month is a word for it only
+    beside its day ("May 4", "4th of May"): "we may" is not. Every number must
+    be one of:
     - the value's day: an ordinal (15th), or the number after its month;
     - its hour on a 12-hour clock (3), with the value's half of the day said
       right beside it for it to count as stated;
@@ -159,10 +183,13 @@ def _stated(value, words):
       one is on the hour, so 3 is not 3:15 and 3:30 is not 3:00."""
     half = 'pm' if value.hour >= 12 else 'am'
     weekday = _WEEKDAYS[value.weekday()]
-    known = _PLAIN | _ORDINALS | _AM | _PM | {
-        weekday, _MONTHS[value.month - 1]}
+    month = _MONTHS[value.month - 1]
+    known = _PLAIN | _ORDINALS | _AM | _PM | {weekday, ',', '|'}
     if (value.second or value.microsecond   # no one says the seconds
-            or any(not w.isdigit() and w not in known for w in words)
+            or any(not (w.isdigit() or w in known or w == month and (
+                ''.join(words[i+1:i+2]).isdigit()
+                or words[max(i-1, 0):i] == ['of']))
+                for i, w in enumerate(words))
             or {_half(words, i) for i in range(len(words))} - {half, None}
             or any(word in words and value.hour != hour
                    for word, hour in _NAMED_HOURS.items())):
@@ -177,13 +204,13 @@ def _stated(value, words):
         i += 1
         if not word.isdigit():
             continue
-        if after in _ORDINALS or before == _MONTHS[value.month - 1]:
-            if int(word) != value.day:
+        if after in _ORDINALS or before == month:
+            if word not in (str(value.day), '%02d' % value.day):
                 return None
             stated.add('day')
             continue
         minute = after if len(after) == 2 and after.isdigit() else None
-        if int(minute or 0) != value.minute:
+        if (minute or '00') != '%02d' % value.minute:
             return None
         if minute:
             i += 1
@@ -204,11 +231,12 @@ def _datetime_carried(value, quote, turn):
     the field not quoted, whichever part the extractor quoted. This fails
     closed: most turns that say more than the time do the same.
 
-    What it does not catch: a correction or refusal in a later turn, a
-    question in plain words ("Can you do Tuesday at 3 pm?"), and the year."""
+    What it does not catch: a correction or refusal in a later turn, and a
+    question with no question mark. The week, month and year are not
+    compared: "Tuesday at 3 pm" states that hour of any Tuesday, and "the
+    15th" the 15th of any month. CAVEAT says so in the answer."""
     both = {'hour', 'day'}
-    return (_stated(value, _tokens(quote)) == both
-            and _stated(value, _tokens(turn)) == both)
+    return _stated(value, quote) == both and _stated(value, turn) == both
 
 
 def _carried(value, quote, turn):
@@ -240,9 +268,9 @@ def typed_outcome(action, extracted, turns):
     """(quoted, not_quoted, evaluation). Only the sealed outcome field
     names are considered. A field is quoted when all of these hold:
     - its value has its declared type, and is rebuilt here, never echoed;
-    - its quote is the callee's own words: a normalized, whole-word
-      substring of a callee turn, so a quote of the agent's turn does not
-      count;
+    - its quote is the callee's own words: a run of whole words in a callee
+      turn, so a quote of the agent's turn does not count;
+    - neither holds a character that is not read (see _READABLE);
     - the quote carries the value: a yes or a no matching a boolean, with
       no opposite in that turn; a datetime's time and day, with nothing in
       the turn beyond that but a few plain words (see _datetime_carried).
@@ -273,7 +301,7 @@ def typed_outcome(action, extracted, turns):
     # engine's alike. Enum fields are never quoted (_typed has no enum).
     types = {f['name']: f['type'] for f in outcome_schema(loaded)['fields']
              if not f['name'].endswith(QUOTE_SUFFIX)}
-    callee = [_norm(text) for role, text in turns
+    callee = [_words(text) for role, text in turns
               if role == 'callee' and text.strip()]
     if not callee:
         return {}, names, 'no_callee_speech'
@@ -282,9 +310,9 @@ def typed_outcome(action, extracted, turns):
     for name in names:
         value = _typed(types.get(name), extracted.get(name), zone)
         quote = extracted.get(name + QUOTE_SUFFIX)
-        quote = _norm(quote) if isinstance(quote, str) else ''
-        if value is not None and quote.strip() and any(
-                quote in turn and _carried(value, quote, turn)
+        quote = _words(quote) if isinstance(quote, str) else None
+        if value is not None and _norm(quote).strip() and any(
+                _norm(quote) in _norm(turn) and _carried(value, quote, turn)
                 for turn in callee):
             quoted[name] = _serialized(value)
         else:

@@ -14,6 +14,8 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   count the no of "no problem"           -> ..._bool_quote_must_carry_the_value
   drop each clause of _stated, one by one -> ..._datetime_quote_must_carry_the_value
   add a word that refuses to _PLAIN      -> ..._datetime_quote_must_carry_the_value
+  drop a character that is not read      -> ..._character_that_is_not_read_...
+  convert a number in the text with int  -> ..._number_too_long_to_convert_...
   check the quote only, or the turn only -> ..._datetime_quote_must_carry_the_value
   leave astimezone outside the try       -> ..._value_no_zone_can_hold_is_not_quoted
   catch ValueError only                  -> ..._value_no_zone_can_hold_is_not_quoted
@@ -119,6 +121,14 @@ def _outcome(client, fake, extracted, callee):
     (False, 'not', 'We are not sure.', False),
     (True, 'yes', "Yes, but we can't today.", False),  # negation in the turn
     (True, 'yes', 'Yes, but we cant today.', False),   # no apostrophe
+    (True, 'yes', 'Yes, but we arent open.', False),
+    # A character that is not read could turn the answer round.
+    (True, 'yes', 'Yes. \u041d\u0435\u0442.', False),
+    (True, 'yes', 'Yes \U0001f44e', False),
+    (True, 'yes \U0001f44e', 'Yes, we are open today.', False),
+    (True, 'yes', 'Yes \u2014 we\u2019re open\u2026', True),   # typeset
+    # The "no" ends its sentence, so it answers.
+    (False, 'no', 'No. Problem is, we are closed.', True),
     # These say "no" and answer nothing.
     (False, 'no', 'No problem, this is the clinic.', False),
     (False, 'no problem', 'No problem, this is the clinic.', False),
@@ -156,6 +166,7 @@ T12 = '2026-12-15T12:00:00'
 M15 = '2026-12-15T15:15:00'
 T3 = '2026-12-03T15:00:00'
 PM9 = '2026-12-15T21:00:00'
+MAY4 = '2027-05-04T15:00:00'   # a Tuesday
 
 
 DATETIME_ROWS = [
@@ -248,8 +259,30 @@ DATETIME_ROWS = [
     (PM, 'I have an appointment Tuesday at 3 pm', False),
     (PM, 'We can do Tuesday at 3 pm', True),
     (PM, 'Yes, we have an opening Tuesday the 15th at 3 pm', True),
-    # Known limit, pinned: a question in plain words reads as a statement.
-    (PM, 'Can you do Tuesday at 3 pm?', True),
+    (PM, 'Can you do Tuesday at 3 pm?', False),
+    # Known limits, pinned: a question with no question mark, and a half of
+    # the day from a next sentence with no full stop before it.
+    (PM, 'Can you do Tuesday at 3 pm', True),
+    (AM, 'Tuesday at 3 in the morning we are open', True),
+    # Known limit, pinned: the week, the month and the year are not compared.
+    ('2026-12-22T15:00:00', 'Tuesday at 3 pm', True),
+    ('2026-10-15T15:00:00', 'the 15th at 3 pm', True),
+    # A half of the day in the next sentence or clause is not this hour's.
+    (AM, 'Tuesday at 3. In the morning we are open', False),
+    (AM, 'Tuesday at 3.In the morning we are open', False),
+    (AM, 'Tuesday at 3, in the morning we are open', False),
+    (PM, 'Tuesday afternoon, at 3', True),
+    (PM, '3 p. m. on Tuesday', True),
+    (PM, 'Tuesday at 3 pm, 3 a. m.', False),
+    # A minute belongs to its hour only with no break between them.
+    (M15, 'Tuesday at 3.15 pm', True),
+    (M15, 'Tuesday at 3. 15 pm', False),
+    (M15, 'Tuesday at 3, 15 pm', False),
+    # "May" is a month only beside its day.
+    (MAY4, 'Tuesday, May 4 at 3 pm', True),
+    (MAY4, 'the 4th of May at 3 pm', True),
+    (MAY4, 'We may have Tuesday at 3 pm', False),
+    (MAY4, 'The 4th may be free at 3 pm', False),
     # Known limits, pinned: these are refused though the callee agrees.
     (PM, 'No, Tuesday at 3 pm works', False),
     (PM, 'Tuesday at three p.m.', False),
@@ -302,6 +335,34 @@ def test_datetime_quote_must_carry_the_value(client, fake, value, quote,
     assert body['evaluation'] == 'evaluated'
 
 
+@pytest.mark.parametrize('said', [
+    ' \u041d\u0435\u0442, \u0437\u0430\u043d\u044f\u0442\u043e.',   # "No, it is taken."
+    ' \u4e0d\u884c',                # "won't do"
+    ' \U0001f645', ' \u274c',       # an emoji, a cross
+    ' \uff13', ' \u00bd', ' \u00b2',   # full-width 3, a half, superscript 2
+    ' e\u0301', '\u0336',           # combining accent, strike-through
+    '\u200b', '\u202e', '\x00',     # characters with no shape of their own
+    ' / 4 pm', ' +1', ' ~', ' *', ' = [no]',
+])
+def test_a_character_that_is_not_read_leaves_a_time_not_quoted(client, fake,
+                                                               said):
+    """Dropping it would leave "Tuesday at 3 pm" and nothing else."""
+    for quote, turn in (('Tuesday at 3 pm', 'Tuesday at 3 pm' + said),
+                        ('Tuesday at 3 pm' + said, 'Tuesday at 3 pm')):
+        body = _outcome(client, fake, {'answer_time': PM,
+                                       'answer_time_quote': quote}, [turn])
+        assert (body['quoted'], body['evaluation']) == ({}, 'evaluated')
+
+
+def test_a_number_too_long_to_convert_is_not_quoted(client, fake):
+    """int() refuses a string of more than 4300 digits."""
+    for end in ('', 'th'):
+        body = _outcome(client, fake, {'answer_time': PM,
+                                       'answer_time_quote': 'Tuesday at 3 pm'},
+                        ['Tuesday at 3 pm ' + '9' * 5000 + end])
+        assert 'answer_time' in body['not_quoted']
+
+
 def test_a_correction_in_a_later_turn_is_not_seen(client, fake):
     """Known limit, pinned: only the turn that holds the quote is read. The
     caveat in the answer says so."""
@@ -318,6 +379,9 @@ def test_the_answer_has_exactly_these_keys(client, fake):
     assert set(body) == {'action_id', 'status', 'disposition', 'duration_s',
                          'evaluation', 'quoted', 'not_quoted', 'caveat'}
     assert body['caveat'] == call_outcome.CAVEAT
+    for said in ('not confirmed', 'week, month and year were not',
+                 'local time of the office'):
+        assert said in body['caveat']
 
 
 @pytest.mark.parametrize('turns,disposition,closed', [
