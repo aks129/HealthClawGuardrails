@@ -76,10 +76,11 @@ def test_a_service_or_premium_callback_number_is_refused(number):
         _render(facts=dict(FACTS, callback_phone=number))
 
 
-def test_the_opening_and_voicemail_are_the_owner_ruled_text_byte_for_byte():
+def test_the_opening_and_voicemail_are_this_text_byte_for_byte():
     script = _render()
     assert script.first_message == (
-        'Hi, this is an AI assistant, and this call is being transcribed. '
+        'Hi, this is an AI assistant, and this call is being recorded and '
+        'transcribed. '
         "I'm calling on behalf of Sunny. "
         'Am I speaking with Northside Family Practice?')
     assert script.voicemail_message == (
