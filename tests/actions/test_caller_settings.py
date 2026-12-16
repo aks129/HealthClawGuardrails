@@ -6,7 +6,7 @@ audited. Synthetic data only.
 
 MUTATIONS, one per line, each run and caught by the test named (the first
 test that goes red under -x; tests/actions/test_caller_settings.py unless
-another file is named). 66 run, all caught; 1 control green.
+another file is named). 70 run, all caught; 1 control green.
 
 The guard code:
   greeting placed before the disclosure        -> ..._defaults_render_byte_identical_to_the_constants
@@ -56,7 +56,13 @@ The guard code:
   a 422 refusal leaves no audit row            -> ..._every_refusal_with_the_secret_is_audited_once
   a 409 refusal leaves no audit row            -> ..._a_stale_version_is_a_conflict
   drop the red-flag screen at save             -> ..._the_red_flag_screen_runs_at_save
-  leave the settings out of `spoken`           -> ..._the_red_flag_screen_runs_again_at_propose
+  drop the red-flag screen from the
+    stored-settings check                      -> ..._a_stored_text_the_screen_refuses_is_the_operators
+  use stored values without checking them      -> ..._a_bad_stored_text_is_named_not_used
+  TENANT_SOURCE_KINDS loses an entry           -> ..._every_tenant_source_the_kernel_knows_is_classified
+  TenantSource gains a member (r6/access.py)   -> ..._every_tenant_source_the_kernel_knows_is_classified
+  the secret check accepts any value           -> tests/test_write_guard_matrix.py
+                                                  (the wrong-secret probe's audit detail)
   drop the history-conflict log line           -> ..._a_history_that_outlived_its_row_says_so
   the card drops the voicemail line            -> ..._the_card_shows_the_operator_words_verbatim
   drop the tenant-credential check at the gate -> ..._a_tenant_credential_is_refused_even_with_the_secret
@@ -750,27 +756,29 @@ def test_the_voicemail_prefix_always_comes_first(client):
         VOICEMAIL_PREFIX + ' Hello, this is Example Clinic. Goodbye.')
 
 
-@pytest.mark.parametrize('path, method, body, detail', [
-    (URL, 'PUT', b'[1]', 'caller settings save refused; reason=not_an_object'),
+@pytest.mark.parametrize('path, method, body, status, detail', [
+    (URL, 'PUT', b'[1]', 400,
+     'caller settings save refused; reason=not_an_object'),
     (URL, 'PUT', b'{"version": true, "settings": {"greeting_body": "x"}, '
-                 b'"updated_by": "op-7"}',
+                 b'"updated_by": "op-7"}', 422,
      'caller settings save refused; reason=invalid; '
      'codes=invalid_version,placeholders'),
-    (URL + '/preview', 'POST', b'[1]',
+    (URL + '/preview', 'POST', b'[1]', 400,
      'caller settings preview refused; reason=not_an_object'),
     (URL + '/preview', 'POST', b'{"settings": {"voicemail_message": "5"}}',
-     'caller settings preview refused; reason=invalid; codes=digits'),
-    (URL + '/preview', 'POST', b'{"other": 1}',
+     422, 'caller settings preview refused; reason=invalid; codes=digits'),
+    (URL + '/preview', 'POST', b'{"other": 1}', 422,
      'caller settings preview refused; reason=invalid; codes=unknown_field'),
 ])
 def test_every_refusal_with_the_secret_is_audited_once(client, app, path,
-                                                       method, body, detail):
+                                                       method, body, status,
+                                                       detail):
     """A refusal past the gate leaves exactly one untenanted row with a
     fixed detail: the action, the reason and, for a 422, its codes. Nothing
     that was sent."""
     resp = client.open(path, method=method, headers=H, data=body,
                        content_type='application/json')
-    assert resp.status_code in (400, 422)
+    assert resp.status_code == status
     assert [row[:3] for row in _audit_rows(app)] == [
         (None, 'failure', detail)]
 
@@ -791,24 +799,35 @@ def test_the_red_flag_screen_runs_at_save(client, settings, field):
     assert resp.get_json()['errors'][0]['code'] == 'red_flag'
 
 
-def test_the_red_flag_screen_runs_again_at_propose(client, app, auth_headers,
-                                                   builder, tenant_id):
-    """A stored text that reached the table without the save's screen is
-    still screened with the plan, and nothing is staged."""
+def test_a_stored_text_the_screen_refuses_is_the_operators(
+        client, app, auth_headers, builder, tenant_id, caplog):
+    """A stored text that reached the table without the save's screen, or
+    that a later lexicon matches, is screened in the stored-settings check:
+    503 calls_not_enabled for the operator to fix, never a 911 instruction
+    to the person asking for opening hours. Nothing is staged."""
     with app.app_context():
         db.session.add(cs.CallerSettings(
             id=1, version=1, voicemail_message='About chest pain. Goodbye.',
             updated_at=TUESDAY.replace(tzinfo=None), updated_by='op-7'))
         db.session.commit()
-    resp = client.post('/r6/actions/calls/propose', headers=auth_headers,
-                       json={'playbook_id': 'office-info',
-                             'contact_id': builder,
-                             'stated': {'topic': 'hours'}})
-    assert resp.status_code == 422
-    assert resp.get_json()['error_code'] == 'emergency_indicated'
+    with caplog.at_level(logging.ERROR, logger='r6.actions.calls'):
+        resp = client.post('/r6/actions/calls/propose', headers=auth_headers,
+                           json={'playbook_id': 'office-info',
+                                 'contact_id': builder,
+                                 'stated': {'topic': 'hours'}})
+    assert resp.status_code == 503
+    assert resp.get_json()['error_code'] == 'calls_not_enabled'
+    assert 'emergency' not in resp.get_data(as_text=True).lower()
+    assert ('stored caller settings fail the render check: '
+            'voicemail_message') in caplog.text
+    assert 'chest' not in caplog.text
     with app.app_context():
+        details = [r.detail for r in AuditEventRecord.query.filter_by(
+            tenant_id=tenant_id)]
         assert ProposedAction.query.filter_by(
             tenant_id=tenant_id).count() == 0
+    assert 'call plan refused; reason=caller_settings_invalid' in details
+    assert 'emergency_indicated' not in details
 
 
 def test_the_card_shows_the_operator_words_verbatim(client, app, auth_headers,
@@ -910,3 +929,46 @@ def test_a_tenant_credential_is_refused_even_with_the_secret(
     with app.app_context():
         assert db.session.get(cs.CallerSettings, 1) is None
         assert cs.CallerSettingsSave.query.count() == 0
+
+
+
+def test_every_tenant_source_the_kernel_knows_is_classified():
+    """The gate's list of tenant credentials is kept by hand; the kernel's
+    list of tenant sources is an enum. A new member fails here until
+    someone says which refusal covers it, and each kind named is one the
+    refusal test sends."""
+    from r6.access import TenantSource
+    assert set(cs.TENANT_SOURCE_KINDS) == {m.name for m in TenantSource}
+    sent = {kind for kind, _where, _make in _TENANT_CREDENTIALS}
+    for name, kind in cs.TENANT_SOURCE_KINDS.items():
+        if name == 'DEFAULT':
+            assert kind is None
+        else:
+            assert kind in sent, name
+
+
+def _seed_bad_greeting(app):
+    with app.app_context():
+        db.session.add(cs.CallerSettings(
+            id=1, version=1, greeting_body='Hello there.',
+            updated_at=TUESDAY.replace(tzinfo=None), updated_by='op-7'))
+        db.session.commit()
+
+
+def test_a_bad_stored_text_is_named_not_used(client, app):
+    """A saved text that no longer passes is not carried into a preview or
+    kept by a save of the other field: it is named, with stored_invalid,
+    and nothing is saved. Sending a new value, or null, clears it."""
+    _seed_bad_greeting(app)
+    preview = client.post(URL + '/preview', headers=H,
+                          json={'settings': {}})
+    assert preview.status_code == 422
+    assert preview.get_json()['errors'] == [{
+        'field': 'greeting_body', 'code': 'stored_invalid',
+        'message': cs.MESSAGES['stored_invalid']}]
+    save = _put(client, {'voicemail_message': VOICEMAIL}, version=1)
+    assert save.status_code == 422
+    assert save.get_json()['errors'][0]['code'] == 'stored_invalid'
+    assert client.get(URL, headers=H).get_json()['version'] == 1
+    assert _put(client, {'greeting_body': None},
+                version=1).status_code == 200

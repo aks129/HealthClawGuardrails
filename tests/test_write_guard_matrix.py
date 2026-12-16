@@ -646,11 +646,18 @@ MATRIX: tuple = (
         note="The words the AI caller says after the fixed disclosure, and "
              "its voicemail, for the whole deployment. Operator-scoped like "
              "ops-reap: X-Internal-Secret, fail-closed when unset, no "
-             "public-tenant exemption, no tenant read. The refusal is "
+             "public-tenant exemption. After the secret check, any tenant "
+             "credential present (X-Tenant-Id, a step-up token or bearer, "
+             "the session, the tenant query keys or body fields) refuses "
+             "too, so the wrong-secret probe also pins the refusal's audit "
+             "detail: without it, the probe's X-Tenant-Id would answer 403 "
+             "whether or not the secret check works. Every refusal is "
              "audited with no tenant; so is a save, naming the fields and "
              "version, never the text. TENANT_FILTER is correctly absent: "
              "one row, no tenant. A save never reaches a plan already "
              "proposed; the builder seals the words at propose.",
+        extra={"wrong_secret_audit_detail":
+               "caller settings refused; reason=no-secret"},
     ),
     Row(
         id="wearables-sync-now",
@@ -1268,6 +1275,17 @@ def test_internal_secret_row_refuses_a_wrong_secret(client, app, row, secrets):
     assert resp.status_code == row.internal_secret_status, (
         f"{row.method} {row.path} answered {resp.status_code} to a wrong "
         f"secret; pinned status is {row.internal_secret_status}")
+    detail = row.extra.get("wrong_secret_audit_detail")
+    if detail is not None:
+        # A route that also refuses the probe's tenant headers answers the
+        # same status either way; the refusal row says which check fired.
+        from r6.models import AuditEventRecord
+        with app.app_context():
+            refusals = [r.detail for r in AuditEventRecord.query.filter_by(
+                tenant_id=None, outcome="failure")]
+        assert refusals == [detail], (
+            f"{row.id}: the wrong secret was refused by another check: "
+            f"{refusals}")
 
 
 def test_ingest_bundle_and_seed_diverge_on_the_public_tenant_exemption(

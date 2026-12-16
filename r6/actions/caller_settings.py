@@ -20,9 +20,17 @@ gate and the same bounded refusal audit as the other secret-only routes
 (#1131). They take no tenant. A save is audited with no tenant, naming
 which fields changed and the new version, never the text. Every refusal is
 audited too, with no tenant, through the same bounded refusal path, with a
-fixed detail naming only the reason: a missing secret, a body that is not
-an object (400), a version conflict (409) or an invalid setting (422, with
-its codes).
+fixed detail naming only the reason: a missing secret, a tenant credential
+present beside the secret (403, naming its kind), a body that is not an
+object (400), a version conflict (409) or an invalid setting (422, with its
+codes). Two cases leave no caller-settings row: a request the rate limiter
+answers 429 before this module runs, and a refusal past the per-client
+refusal budget, which leaves the budget's one row or nothing.
+
+The gate checks the secret first, before the body is parsed. Then it
+refuses any tenant credential that is present, as the kernel reads them
+(see TENANT_SOURCE_KINDS); for the body fields that means parsing the body,
+which happens only after the secret has passed.
 
 The console's own checks live in the operator console's own repository,
 and a reviewer there checks them:
@@ -33,7 +41,7 @@ and a reviewer there checks them:
 - the signed-out and unset-owner cases in the same file (sign-in).
 
 Nothing checks the texts for health content beyond the red-flag screen,
-which runs at save and again at propose. The approval card, which shows
+which runs at save and again in the stored-settings check at propose. The approval card, which shows
 both texts verbatim, is the last control.
 
 GET  /r6/admin/caller-settings          current settings, defaults, fixed texts
@@ -111,6 +119,20 @@ _TENANT_HEADERS = ('X-Step-Up-Token', 'Authorization', 'X-Tenant-Id',
 _TENANT_QUERY_KEYS = ('tenant_id', 'tenant', 't')
 _TENANT_BODY_KEYS = ('tenant_id', 'step_up_token')
 
+#: Every place the kernel can learn a tenant from (r6.access.TenantSource),
+#: by name, mapped to the refusal kind that covers it here. DEFAULT is the
+#: route's own literal, not something a request carries, so it maps to
+#: None. tests/actions/test_caller_settings.py fails when TenantSource
+#: gains a member this map does not classify.
+TENANT_SOURCE_KINDS = {
+    'SESSION': 'session',
+    'HEADER': 'x-tenant-id',
+    'QUERY': 'query',
+    'BODY': 'body',
+    'SHARP': 'x-fhir-server-url',
+    'DEFAULT': None,
+}
+
 #: Every error message, by code. Fixed: none repeats what was sent.
 MESSAGES = {
     'required': 'A value is required.',
@@ -125,6 +147,8 @@ MESSAGES = {
     'denies_ai': 'The caller must not deny being an AI or claim to be a '
                  'person.',
     'red_flag': 'This text has words the emergency screen refuses.',
+    'stored_invalid': 'The saved text no longer passes the checks. Enter a '
+                      'new one, or send null for the default.',
     'unknown_field': 'This request has a field that is not a setting.',
     'invalid_settings': 'The settings must be an object.',
     'invalid_version': 'The version must be the whole number last read.',
@@ -175,11 +199,22 @@ def current():
     return _effective(_row())
 
 
+def _setting_error(key, value):
+    """The code for why a value cannot be a setting, or None: its rule,
+    then the red-flag screen every spoken value passes."""
+    code = _RULES[key](value)
+    if code is None and screen_text(value) is not None:
+        code = 'red_flag'
+    return code
+
+
 def failing_fields(settings):
-    """The names of the settings that fail their rule, sorted. Names only:
-    for a log line or a refusal, never the text."""
+    """The names of the settings that fail their rule or the red-flag
+    screen, sorted. Names only: for a log line or a refusal, never the
+    text. The screen runs here as well as at save, because the lexicon can
+    grow after a text was saved."""
     return sorted(key for key in DEFAULTS
-                  if _RULES[key](settings.get(key)) is not None)
+                  if _setting_error(key, settings.get(key)) is not None)
 
 
 def _view(row):
@@ -234,11 +269,13 @@ def _merged(given, base):
     merged, errors = dict(base), []
     for key in DEFAULTS:
         if key not in given:
+            # Kept from the saved row, so checked again: a row that skipped
+            # the rules, or one a later rule refuses, is named, not used.
+            if _setting_error(key, base[key]) is not None:
+                errors.append(_error(key, 'stored_invalid'))
             continue
         value = DEFAULTS[key] if given[key] is None else given[key]
-        code = _RULES[key](value)
-        if code is None and screen_text(value) is not None:
-            code = 'red_flag'
+        code = _setting_error(key, value)
         if code is not None:
             errors.append(_error(key, code))
         else:

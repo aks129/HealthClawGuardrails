@@ -16,13 +16,15 @@ Checked here, before anything is staged:
 - the office's local time is inside the calling window;
 - the person has attested the name to use and a callback number;
 - no identity fact comes from the assistant;
-- the stored caller settings pass the render check (a row that does not
-  refuses every proposal, with a reason of its own);
-- the red-flag screen passes over every value the agent would speak: the
-  contact label, the stated values, the profile disclosures other than
-  numbers, and the operator's greeting and voicemail text.
+- the stored caller settings pass their rules and the red-flag screen (a
+  row that does not refuses every proposal with 503 calls_not_enabled and
+  the reason caller_settings_invalid: the operator's text, not the
+  caller's);
+- the red-flag screen passes over every value the caller supplied or the
+  person saved: the contact label, the stated values and the profile
+  disclosures other than numbers. A hit there is emergency_indicated.
 
-Nothing checks the operator's texts for health content beyond that
+Nothing checks the operator's texts for health content beyond the red-flag
 screen, here and when they are saved. The approval card, which shows the
 opening line and voicemail verbatim, is the last control.
 
@@ -332,8 +334,10 @@ def propose_call():
     settings = caller_settings.current()
     failing = caller_settings.failing_fields(settings)
     if failing:
-        # The operator's stored text, not anything this caller sent. Names
-        # only in the log, never the text.
+        # The operator's stored text, not anything this caller sent: its
+        # rules and the red-flag screen. Nothing checks it for health
+        # content beyond that screen; the approval card is the last
+        # control. Names only in the log, never the text.
         logger.error('stored caller settings fail the render check: %s',
                      ','.join(failing))
         return _refused(tenant, 'caller_settings_invalid', 503,
@@ -356,13 +360,12 @@ def propose_call():
     # The red-flag floor, over every value the agent would speak. Numbers
     # are left out: they passed a digits-only rule, and '911' inside one is
     # not an emergency.
-    # The operator's greeting and voicemail are screened here too, as well
-    # as at save. Nothing checks them for health content beyond this
-    # screen; the approval card is the last control.
+    # The operator's greeting and voicemail are not here: the stored-settings
+    # check above screened them, so a hit in them is the operator's, not an
+    # emergency in this caller's request.
     spoken = [contact.label] + list(stated.values()) + [
         d.value for d in script.disclosures
-        if not _is_number(playbook, d.slot)] + [
-        settings['greeting_body'], settings['voicemail_message']]
+        if not _is_number(playbook, d.slot)]
     refusal = _emergency_refusal_or_none(tenant.id, '\n'.join(spoken))
     if refusal is not None:
         return refusal
