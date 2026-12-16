@@ -81,8 +81,8 @@ def test_outcome_carries_no_callee_string(client, fake):
         'business_confirmed_quote': 'the clinic, yes',   # the agent said it
         'reached': SENTINEL, 'reached_quote': SENTINEL,
         'notes': SENTINEL, SENTINEL: True,
-    }, turns=[['agent', 'Hi, this is an AI assistant. Am I speaking with '
-                        'the clinic, yes?'],
+    }, turns=[['agent', 'Hi, this is an AI assistant calling the clinic, '
+                        'yes, about an appointment.'],
               ['callee', 'Yes, we are open! Come by Tuesday at 3pm.'],
               # Its own turn: "two" in it is a number no time accounts for.
               ['callee', SENTINEL]])
