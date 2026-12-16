@@ -2,7 +2,11 @@
 network: every request goes to a router that answers from
 tests/fixtures/retell/ and fails on anything it does not know.
 
-The fixtures are written from Retell's published API schema, not recorded.
+Two fixtures are live: get_agent.json and get_retell_llm.json were saved,
+scrubbed, by scripts/retell_preflight_check.py against the real account on
+2026-12-16. The other three, call_analyzed.json, create_phone_call.json and
+create_retell_llm.json, are written from Retell's published API schema; no
+call has been placed to record them.
 
 The mutations each test catches are the table in the description of #1252,
 which added this file. They are not listed again here, so there is one list.
@@ -129,6 +133,17 @@ def test_preflight_passes_a_clean_agent(http):
     assert [s['path'] for s in http.sent] == [
         '/get-agent/agent_fixture', '/get-retell-llm/llm_stored']
     assert http.sent[0]['params'] == {'version': 'latest'}
+    # get-retell-llm defaults to the latest version; read the one the
+    # agent runs (version 0 in the recorded agent).
+    assert http.sent[1]['params'] == {'version': 0}
+
+
+def test_preflight_reads_the_latest_llm_only_when_the_agent_names_none(http):
+    status, agent = http.routes[('GET', AGENT)]
+    http.routes[('GET', AGENT)] = (status, dict(agent, response_engine={
+        'type': 'retell-llm', 'llm_id': 'llm_stored'}))
+    assert retell.RetellVoiceProvider().preflight() == []
+    assert http.sent[1]['params'] is None
 
 
 AGENT, LLM = '/get-agent/agent_fixture', '/get-retell-llm/llm_stored'
@@ -138,6 +153,7 @@ REWRITES = ('the agent adds provider prompt text or rewrites what it says '
             '(handbook, expressive or colloquial mode)')
 STORAGE = 'the agent may keep transcripts and recordings'
 OPEN_LINKS = 'the agent does not sign its recording links'
+SAYS = 'the agent LLM says more than the placeholder'
 LLM_EXTRA = 'the agent LLM has MCP servers or states'
 LLM_TOOL = 'the agent LLM has a tool beyond end_call'
 NO_LLM = 'the agent does not run a readable Retell LLM'
@@ -190,6 +206,12 @@ def _set(http, path, **changes):
     (LLM, 'general_tools', ['end_call'], LLM_TOOL),
     (LLM, 'general_tools', {'type': 'end_call'}, LLM_TOOL),
     (LLM, 'general_tools', 5, LLM_TOOL),
+    # Text the stored LLM would say if a call ever ran on it.
+    (LLM, 'general_prompt', 'Ask for the member\'s date of birth.', SAYS),
+    (LLM, 'general_prompt', 'absent', SAYS),
+    (LLM, 'begin_message', 'Hello, this is the clinic line.', SAYS),
+    (LLM, 'begin_message', 'absent', SAYS),
+    (LLM, 'voice_prompt', 'Sound like a nurse.', SAYS),
     # Keypad tones would walk a phone menu, which the sealed rules end on.
     (LLM, 'general_tools', [{'type': 'press_digit', 'name': 'press_digit'}],
      LLM_TOOL),
@@ -646,11 +668,12 @@ def test_the_rails_call_resolves_by_its_own_signed_webhook(client, http,
     record = CallRecord.query.one()
     assert (record.action_id, record.provider, record.disposition) == (
         action_id, 'retell', 'human')
-    # Every signed report of the finished call asks for its script to go,
-    # the refused one too: the 401 is not signed, so it asks nothing.
+    # Only the bound report asks for its script to go: the one with no
+    # tenant was refused, and the 401 was not signed.
     assert [s['path'] for s in http.sent if s['method'] == 'DELETE'] == [
-        '/delete-retell-llm/llm_percall'] * 2
+        '/delete-retell-llm/llm_percall']
     assert http.sent[-1]['method'] == 'DELETE'
+    assert http.sent[-1]['timeout'] == retell.RELEASE_TIMEOUT_S == 2
 
 
 def test_a_signed_malformed_body_is_an_audited_400(client, http,
@@ -906,6 +929,25 @@ def test_a_failed_release_logs_the_id_only(http, caplog, status):
     retell.RetellVoiceProvider().release('llm_percall')
     assert 'llm_id=llm_percall HTTP %d' % status in caplog.text
     assert 'Sunny' not in caplog.text
+
+
+def test_a_release_that_times_out_is_logged_not_raised(http, monkeypatch,
+                                                      caplog):
+    def slow(method, url, **kw):
+        assert kw['timeout'] == retell.RELEASE_TIMEOUT_S
+        raise requests.Timeout()
+
+    monkeypatch.setattr('requests.request', slow)
+    retell.RetellVoiceProvider().release('llm_percall')
+    assert 'llm_id=llm_percall HTTP Timeout' in caplog.text
+
+
+@pytest.mark.parametrize('status', [200, 204])
+def test_a_delete_that_answers_200_or_204_deleted(http, caplog, status):
+    """The script counts both as deleted; so does release."""
+    http.routes[('DELETE', '/delete-retell-llm/llm_percall')] = (status, None)
+    retell.RetellVoiceProvider().release('llm_percall')
+    assert 'not deleted' not in caplog.text
 
 
 def test_voice_release_never_changes_the_verdict(caplog):

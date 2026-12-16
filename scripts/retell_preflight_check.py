@@ -13,7 +13,7 @@ supervised call (docs/runbooks/retell-voice-agent.md). It:
 
 With --save-fixtures it writes the clean agent and LLM, as read back, to
 tests/fixtures/retell/, with ids, timestamps and every text Retell made up
-replaced by fixed values.
+replaced by fixed values, at any depth.
 
 With --dry-run it sends nothing: it prints, in order, every request a real
 run would send, answering each one itself as Retell's schema says.
@@ -23,8 +23,9 @@ RETELL_FROM_NUMBER and RETELL_AGENT_ID, and puts them back as they were
 when it ends.
 
 The key comes from RETELL_API_KEY and is never printed. Output is the name of
-each setting and PASS, FAIL or NOT CHECKED (Retell refused to create it,
-with the HTTP status). An id is printed only if its delete failed, so it can
+each setting and PASS, FAIL or NOT CHECKED (Retell refused to create it:
+the HTTP status and Retell's own message, cut to 200 characters, which
+describes the body we sent). An id is printed only if its delete failed, so it can
 be deleted by hand. Any request other than creating, reading or deleting an
 agent, LLM or knowledge base is refused before it is sent: nothing here can
 place a call.
@@ -53,6 +54,8 @@ ALLOWED = re.compile(
 BASE = 'https://staging.example.test'   # reserved: no report reaches it
 FROM_NUMBER = '+14125550100'            # fictional: nothing is dialled
 TIMEOUT = 30
+#: What a delete answers when it deleted; the adapter agrees.
+DELETED = (200, 204)
 #: How long a new knowledge base may take to index before its case is
 #: NOT CHECKED, and how often to look.
 KB_WAIT_S, KB_POLL_S = 180, 3
@@ -139,7 +142,7 @@ class Retell:
                                    % (kind, made)).status_code
             except requests.RequestException:
                 status = None
-            if status not in (200, 204):
+            if status not in DELETED:
                 left.append((kind, made, status))
         return left
 
@@ -301,23 +304,47 @@ _SCRUB = {'agent_id': 'agent_fixture', 'llm_id': 'llm_stored',
           'agent_name': 'Delegated calls (staging)'}
 
 
-def scrub(body):
-    """A response fit to commit: our ids and times fixed, and any string we
-    did not send replaced."""
-    out = {}
-    for key, value in body.items():
+#: Strings that may stay in a fixture besides what we sent: values of enums
+#: in Retell's schema (openapi-final.yaml): LLMModel `tell-1`, ModelChoice
+#: `cascading`, ServiceTier `standard`, PIIConfig mode `post_call`,
+#: language `en-US`, and the marker this scrub writes.
+SCHEMA_VALUES = frozenset({'tell-1', 'cascading', 'standard', 'post_call',
+                           'en-US', 'scrubbed'})
+
+
+def _strings(value):
+    """Every string in a JSON value, at any depth."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def scrub(body, sent):
+    """A response fit to commit. Our ids and times are fixed, and every
+    string at any depth, in dicts and lists alike, is replaced unless it is
+    one we sent (`sent`) or a schema enum value. Keys, numbers, booleans and
+    nulls stay; so the structure is unchanged."""
+    safe = SCHEMA_VALUES | set(_strings(sent))
+
+    def walk(key, value):
         if key in _SCRUB:
-            out[key] = _SCRUB[key]
-        elif key == 'response_engine' and isinstance(value, dict):
-            out[key] = dict(value, llm_id='llm_stored')
-        elif isinstance(value, str) and key not in (
-                'webhook_url', 'data_storage_setting', 'voice_id',
-                'general_prompt', 'begin_message', 'start_speaker',
-                'language'):
-            out[key] = 'scrubbed'
-        else:
-            out[key] = value
-    return out
+            return _SCRUB[key]
+        if key == 'response_engine' and isinstance(value, dict):
+            return walk(None, dict(value, llm_id='llm_stored'))
+        if isinstance(value, dict):
+            return {k: walk(k, v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(None, v) for v in value]
+        if isinstance(value, str) and value not in safe:
+            return 'scrubbed'
+        return value
+
+    return walk(None, body)
 
 
 #: The knowledge base the "knowledge base" case attaches. Create sends
@@ -353,7 +380,7 @@ def run(retell, voice_id, save_fixtures, only=None):
         if agent_id is None:
             _not_checked(retell, 'clean agent', status)
             return False
-        results['clean agent'] = _clean(retell, agent_id, llm_id,
+        results['clean agent'] = _clean(retell, agent_id, llm_id, voice_id,
                                         save_fixtures)
 
     kb_id = None
@@ -391,13 +418,21 @@ def run(retell, voice_id, save_fixtures, only=None):
     return all(results.values())
 
 
-def _clean(retell, agent_id, llm_id, save_fixtures):
+def _clean(retell, agent_id, llm_id, voice_id, save_fixtures):
     agent, llm = retell.read('agent', agent_id), retell.read('retell-llm',
                                                                llm_id)
     found = preflight(agent_id)
     print('clean agent: %s' % ('PASS' if found == [] else
                                'FAIL, refused: %s' % '; '.join(found)))
-    if agent and llm:
+    if not (agent and llm):
+        # Said, and a failure when fixtures were asked for: a skipped step
+        # must not read as a passed one.
+        print('schema drift: NOT CHECKED (the agent or LLM could not be '
+              'read back)')
+        if save_fixtures:
+            print('fixtures: NOT SAVED')
+            return False
+    else:
         documented = json.loads((ROOT / 'tests/fixtures/retell/'
                                  'documented_fields.json').read_text())
         live = documented.get('seen_live', {})
@@ -410,10 +445,11 @@ def _clean(retell, agent_id, llm_id, save_fixtures):
                       % (kind, ', '.join(unknown)))
         if save_fixtures:
             fixtures = ROOT / 'tests' / 'fixtures' / 'retell'
+            sent = [clean_agent('llm_stored', voice_id), placeholder_llm()]
             for file, body in (('get_agent.json', agent),
                                ('get_retell_llm.json', llm)):
                 (fixtures / file).write_text(
-                    json.dumps(scrub(body), indent=2) + '\n')
+                    json.dumps(scrub(body, sent), indent=2) + '\n')
             print('fixtures saved: get_agent.json, get_retell_llm.json')
     return found == []
 

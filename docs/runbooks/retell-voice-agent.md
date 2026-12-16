@@ -182,6 +182,11 @@ and its stored LLM (`GET /get-retell-llm/<llm_id>`). It refuses to call if:
   its events exclude `call_analyzed`;
 - the stored LLM has a knowledge base, an MCP server, states, or any tool but
   `end_call`;
+- the stored LLM's text is not the placeholder's: `general_prompt` exactly
+  `End the call.`, `begin_message` empty, and no `voice_prompt`. A call that
+  ever ran on it must only hang up. Preflight reads the LLM version the agent
+  runs (`response_engine.version`), since get-retell-llm defaults to the
+  latest;
 - either response lacks a field Retell's schema says is always returned
   (`agent_id`, `version`, `last_modification_timestamp`; for the LLM,
   `llm_id` and `last_modification_timestamp`).
@@ -219,8 +224,11 @@ below do, runs preflight on them, then for each refused setting creates
 another agent or LLM with only that setting turned on and checks preflight
 refuses it with the expected reason. It deletes everything it created, and
 can save the clean responses, scrubbed, as the test fixtures. It reads the
-key from the environment and prints no key and no account data: only the
-names of the settings and pass or fail.
+key from the environment and prints no key and no account data: the name
+of each setting and PASS, FAIL or NOT CHECKED. A NOT CHECKED line also
+carries the HTTP status and Retell's own message, cut to 200 characters,
+which describes the body we sent. A read-back that fails is said, and fails
+a run that was asked to save fixtures.
 
 ```sh
 read -rs RETELL_API_KEY && export RETELL_API_KEY
@@ -231,24 +239,28 @@ uv run python scripts/retell_preflight_check.py --voice-id <a voice from list-vo
 check, and no fixtures saved. `--dry-run` prints every request it would
 send and sends none.
 
-First run, 2026-12-16: 16 of 18 cases passed, everything created was
-deleted, and nothing was dialled. Retell answered 400 to the knowledge-base
-and MCP-server create bodies, so those two refusals were not yet checked.
-Both bodies were then rebuilt from the docs:
+Live record, 2026-12-16, voice `11labs-Marissa`. No call was placed in any
+run, and everything created was deleted.
 
-- the knowledge base now carries one synthetic text ("Preflight check
+| Run | Command | Result | Created / deleted |
+|---|---|---|---|
+| 1 | all cases | 16 PASS; knowledge base and MCP server NOT CHECKED (HTTP 400) | 19 / 19 |
+| 2 | `--only "knowledge base,MCP server"` | knowledge base PASS; MCP server NOT CHECKED (HTTP 400: "MCP id cannot be empty or null") | 3 / 3 |
+| 3 | `--only "MCP server"`, with an MCP `id` | PASS | 2 / 2 |
+
+So all 18 refusals have been seen against the real account. Between runs
+the two bodies were fixed:
+
+- the knowledge base carries one synthetic text ("Preflight check
   placeholder."), sent as the `knowledge_base_texts` form field the
   [create-knowledge-base](https://docs.retellai.com/api-references/create-knowledge-base)
-  cURL example uses, and it is given to an LLM only once get-knowledge-base
+  cURL example uses, and is given to an LLM only once get-knowledge-base
   says `status: complete`, as that page asks;
 - the MCP server's URL is `https://example.com/mcp`: Retell refuses one that
   is not publicly reachable ([MCP tools](https://docs.retellai.com/build/single-multi-prompt/mcp),
   FAQ), and `example.com` is reserved for documentation, resolves, and is
-  never contacted because no call is placed.
-
-If either still gets a 400, the script prints Retell's reason. A case that
-cannot be created without real content or a real MCP server stays NOT
-CHECKED; preflight's refusal of it is then tested only against fixtures.
+  never contacted because no call is placed. Run 2 showed Retell also needs
+  an `id` on each MCP entry; the docs' MCP schema does not list one.
 
 It only creates, reads and deletes agents, LLMs and one knowledge base; it
 refuses any other request, so it cannot place a call.
@@ -273,5 +285,8 @@ The docs do not settle these. Check each on a call to a number you control:
   analysis. Note whether `call_status`, `disconnection_reason` and `metadata`
   are still there: the docs do not list them all.
 
-Then replace the fixtures in `tests/fixtures/retell/`, which are written from
-the docs, with these payloads, using made-up names and numbers.
+Then replace the fixtures in `tests/fixtures/retell/` that are written from
+the docs (`call_analyzed.json`, `create_phone_call.json`,
+`create_retell_llm.json`) with these payloads, using made-up names and
+numbers. `get_agent.json` and `get_retell_llm.json` are already live: run 1
+of the no-dial check saved them, scrubbed.

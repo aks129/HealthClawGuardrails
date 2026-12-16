@@ -20,7 +20,7 @@ PRIVACY = Path(__file__).resolve().parent.parent / "templates" / "privacy.html"
 DATE_RE = re.compile(r"Last updated: ([A-Z][a-z]+ \d{1,2}, \d{4})")
 
 PINNED_DATE = "December 16, 2026"
-PINNED_BODY_SHA = "b2749689c5d806e93e490d2404681ef7c0b41b42f10232b080203412167164f5"
+PINNED_BODY_SHA = "4cdfff82def3fd19fbe265ec0f82a42e4ff3c28f2f96ea1060a1e7415b496e8c"
 
 
 def _date_and_body_sha():

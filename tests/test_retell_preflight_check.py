@@ -65,6 +65,11 @@ class FakeRetell:
             if kind == 'agent':
                 body['agent_name'] = SECRET_NAME
                 body['version_title'] = SECRET_NAME
+                # Nested and listed, as real AgentResponse fields can be.
+                body['assigned_tags'] = [SECRET_NAME, 'team ' + SECRET_NAME]
+                body['user_dtmf_options'] = {'termination_key': SECRET_NAME}
+                body['pii_config'] = {'mode': 'post_call',
+                                      'categories': [{'x': SECRET_NAME}]}
             body.update({'agent': {'agent_id': made, 'version': 0},
                          'retell-llm': {'llm_id': made},
                          'knowledge-base': {'knowledge_base_id': made}}[kind])
@@ -213,8 +218,30 @@ def test_saved_fixtures_are_scrubbed(fake, tmp_path, monkeypatch):
     assert module.main(['--voice-id', 'voice_x', '--save-fixtures']) == 0
     agent = (fixtures / 'get_agent.json').read_text()
     assert SECRET_NAME not in agent and 'agent_fixture' in agent
-    assert '"version_title": "scrubbed"' in agent
+    saved = json.loads(agent)
+    assert saved['version_title'] == 'scrubbed'
+    assert saved['assigned_tags'] == ['scrubbed', 'scrubbed']
+    assert saved['user_dtmf_options'] == {'termination_key': 'scrubbed'}
+    # What we sent and schema enum values stay; so does the structure.
+    assert saved['pii_config'] == {'mode': 'post_call',
+                                   'categories': [{'x': 'scrubbed'}]}
+    assert saved['data_storage_setting'] == 'basic_attributes_only'
+    assert saved['webhook_events'] == ['call_ended', 'call_analyzed']
     assert 'llm_stored' in (fixtures / 'get_retell_llm.json').read_text()
+
+
+def test_a_failed_read_back_is_said_and_fails_a_fixture_run(fake, capsys,
+                                                           monkeypatch,
+                                                           tmp_path):
+    module = _load()
+    monkeypatch.setattr(module, 'ROOT', tmp_path)
+    real = module.Retell.read
+    monkeypatch.setattr(module.Retell, 'read', lambda self, kind, made: (
+        real(self, kind, made) if kind == 'knowledge-base' else None))
+    assert module.main(['--voice-id', 'voice_x', '--save-fixtures']) == 1
+    out = capsys.readouterr().out
+    assert 'schema drift: NOT CHECKED' in out and 'fixtures: NOT SAVED' in out
+    assert fake.objects == {}
 
 
 def test_without_a_key_it_sends_nothing(fake, monkeypatch, capsys):

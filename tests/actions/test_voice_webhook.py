@@ -496,24 +496,57 @@ def test_a_non_terminal_report_releases_nothing(client, fake):
     assert resp.status_code == 200 and fake.released == []
 
 
-@pytest.mark.parametrize('case', ['purged', 'ref_not_stored',
-                                  'other_tenant', 'repeat'])
-def test_a_signed_report_releases_even_when_refused(client, fake, case):
-    """Signed and terminal, so the call is over: its script goes even when
-    the report changes nothing here, and a purged tenant's above all."""
+def test_a_repeated_report_releases_again(client, fake):
+    """Bound both times, so both ask: the second delete fails at the provider
+    and is logged, which is harmless."""
+    action_id = _row(age=timedelta(minutes=1))
+    _post(client, fake, _body(action_id))
+    assert _post(client, fake, _body(action_id)).status_code == 200
+    assert fake.released == [('script_1', 1)] * 2
+
+
+def test_a_purged_tenants_report_releases(client, fake):
+    """The action is gone and its tenant closed, as a purge leaves them: the
+    script must not outlive the person's data."""
+    action_id = _row(age=timedelta(minutes=1))
+    ProposedAction.query.filter_by(id=action_id).delete()
+    db.session.commit()
+    _close_tenant()
+    assert _post(client, fake, _body(action_id)).status_code == 404
+    assert fake.released == [('script_1', 0)]
+
+
+@pytest.mark.parametrize('case', ['unbound', 'gone_tenant_open',
+                                  'ref_not_stored', 'other_tenant',
+                                  'other_ref'])
+def test_a_report_the_route_will_not_bind_releases_nothing(client, fake,
+                                                            case):
+    """Signed, but the cross-checks refused it, so nothing is asked of the
+    provider on its say-so."""
     action_id = _row(age=timedelta(minutes=1),
                      ref='' if case == 'ref_not_stored' else 'fake_ref_1')
-    if case == 'purged':
+    if case == 'gone_tenant_open':
         ProposedAction.query.filter_by(id=action_id).delete()
         db.session.commit()
-    if case == 'repeat':
-        _post(client, fake, _body(action_id))
-    raw = _body(action_id, tenant='other' if case == 'other_tenant'
-                else TENANT)
+    raw = _body('no-such-action' if case == 'unbound' else action_id,
+                tenant='other' if case == 'other_tenant' else TENANT,
+                ref='fake_ref_other' if case == 'other_ref' else 'fake_ref_1')
     resp = _post(client, fake, raw)
-    assert resp.status_code == {'purged': 404, 'ref_not_stored': 409,
-                                'other_tenant': 404, 'repeat': 200}[case]
-    assert [ref for ref, _ in fake.released][-1] == 'script_1'
+    assert resp.status_code == (409 if case == 'ref_not_stored' else 404)
+    assert fake.released == []
+
+
+def test_an_action_id_longer_than_its_column_is_unbound(client, fake):
+    """The id column is String(64). SQLite stores a longer one anyway, so
+    this pins the cap rather than the database."""
+    action_id = _row(age=timedelta(minutes=1))
+    long_id = 'a' * 65
+    ProposedAction.query.filter_by(id=action_id).update(
+        {'id': long_id}, synchronize_session=False)
+    db.session.commit()
+    resp = _post(client, fake, _body(long_id))
+    assert resp.status_code == 404 and fake.released == []
+    assert 'voice webhook rejected: unbound' in _details()
 
 
 def test_an_unsigned_report_releases_nothing(client, fake):

@@ -55,6 +55,8 @@ import logging
 import os
 import re
 import time
+
+import requests
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -88,6 +90,14 @@ _REFUSALS = (400, 401, 402, 422, 429)
 _LLM_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
 #: Milliseconds up to the year 9999, the last a datetime holds.
 _MAX_MS = 253_402_300_799_999
+#: Seconds a delete may take (see release).
+RELEASE_TIMEOUT_S = 2
+#: What a delete answers when it deleted: the docs give 204; 200 is taken
+#: too, so this agrees with scripts/retell_preflight_check.py.
+DELETED = (200, 204)
+#: The stored LLM's text, exactly as the runbook creates it. A call that ever
+#: ran on it must only hang up.
+PLACEHOLDER_TEXT = {'general_prompt': 'End the call.', 'begin_message': ''}
 #: What the schema says every agent and LLM response carries (see preflight).
 _AGENT_ALWAYS = {'agent_id', 'version', 'last_modification_timestamp'}
 _LLM_ALWAYS = {'llm_id', 'last_modification_timestamp'}
@@ -211,7 +221,12 @@ class RetellVoiceProvider:
                 os.environ['RETELL_AGENT_ID']), version='latest')
             engine = (agent or {}).get('response_engine')
             engine = engine if isinstance(engine, dict) else {}
-            llm = (self._get('/get-retell-llm/%s' % _part(engine['llm_id']))
+            # The version the agent runs: get-retell-llm defaults to the
+            # latest, which a pinned agent may not run.
+            version = engine.get('version')
+            llm = (self._get('/get-retell-llm/%s' % _part(engine['llm_id']),
+                             **({'version': version}
+                                if type(version) is int else {}))
                    if engine.get('type') == 'retell-llm'
                    and engine.get('llm_id') else None)
         except _ProviderTransportError:
@@ -261,6 +276,10 @@ class RetellVoiceProvider:
                     not isinstance(t, dict)
                     or t.get('type') != 'end_call' for t in tools):
                 reasons.append('the agent LLM has a tool beyond end_call')
+            if (any(llm.get(k) != v for k, v in PLACEHOLDER_TEXT.items())
+                    or llm.get('voice_prompt')):
+                reasons.append('the agent LLM says more than the '
+                               'placeholder')
         return reasons
 
     # --- placing a call -------------------------------------------------
@@ -350,12 +369,15 @@ class RetellVoiceProvider:
             logger.error('retell LLM not deleted: the id is not an id')
             return
         try:
-            status = _safe_request(
+            # Short: the webhook route waits on this before it answers, and
+            # Retell retries a report that gets no 2xx within 10 seconds.
+            status = requests.request(
                 'DELETE', API + '/delete-retell-llm/%s' % release_ref,
-                headers=self._headers()).status_code
-        except _ProviderTransportError:
-            status = None
-        if status != 204:
+                headers=self._headers(), timeout=RELEASE_TIMEOUT_S
+            ).status_code
+        except requests.RequestException as exc:
+            status = type(exc).__name__
+        if status not in DELETED:
             # Gone already, on a repeat, or still there: look it up.
             logger.error('retell LLM not deleted: llm_id=%s HTTP %s',
                          release_ref, status)

@@ -28,8 +28,9 @@ DISCLOSED = {
     'voicemail_message': 'the voicemail message',
     'outcome_schema': 'the list of what to find out',
     'max_duration_s': 'the time limit',
-    'metadata': 'one for the action, one for the attempt and one for your '
-                'private space',
+    # The rail's three ids, and the adapter adds Retell's own LLM id.
+    'metadata': 'one for the action, one for the attempt, one for your '
+                "private space, and Retell's own ID for the script",
     'idempotency_key': 'one for the attempt',   # the attempt id again
 }
 

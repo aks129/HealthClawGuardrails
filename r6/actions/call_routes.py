@@ -40,7 +40,8 @@ from r6.audit import add_audit_event
 
 KIND = 'delegated-call'
 #: What an action id can be. A lone surrogate or a NUL is one no database
-#: driver will look up, so it is refused as unbound before the lookup.
+#: driver will look up, so it is refused as unbound before the lookup. The
+#: cap is the id column's width (String(64)): a longer id names no row.
 _ACTION_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 
 
@@ -70,10 +71,27 @@ def voice_callback(provider):
     except ValueError:   # the protocol's malformed body; anything else is a bug
         return _refuse(400, 'malformed body')
     response = _settle(adapter, event)
-    # Last, and for a refused report too: it is signed, so the call is over,
-    # and a purged tenant's script must not outlive its action.
-    voice.release(adapter, event)
+    if _releasable(event):
+        voice.release(adapter, event)
     return response
+
+
+def _releasable(event):
+    """Whether the provider may be asked to delete what it holds for this
+    call: the report is bound to its action (id, kind, tenant and ref), or
+    its action is gone and its tenant closed, as a purge leaves it. A report
+    the route refused to bind releases nothing."""
+    if not event.release_ref or not _ACTION_ID.fullmatch(
+            event.metadata_action_id):
+        return False
+    action = ProposedAction.query.filter_by(
+        id=event.metadata_action_id, kind=KIND).first()
+    if action is None:
+        from r6.fasten import models as _fasten_models   # at call time
+        return _fasten_models.tenant_closed(event.metadata_tenant_id)
+    return (action.tenant_id == event.metadata_tenant_id
+            and bool(action.external_ref)
+            and action.external_ref == event.provider_ref)
 
 
 def _settle(adapter, event):
