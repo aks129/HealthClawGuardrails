@@ -6,7 +6,9 @@ audited. Synthetic data only.
 
 MUTATIONS, one per line, each run and caught by the test named (the first
 test that goes red under -x; tests/actions/test_caller_settings.py unless
-another file is named). 41 run, all caught; 1 control green:
+another file is named). 57 run, all caught; 1 control green.
+
+The guard code:
   greeting placed before the disclosure        -> ..._defaults_render_byte_identical_to_the_constants
   propose stops reading the settings           -> ..._a_proposed_plan_keeps_its_words
   a save rewrites proposed plans' payloads     -> ..._a_proposed_plan_keeps_its_words
@@ -17,13 +19,15 @@ another file is named). 41 run, all caught; 1 control green:
   skip the early version compare               -> ..._a_stale_version_is_a_conflict
   CAS update without the version filter        -> ..._lost_the_race
   accept unknown setting keys                  -> ..._unknown_keys_are_refused_unnamed
-  drop the refusal audit                       -> ..._refusals_are_audited_without_a_tenant
+  drop the no-secret refusal audit             -> ..._refusals_are_audited_without_a_tenant
   open the gate when no secret is set          -> ..._refusals_are_audited_without_a_tenant
   accept a tenant step-up token at the gate    -> ..._a_tenant_token_of_any_scope_is_refused
   put the text in the save's audit detail      -> ..._a_save_is_audited_by_field_and_version
   audit the save under the operator's id       -> ..._a_save_is_audited_by_field_and_version
   drop the updated_by charset check            -> test_request_rules
-  preview stores a row                         -> ..._the_console_headers_are_accepted
+  preview stores a row                         -> ..._preview_stores_nothing (run alone;
+                                                  under -x the console-headers test goes
+                                                  red first, through the row it leaves)
   substitute twice (re-expand a value)         -> ..._substitution_is_literal
   opening_line skips the greeting check        -> ..._render_refuses_a_bad_setting_handed_in
   render skips the voicemail check             -> ..._render_refuses_a_bad_setting_handed_in
@@ -48,8 +52,27 @@ another file is named). 41 run, all caught; 1 control green:
   voicemail line without the prefix            -> ..._defaults_render_byte_identical_to_the_constants
   voicemail prefix hand-copied, drifted        -> ..._shapes_and_texts_are_the_shipped_ones
   GET drops voicemail_prefix from `fixed`      -> ..._shapes_and_texts_are_the_shipped_ones
-  standards: reword condition (a) of the third
-    exception                                  -> tests/test_standard_4_exception_is_pinned.py
+  a 400 refusal leaves no audit row            -> ..._every_refusal_with_the_secret_is_audited_once
+  a 422 refusal leaves no audit row            -> ..._every_refusal_with_the_secret_is_audited_once
+  a 409 refusal leaves no audit row            -> ..._a_stale_version_is_a_conflict
+  drop the red-flag screen at save             -> ..._the_red_flag_screen_runs_at_save
+  leave the settings out of `spoken`           -> ..._the_red_flag_screen_runs_again_at_propose
+  drop the history-conflict log line           -> ..._a_history_that_outlived_its_row_says_so
+  the card drops the voicemail line            -> ..._the_card_shows_the_operator_words_verbatim
+
+The standards text (.github/REVIEW_STANDARDS.md), restored after each:
+  reword condition (a) of the third exception  -> tests/test_standard_4_exception_is_pinned.py
+  reword condition (c)                         -> tests/test_standard_4_exception_is_pinned.py
+  reword condition (d)                         -> tests/test_standard_4_exception_is_pinned.py
+  reword the third exception's heading         -> tests/test_standard_4_exception_is_pinned.py
+  add a condition (f)                          -> tests/test_standard_4_exception_is_pinned.py
+  delete standard 6's caller-settings note     -> tests/test_standard_4_exception_is_pinned.py
+
+The guides:
+  CONTRIBUTING.md "Three" -> "Two"             -> tests/test_standard_4_exception_is_pinned.py
+  CONTRIBUTING.md drops the caller settings    -> tests/test_standard_4_exception_is_pinned.py
+  development.md replaces the third bullet     -> tests/test_standard_4_exception_is_pinned.py
+  development.md drops the standard 4 pointer  -> tests/test_standard_4_exception_is_pinned.py
 
 GREEN, by construction: a disclosure hand-copied identically to today's
 OPENING. It is the same value, so no test can see it today. The guard is
@@ -344,7 +367,13 @@ def test_null_restores_the_default(client):
         'voicemail_message': VOICEMAIL}
 
 
-def test_a_stale_version_is_a_conflict(client):
+def _refusals(app):
+    """The details of the untenanted refusal rows, oldest first."""
+    return [detail for _tenant, outcome, detail, _agent in _audit_rows(app)
+            if outcome == 'failure']
+
+
+def test_a_stale_version_is_a_conflict(client, app):
     assert _put(client, {'greeting_body': GREETING}, version=3).get_json() \
         == {'error': 'version_conflict', 'version': 0}
     assert _put(client, {'greeting_body': GREETING}).status_code == 200
@@ -354,6 +383,7 @@ def test_a_stale_version_is_a_conflict(client):
     now = client.get(URL, headers=H).get_json()
     assert now['version'] == 1
     assert now['settings']['voicemail_message'] == DEFAULT_VOICEMAIL_BODY
+    assert _refusals(app) == ['caller settings save refused; reason=version_conflict'] * 2
 
 
 def test_the_compare_and_swap_refuses_a_save_that_lost_the_race(client, app,
@@ -370,6 +400,7 @@ def test_the_compare_and_swap_refuses_a_save_that_lost_the_race(client, app,
     resp = _put(client, {'voicemail_message': VOICEMAIL}, version=1)
     monkeypatch.setattr(cs, '_row', real)
     assert resp.status_code == 409
+    assert _refusals(app) == ['caller settings save refused; reason=version_conflict']
 
 
 @pytest.mark.parametrize('method, path', [
@@ -588,6 +619,7 @@ def test_a_first_save_that_lost_the_race_is_a_conflict(client, app,
     assert resp.get_json() == {'error': 'version_conflict', 'version': 1}
     with app.app_context():
         assert db.session.get(cs.CallerSettings, 1).greeting_body is None
+    assert _refusals(app) == ['caller settings save refused; reason=version_conflict']
 
 
 _METADATA_PROBE = """
@@ -707,3 +739,96 @@ def test_the_voicemail_prefix_always_comes_first(client):
         'voicemail_message': 'Hello, this is Example Clinic. Goodbye.'}})
     assert resp.get_json()['voicemail_message'] == (
         VOICEMAIL_PREFIX + ' Hello, this is Example Clinic. Goodbye.')
+
+
+@pytest.mark.parametrize('path, method, body, detail', [
+    (URL, 'PUT', b'[1]', 'caller settings save refused; reason=not_an_object'),
+    (URL, 'PUT', b'{"version": true, "settings": {"greeting_body": "x"}, '
+                 b'"updated_by": "op-7"}',
+     'caller settings save refused; reason=invalid; '
+     'codes=invalid_version,placeholders'),
+    (URL + '/preview', 'POST', b'[1]',
+     'caller settings preview refused; reason=not_an_object'),
+    (URL + '/preview', 'POST', b'{"settings": {"voicemail_message": "5"}}',
+     'caller settings preview refused; reason=invalid; codes=digits'),
+    (URL + '/preview', 'POST', b'{"other": 1}',
+     'caller settings preview refused; reason=invalid; codes=unknown_field'),
+])
+def test_every_refusal_with_the_secret_is_audited_once(client, app, path,
+                                                       method, body, detail):
+    """A refusal past the gate leaves exactly one untenanted row with a
+    fixed detail: the action, the reason and, for a 422, its codes. Nothing
+    that was sent."""
+    resp = client.open(path, method=method, headers=H, data=body,
+                       content_type='application/json')
+    assert resp.status_code in (400, 422)
+    assert [row[:3] for row in _audit_rows(app)] == [
+        (None, 'failure', detail)]
+
+
+@pytest.mark.parametrize('settings, field', [
+    ({'greeting_body': 'For {name}: chest pain. Is this {label}?'},
+     'greeting_body'),
+    ({'voicemail_message': 'About your chest pain. Goodbye.'},
+     'voicemail_message'),
+])
+def test_the_red_flag_screen_runs_at_save(client, settings, field):
+    """The emergency screen every spoken value passes refuses an operator
+    text too, with its own code."""
+    _refused(client, settings, field, 'red_flag')
+    resp = client.post(URL + '/preview', headers=H,
+                       json={'settings': settings})
+    assert resp.status_code == 422
+    assert resp.get_json()['errors'][0]['code'] == 'red_flag'
+
+
+def test_the_red_flag_screen_runs_again_at_propose(client, app, auth_headers,
+                                                   builder, tenant_id):
+    """A stored text that reached the table without the save's screen is
+    still screened with the plan, and nothing is staged."""
+    with app.app_context():
+        db.session.add(cs.CallerSettings(
+            id=1, version=1, voicemail_message='About chest pain. Goodbye.',
+            updated_at=TUESDAY.replace(tzinfo=None), updated_by='op-7'))
+        db.session.commit()
+    resp = client.post('/r6/actions/calls/propose', headers=auth_headers,
+                       json={'playbook_id': 'office-info',
+                             'contact_id': builder,
+                             'stated': {'topic': 'hours'}})
+    assert resp.status_code == 422
+    assert resp.get_json()['error_code'] == 'emergency_indicated'
+    with app.app_context():
+        assert ProposedAction.query.filter_by(
+            tenant_id=tenant_id).count() == 0
+
+
+def test_the_card_shows_the_operator_words_verbatim(client, app, auth_headers,
+                                                    builder):
+    """The person sees the saved greeting and voicemail, exactly as they
+    will be spoken, before anything can approve the call."""
+    import html
+    assert _put(client, {'greeting_body': GREETING,
+                         'voicemail_message': VOICEMAIL}).status_code == 200
+    action_id = _propose(client, auth_headers, builder)
+    assert client.post('/r6/actions/%s/commit' % action_id,
+                       headers=auth_headers).status_code == 202
+    resp = client.get('/r6/actions/%s/review' % action_id,
+                      headers=dict(auth_headers, **H))
+    assert resp.status_code == 200
+    page = html.unescape(resp.get_data(as_text=True))
+    assert DISCLOSURE + ' ' + GREETING.format(name=NAME, label=LABEL) in page
+    assert VOICEMAIL_PREFIX + ' ' + VOICEMAIL in page
+
+
+def test_a_history_that_outlived_its_row_says_so(client, app, caplog):
+    """With the settings row removed by hand and its history kept, every
+    save collides on the history's version. The log says why, in numbers."""
+    _put(client, {'greeting_body': GREETING})
+    with app.app_context():
+        db.session.execute(db.text('DELETE FROM caller_settings'))
+        db.session.commit()
+    with caplog.at_level(logging.ERROR, logger='r6.actions.caller_settings'):
+        resp = _put(client, {'voicemail_message': VOICEMAIL}, version=0)
+    assert resp.status_code == 409
+    assert 'caller settings history already holds version 1' in caplog.text
+    assert 'Sorry' not in caplog.text

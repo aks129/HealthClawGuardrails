@@ -18,7 +18,23 @@ proposed.
 An operator console calls these routes with the internal secret, the same
 gate and the same bounded refusal audit as the other secret-only routes
 (#1131). They take no tenant. A save is audited with no tenant, naming
-which fields changed and the new version, never the text.
+which fields changed and the new version, never the text. Every refusal is
+audited too, with no tenant, through the same bounded refusal path, with a
+fixed detail naming only the reason: a missing secret, a body that is not
+an object (400), a version conflict (409) or an invalid setting (422, with
+its codes).
+
+The console's own checks live in the operator console's own repository,
+and a reviewer there checks them:
+- test_a_non_owner_gets_what_admin_funnel_gives
+  (owner-only, on all three routes);
+- test_a_form_post_is_refused_before_the_engine
+  (forged requests: JSON only);
+- the signed-out and unset-owner cases in the same file (sign-in).
+
+Nothing checks the texts for health content beyond the red-flag screen,
+which runs at save and again at propose. The approval card, which shows
+both texts verbatim, is the last control.
 
 GET  /r6/admin/caller-settings          current settings, defaults, fixed texts
 PUT  /r6/admin/caller-settings          save, with the version last read
@@ -31,6 +47,7 @@ A 422 names greeting_body or voicemail_message as its field, or null for an
 error about the request as a whole.
 """
 
+import logging
 import re
 import unicodedata
 
@@ -47,9 +64,12 @@ from r6.actions.playbooks.render import (CALL_RULES, DEFAULT_GREETING_BODY,
                                          greeting_body_error, opening_line,
                                          voicemail_line,
                                          voicemail_message_error)
+from r6.actions.safety import screen_text
 from r6.body_guard import json_body_within_depth
 from r6.internal_auth import internal_secret_presented
 from r6.rate_limit import rate_limit_middleware
+
+logger = logging.getLogger(__name__)
 
 admin_blueprint = Blueprint('caller_settings', __name__,
                             url_prefix='/r6/admin')
@@ -78,19 +98,21 @@ MESSAGES = {
     'required': 'A value is required.',
     'too_long': 'This is longer than the limit.',
     'surrounding_space': 'Remove the space at the start or the end.',
-    'invalid_characters': 'Use letters, numbers, punctuation and spaces '
-                          'only, with no line breaks or tabs.',
+    'invalid_characters': 'Remove line breaks, tabs and invisible or '
+                          'blank characters.',
     'placeholders': 'Include {name} once and {label} once, and no other '
                     'curly braces.',
     'braces': 'Curly braces are not allowed here.',
     'digits': 'Numbers are not allowed here.',
     'denies_ai': 'The caller must not deny being an AI or claim to be a '
                  'person.',
+    'red_flag': 'This text has words the emergency screen refuses.',
     'unknown_field': 'This request has a field that is not a setting.',
     'invalid_settings': 'The settings must be an object.',
     'invalid_version': 'The version must be the whole number last read.',
-    'invalid_updated_by': 'The operator id must be 1 to 64 letters, '
-                          'digits, dots, underscores, colons or hyphens.',
+    'invalid_updated_by': 'The operator id must be 1 to %d letters, '
+                          'digits, dots, underscores, colons or hyphens.'
+                          % UPDATED_BY_MAX,
 }
 
 
@@ -162,8 +184,25 @@ def _error(field, code):
     return {'field': field, 'code': code, 'message': MESSAGES[code]}
 
 
-def _invalid(errors):
-    return jsonify({'errors': errors}), 422
+def _refused(action, reason, response):
+    """Audit one refusal of a save or a preview, then answer it. No
+    tenant; the per-client budget every refusal shares. The detail is
+    fixed: the action and the reason, never anything that was sent."""
+    audit_unattributed_refusal(detail='caller settings %s refused; reason=%s'
+                               % (action, reason))
+    return response
+
+
+def _not_an_object(action):
+    return _refused(action, 'not_an_object',
+                    (jsonify({'error': 'A JSON object is required'}), 400))
+
+
+def _invalid(errors, action):
+    """422, audited with its codes. Codes are this module's own words."""
+    codes = ','.join(sorted({e['code'] for e in errors}))
+    return _refused(action, 'invalid; codes=%s' % codes,
+                    (jsonify({'errors': errors}), 422))
 
 
 def _merged(given, base):
@@ -180,6 +219,8 @@ def _merged(given, base):
             continue
         value = DEFAULTS[key] if given[key] is None else given[key]
         code = _RULES[key](value)
+        if code is None and screen_text(value) is not None:
+            code = 'red_flag'
         if code is not None:
             errors.append(_error(key, code))
         else:
@@ -220,12 +261,12 @@ def preview_caller_settings():
         return refusal
     body = _json_object()
     if body is None:
-        return jsonify({'error': 'A JSON object is required'}), 400
+        return _not_an_object('preview')
     if not set(body) <= {'settings'}:
-        return _invalid([_error(None, 'unknown_field')])
+        return _invalid([_error(None, 'unknown_field')], 'preview')
     settings, errors = _merged(body.get('settings'), current())
     if errors:
-        return _invalid(errors)
+        return _invalid(errors, 'preview')
     return jsonify({
         'first_message': opening_line(settings['greeting_body'],
                                       name=SAMPLE_NAME, label=SAMPLE_LABEL),
@@ -234,10 +275,12 @@ def preview_caller_settings():
 
 
 def _conflict():
+    """409 with the version now stored, audited as a refused save."""
     db.session.rollback()
     row = _row()
-    return jsonify({'error': 'version_conflict',
-                    'version': 0 if row is None else row.version}), 409
+    response = (jsonify({'error': 'version_conflict',
+                         'version': 0 if row is None else row.version}), 409)
+    return _refused('save', 'version_conflict', response)
 
 
 @admin_blueprint.route('/caller-settings', methods=['PUT'])
@@ -248,7 +291,7 @@ def save_caller_settings():
         return refusal
     body = _json_object()
     if body is None:
-        return jsonify({'error': 'A JSON object is required'}), 400
+        return _not_an_object('save')
     errors = []
     if not set(body) <= {'version', 'settings', 'updated_by'}:
         errors.append(_error(None, 'unknown_field'))
@@ -265,7 +308,7 @@ def save_caller_settings():
     settings, setting_errors = _merged(body.get('settings'), before)
     errors.extend(setting_errors)
     if errors:
-        return _invalid(errors)
+        return _invalid(errors, 'save')
     if version != (0 if row is None else row.version):
         return _conflict()
 
@@ -298,7 +341,12 @@ def save_caller_settings():
     try:
         db.session.flush()
     except IntegrityError:
-        return _conflict()   # a racing save already recorded this version
+        # A racing save recorded this version first. If the settings row was
+        # removed by hand while its history stayed, every save lands here;
+        # this line says so. Numbers only.
+        logger.error('caller settings history already holds version %d',
+                     version + 1)
+        return _conflict()
     # Read by no tenant-scoped audit query: an untenanted row. The operator
     # reads the save trail from caller_settings_saves.
     audit(tenant=None, event_type='update', resource_type='CallerSettings',

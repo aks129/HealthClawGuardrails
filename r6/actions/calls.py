@@ -16,7 +16,15 @@ Checked here, before anything is staged:
 - the office's local time is inside the calling window;
 - the person has attested the name to use and a callback number;
 - no identity fact comes from the assistant;
-- the red-flag screen passes over every value the agent would speak.
+- the stored caller settings pass the render check (a row that does not
+  refuses every proposal, with a reason of its own);
+- the red-flag screen passes over every value the agent would speak: the
+  contact label, the stated values, the profile disclosures other than
+  numbers, and the operator's greeting and voicemail text.
+
+Nothing checks the operator's texts for health content beyond that
+screen, here and when they are saved. The approval card, which shows the
+opening line and voicemail verbatim, is the last control.
 
 Every refusal after the write grant leaves one AuditEvent with outcome
 'failure' and a fixed reason. These rows have no refusal budget of their
@@ -348,9 +356,13 @@ def propose_call():
     # The red-flag floor, over every value the agent would speak. Numbers
     # are left out: they passed a digits-only rule, and '911' inside one is
     # not an emergency.
+    # The operator's greeting and voicemail are screened here too, as well
+    # as at save. Nothing checks them for health content beyond this
+    # screen; the approval card is the last control.
     spoken = [contact.label] + list(stated.values()) + [
         d.value for d in script.disclosures
-        if not _is_number(playbook, d.slot)]
+        if not _is_number(playbook, d.slot)] + [
+        settings['greeting_body'], settings['voicemail_message']]
     refusal = _emergency_refusal_or_none(tenant.id, '\n'.join(spoken))
     if refusal is not None:
         return refusal
