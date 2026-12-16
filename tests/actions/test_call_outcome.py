@@ -129,6 +129,7 @@ def _outcome(client, fake, extracted, callee):
     (False, "don't know", "I don't know if we can advise that.", False),
     (False, "can't say", "I can't say, you would need to ask.", False),
     (False, 'not', 'We are not sure.', False),
+    (False, 'not', 'We are not open.', False),     # no affirmative in it
     # A negation or a no anywhere in the turn: no yes is carried. None is a
     # plain word, so the allow-list refuses the turn.
     (True, 'yes', "Yes. We can't.", False),
