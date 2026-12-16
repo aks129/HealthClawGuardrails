@@ -44,12 +44,13 @@ _AM = frozenset({'am', 'morning', 'midnight'})
 _PM = frozenset({'pm', 'afternoon', 'evening', 'noon'})
 #: The only other words a turn that states a time may hold. A refusal, a
 #: correction, a number in words, another day: each needs a word that is not
-#: here, so none has to be listed. Never add one that could turn a time down.
+#: here, so none has to be listed. Never add one that could turn a time down,
+#: as "I have work" or "I have an appointment" does.
 _PLAIN = frozenset(
     'yes yeah yep yup sure ok okay great good fine perfect thanks thank '
     'please hi hello i we you it that then there s ll re m p a an the and '
     'is are will be can do have see come by at on in for of o clock open '
-    'free available opening appointment slot works work'.split())
+    'free available opening slot works'.split())
 #: All that may stand between an hour and its half: "3 in the afternoon",
 #: "afternoon at 3", "3 o'clock in the morning".
 _BETWEEN = frozenset({'in', 'the', 'at', 'on', 'o', 'clock'})

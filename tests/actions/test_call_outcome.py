@@ -244,6 +244,8 @@ DATETIME_ROWS = [
     (PM, 'The doctor is off Tuesday at 3 pm', False),
     (PM, 'Tuesday, January 15 at 3 pm', False),
     (PM, 'next Tuesday at 3 pm', False),
+    (PM, 'I have work Tuesday at 3 pm', False),
+    (PM, 'I have an appointment Tuesday at 3 pm', False),
     (PM, 'We can do Tuesday at 3 pm', True),
     (PM, 'Yes, we have an opening Tuesday the 15th at 3 pm', True),
     # Known limit, pinned: a question in plain words reads as a statement.
