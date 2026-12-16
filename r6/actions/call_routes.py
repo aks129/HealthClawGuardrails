@@ -70,31 +70,17 @@ def voice_callback(provider):
         event = adapter.parse_event(raw)
     except ValueError:   # the protocol's malformed body; anything else is a bug
         return _refuse(400, 'malformed body')
-    response = _settle(adapter, event)
-    if _releasable(event):
+    response, bound = _settle(adapter, event)
+    # Only for a report bound to its action by id, kind, tenant and ref:
+    # one the route refused asks the provider for nothing.
+    if bound:
         voice.release(adapter, event)
     return response
 
 
-def _releasable(event):
-    """Whether the provider may be asked to delete what it holds for this
-    call: the report is bound to its action (id, kind, tenant and ref), or
-    its action is gone and its tenant closed, as a purge leaves it. A report
-    the route refused to bind releases nothing."""
-    if not event.release_ref or not _ACTION_ID.fullmatch(
-            event.metadata_action_id):
-        return False
-    action = ProposedAction.query.filter_by(
-        id=event.metadata_action_id, kind=KIND).first()
-    if action is None:
-        from r6.fasten import models as _fasten_models   # at call time
-        return _fasten_models.tenant_closed(event.metadata_tenant_id)
-    return (action.tenant_id == event.metadata_tenant_id
-            and bool(action.external_ref)
-            and action.external_ref == event.provider_ref)
-
-
 def _settle(adapter, event):
+    """(response, whether the report was bound to its action). The one
+    place the binding rule lives: the caller releases on the flag alone."""
     # One signing secret serves every tenant, so the signature says the
     # provider sent this, not for whom. A leaked secret therefore lets
     # anyone forge an event for any tenant whose action id and provider ref
@@ -106,9 +92,9 @@ def _settle(adapter, event):
         id=event.metadata_action_id, kind=KIND).first()
         if _ACTION_ID.fullmatch(event.metadata_action_id) else None)
     if action is None or not event.provider_ref:
-        return _refuse(404, 'unbound')
+        return _refuse(404, 'unbound'), False
     if event.metadata_tenant_id != action.tenant_id:
-        return _refuse(404, 'tenant mismatch')
+        return _refuse(404, 'tenant mismatch'), False
     # Bound. Read once: each commit below expires the row, and reading it
     # again would take whatever tenant it has by then.
     action_id, tenant_id = action.id, action.tenant_id
@@ -120,14 +106,15 @@ def _settle(adapter, event):
                         agent_id='voice:%s' % adapter.name, outcome='failure',
                         detail='voice webhook deferred: ref not stored')
         db.session.commit()
-        return _error(409, 'Not ready')
+        return _error(409, 'Not ready'), False
     if action.external_ref != event.provider_ref:
-        return _refuse(404, 'unbound')
+        return _refuse(404, 'unbound'), False
     if not event.terminal:
         # Deliberately unaudited: a verified, bound, non-terminal event
         # (ringing, in progress) changes nothing, so it writes no row. The
         # terminal event that follows is the one audited.
-        return jsonify({'ok': True, 'note': 'non-terminal event ignored'}), 200
+        return (jsonify({'ok': True, 'note': 'non-terminal event ignored'}),
+                200), True
 
     # The record first: it is looked up under the action's lock, so a repeat
     # stores nothing. The unique action_id is the backstop, and it raises.
@@ -141,7 +128,7 @@ def _settle(adapter, event):
         outcome_summary=(code if state == 'failed'
                          else json.dumps({'code': code})))
     if moved:
-        return jsonify({'ok': True, 'advanced': True}), 200
+        return (jsonify({'ok': True, 'advanced': True}), 200), True
     # The action had already left executing: a repeat, or reconcile got
     # there first. The record is kept; the state is not moved, and the
     # answer and the trail say so. A retry could not change that, so this
@@ -155,11 +142,12 @@ def _settle(adapter, event):
         CallRecord.query.filter_by(
             action_id=action_id, tenant_id=tenant_id).delete()
         db.session.commit()
-        return _refuse(404, 'unbound')
+        return _refuse(404, 'unbound'), False
     status = settled.status
     add_audit_event('update', resource_type='ProposedAction',
                     resource_id=action_id, tenant_id=tenant_id,
                     agent_id='voice:%s' % adapter.name, outcome='failure',
                     detail='voice webhook not advanced; status=%s' % status)
     db.session.commit()
-    return jsonify({'ok': True, 'advanced': False, 'status': status}), 200
+    return (jsonify({'ok': True, 'advanced': False, 'status': status}),
+            200), True

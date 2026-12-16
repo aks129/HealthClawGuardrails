@@ -54,8 +54,9 @@ class CallEvent:
     terminal: bool
     disposition: str
     #: What the provider holds for this one call and nothing else, such as a
-    #: stored copy of the script. Set only once the call is over: whatever is
-    #: named here is deleted.
+    #: stored copy of the script. Set only once the call is over. It is
+    #: deleted once the webhook binds the report to its action, or reconcile
+    #: names it; a report the route refuses deletes nothing.
     release_ref: str = ''
     turns: tuple = ()          # ((role, text), ...); role is agent | callee
     extracted: dict = field(default_factory=dict)

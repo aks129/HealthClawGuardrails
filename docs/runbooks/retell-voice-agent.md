@@ -72,9 +72,10 @@ callback number. The adapter deletes it (`DELETE /delete-retell-llm/<id>`):
 
 - at once, when Retell answers the call request with a refusal (400, 401, 402,
   422 or 429), since no call can be using it;
-- when a signed `call_analyzed` report arrives, after the call is recorded,
-  even if the report is then refused (the action purged, the ref not yet
-  stored, another tenant): the call is over either way;
+- when a signed `call_analyzed` report arrives and the webhook binds it to
+  its action (id, kind, tenant and ref all match), after the call is
+  recorded. A repeat of a bound report asks again, harmlessly. A report the
+  webhook refuses asks for nothing;
 - when reconcile finds the call over and get-call still names the LLM in
   `metadata`.
 
@@ -96,9 +97,19 @@ placeholder cannot be deleted this way.
 - no signed `call_analyzed` ever arrives (every retry lost or refused as
   unverified), and reconcile cannot name the LLM because the action has no
   stored ref or get-call no longer returns `metadata`;
-- the delete request failed.
+- the delete request failed;
+- the report was for a tenant that has since been purged: its action is
+  gone, so the report cannot be bound, and the body's own tenant decides
+  nothing;
+- the report was refused as unbound, for another tenant or for another
+  call's ref, including a report that came before the call's ref was stored
+  and was never retried.
 
-**How to find them.** Every per-call LLM's id is in an INFO log line. To list
+The sweep below finds every one of these: it lists what Retell holds, not
+what we know about.
+
+**How to find them (the sweep).** Every per-call LLM's id is in an INFO log
+line. To list
 what Retell holds, with each id and its age and nothing else:
 
 ```sh
@@ -279,7 +290,9 @@ The docs do not settle these. Check each on a call to a number you control:
   the agent must ask the sealed question.
 - The transcript shows speaker roles (`agent`, `user`).
 - `call_analyzed` arrives, verifies, and carries the extraction fields and all
-  three ids.
+  four ids in `metadata`, `llm_id` included, unchanged. The script is deleted
+  only if `llm_id` comes back: check that the per-call LLM is gone from the
+  sweep's list afterwards.
 
 - About 15 minutes later, get-call returns no transcript, recording link or
   analysis. Note whether `call_status`, `disconnection_reason` and `metadata`

@@ -531,29 +531,21 @@ def test_a_repeated_report_releases_again(client, fake):
     assert fake.released == [('script_1', 1)] * 2
 
 
-def test_a_purged_tenants_report_releases(client, fake):
-    """The action is gone and its tenant closed, as a purge leaves them: the
-    script must not outlive the person's data."""
-    action_id = _row(age=timedelta(minutes=1))
-    ProposedAction.query.filter_by(id=action_id).delete()
-    db.session.commit()
-    _close_tenant()
-    assert _post(client, fake, _body(action_id)).status_code == 404
-    assert fake.released == [('script_1', 0)]
-
-
-@pytest.mark.parametrize('case', ['unbound', 'gone_tenant_open',
+@pytest.mark.parametrize('case', ['unbound', 'purged', 'gone_tenant_open',
                                   'ref_not_stored', 'other_tenant',
                                   'other_ref'])
 def test_a_report_the_route_will_not_bind_releases_nothing(client, fake,
                                                             case):
     """Signed, but the cross-checks refused it, so nothing is asked of the
-    provider on its say-so."""
+    provider on its say-so. A purged tenant's report included: the body's
+    tenant decides nothing, so its script is left for the sweep."""
     action_id = _row(age=timedelta(minutes=1),
                      ref='' if case == 'ref_not_stored' else 'fake_ref_1')
-    if case == 'gone_tenant_open':
+    if case in ('purged', 'gone_tenant_open'):
         ProposedAction.query.filter_by(id=action_id).delete()
         db.session.commit()
+    if case == 'purged':
+        _close_tenant()
     raw = _body('no-such-action' if case == 'unbound' else action_id,
                 tenant='other' if case == 'other_tenant' else TENANT,
                 ref='fake_ref_other' if case == 'other_ref' else 'fake_ref_1')

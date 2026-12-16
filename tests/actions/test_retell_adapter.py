@@ -599,9 +599,13 @@ def test_every_type_the_rail_accepts_has_an_analysis_type():
     assert set(retell._ANALYSIS_TYPES) == set(OUTCOME_TYPES) | {'string'}
 
 
-def test_a_variable_in_sealed_text_is_refused_before_any_request(http):
+@pytest.mark.parametrize('field', ['first_message', 'agent_prompt',
+                                   'voicemail_message'])
+def test_a_variable_in_sealed_text_is_refused_before_any_request(http, field):
+    """Retell fills {{name}} from variables it holds, contact memory among
+    them, in any of the three texts."""
     sealed = _sealed()
-    sealed['first_message'] += ' {{contact_memory}}'
+    sealed[field] += ' {{contact_memory}}'
     with pytest.raises(_ProviderTransportError):
         retell.RetellVoiceProvider().place_call(**sealed)
     assert http.sent == []
@@ -723,19 +727,28 @@ def test_an_unreadable_call_answer_is_unknown(http, body):
     assert not any('delete' in s['path'] for s in http.sent)
 
 
-def test_a_failed_llm_delete_does_not_change_the_verdict(http, monkeypatch):
+@pytest.mark.parametrize('answer', [requests.Timeout, 500])
+def test_a_failed_llm_delete_does_not_change_the_verdict(http, monkeypatch,
+                                                         answer):
+    """Retell refused the call, and then the delete of its LLM fails: the
+    call is still known not placed, and nothing raises."""
     http.routes[('POST', '/v2/create-phone-call')] = (400, {})
-    route = retell._safe_request
+    routed = requests.request   # the http fixture's router
 
     def request(method, url, **kw):
         if method == 'DELETE':
-            raise _ProviderTransportError(outcome_unknown=True)
-        return route(method, url, **kw)
+            http.sent.append({'method': 'DELETE', 'path': url})
+            if answer is requests.Timeout:
+                raise requests.Timeout()
+            return _Resp(answer, {})
+        return routed(method, url, **kw)
 
-    monkeypatch.setattr(retell, '_safe_request', request)
+    monkeypatch.setattr('requests.request', request)
     with pytest.raises(_ProviderTransportError) as exc:
         retell.RetellVoiceProvider().place_call(**_sealed())
     assert exc.value.outcome_unknown is False
+    assert [s['path'] for s in http.sent if s['method'] == 'DELETE'] == [
+        retell.API + '/delete-retell-llm/llm_percall']
 
 
 # --- webhook signature ---------------------------------------------------
