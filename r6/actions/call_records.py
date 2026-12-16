@@ -15,9 +15,9 @@ from r6.actions.models import ProposedAction, _utcnow
 from r6.actions.voice import DISPOSITIONS, verdict
 from r6.audit import add_audit_event
 
-#: Six times the longest call a plan allows (MAX_DURATION_S in calls.py, 600
-#: s), so ringing, holding and a provider's own rounding fit. A duration past
-#: it, or a negative one, comes from a wrong timestamp, not a phone call.
+#: Six times the longest call calls.py plans (MAX_DURATION_S), so ringing,
+#: holding and a provider's own rounding fit. A duration past it, or a
+#: negative one, comes from a wrong timestamp, not a phone call.
 MAX_PLAUSIBLE_DURATION_S = 3600
 
 
@@ -64,7 +64,13 @@ def record_terminal_event(action, event, provider):
     """Store a terminal CallEvent for `action` and return (end state, fixed
     code). Commits. A second event for the same action stores nothing, not
     even its audit row, and returns the verdict of the first. An action that
-    is gone, purged for example, gets no record and no audit row.
+    is gone, purged for example, gets no record and no audit row. The
+    verdict returned for it is the reported one, for an action that no
+    longer exists: no caller may act on it. Both callers' next step finds
+    no row.
+
+    On any error it rolls back, releasing the row, and re-raises, so the
+    caller's session needs no rollback of its own.
 
     The action's row stays locked until the commit (#1265). A purge that got
     there first finishes, and then nothing is written. A purge that has to
@@ -82,9 +88,17 @@ def record_terminal_event(action, event, provider):
     person disconnected, so how it ended is still kept, but nothing said on
     it: no turns and no extracted fields (#1264). Asked just before the
     write; a disconnect that commits between the two is not seen."""
-    from r6.fasten import models as _fasten_models_mod   # at call time
     action_id, tenant_id = action.id, action.tenant_id
     state, code = verdict(event.disposition)
+    try:
+        return _record(action_id, tenant_id, event, provider, state, code)
+    except Exception:
+        db.session.rollback()
+        raise
+
+
+def _record(action_id, tenant_id, event, provider, state, code):
+    from r6.fasten import models as _fasten_models_mod   # at call time
     held = db.session.query(ProposedAction.id).filter_by(
         id=action_id, tenant_id=tenant_id).with_for_update().first()
     existing = CallRecord.query.filter_by(

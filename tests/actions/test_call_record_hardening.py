@@ -7,10 +7,13 @@ by hand at the point where it would commit.
 import json
 import os
 import threading
+import time
 import types
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import event, text
+from sqlalchemy.exc import IntegrityError
 
 from models import db
 from r6.actions import call_records, call_routes
@@ -151,20 +154,52 @@ def test_an_action_of_another_tenant_gets_no_record(app):
     assert CallRecord.query.count() == 0
 
 
+def test_a_failed_write_leaves_the_session_usable(app):
+    """The function rolls back what it raised on, so the caller's session
+    needs no rollback of its own. MUTATION: re-raise without the rollback
+    -> red."""
+    action = db.session.get(ProposedAction, _row(age=timedelta(minutes=30)))
+    with pytest.raises(IntegrityError):   # provider is not nullable
+        record_terminal_event(action, _ended(action.id), None)
+    assert ProposedAction.query.filter_by(id=action.id).count() == 1
+
+
 def _report_in_a_thread(app, action_id):
-    """(loaded, done, thread): the writer, in a transaction of its own."""
-    loaded, done = threading.Event(), threading.Event()
+    """(loaded, done, result, thread): the writer, in a transaction of its
+    own. result holds what it returned, or what it raised, for the test to
+    assert: an assert in the thread would not fail the test."""
+    loaded, done, result = threading.Event(), threading.Event(), {}
 
     def report():
         with app.app_context():
-            action = ProposedAction.query.filter_by(id=action_id).one()
-            loaded.set()
-            record_terminal_event(action, _ended(action_id), 'fake')
-            done.set()
-            db.session.remove()
+            try:
+                action = ProposedAction.query.filter_by(id=action_id).one()
+                loaded.set()
+                result['verdict'] = record_terminal_event(
+                    action, _ended(action_id), 'fake')
+            except Exception as exc:   # noqa: BLE001 — asserted by the test
+                result['raised'] = exc
+            finally:
+                done.set()
+                db.session.remove()
     thread = threading.Thread(target=report, daemon=True)
     thread.start()
-    return loaded, done, thread
+    return loaded, done, result, thread
+
+
+def _blocked_or_done(done, timeout=30):
+    """Wait until the writer has finished or is waiting on this session's
+    locks, and say which. Polled, not timed: a slow writer is neither."""
+    waiting_on_me = text(
+        'SELECT count(*) FROM pg_stat_activity '
+        'WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))')
+    for _ in range(int(timeout / 0.05)):
+        if done.is_set():
+            return 'done'
+        if db.session.execute(waiting_on_me).scalar():
+            return 'blocked'
+        time.sleep(0.05)
+    return 'neither'
 
 
 @postgres_only
@@ -174,13 +209,13 @@ def test_the_writer_waits_for_a_purge_that_is_still_running(app):
     the writer still sees the action, and the record outlives the purge."""
     action_id = _row(age=timedelta(minutes=1))
     purge_tenant(TENANT)   # uncommitted, in this session
-    loaded, done, thread = _report_in_a_thread(app, action_id)
+    loaded, done, result, thread = _report_in_a_thread(app, action_id)
     assert loaded.wait(30)
-    waited = not done.wait(2)
+    seen = _blocked_or_done(done)
     db.session.commit()
     thread.join(30)
-    assert done.is_set()
-    assert waited
+    assert seen == 'blocked'
+    assert done.is_set() and 'raised' not in result
     assert CallRecord.query.count() == 0
 
 
@@ -188,17 +223,19 @@ def test_the_writer_waits_for_a_purge_that_is_still_running(app):
 def test_a_repeat_does_not_wait_on_a_purge_that_waits_on_it(app):
     """A purge has deleted the record and not yet the action, and the same
     call is reported again. The writer holds the action, so it must not wait
-    for the record: that is a deadlock. MUTATION: insert without looking for
+    for the record: that is a deadlock. It finds the record instead, and
+    returns the first report's verdict. MUTATION: insert without looking for
     the record first -> red."""
     action_id = _row(age=timedelta(minutes=1))
-    record_terminal_event(db.session.get(ProposedAction, action_id),
-                          _ended(action_id), 'fake')
+    first = record_terminal_event(db.session.get(ProposedAction, action_id),
+                                  _ended(action_id), 'fake')
     CallRecord.query.filter_by(tenant_id=TENANT).delete()   # uncommitted
-    _loaded, done, thread = _report_in_a_thread(app, action_id)
-    finished = done.wait(10)
+    _loaded, done, result, thread = _report_in_a_thread(app, action_id)
+    seen = _blocked_or_done(done)
     db.session.rollback()
     thread.join(30)
-    assert finished
+    assert seen == 'done'
+    assert result == {'verdict': first}
 
 
 @postgres_only
@@ -215,15 +252,23 @@ def test_a_purge_already_past_the_records_fails_loudly(app, monkeypatch):
         written.set()
         go_on.wait(30)
     monkeypatch.setattr(call_records, 'add_audit_event', hold)
-    _loaded, done, thread = _report_in_a_thread(app, action_id)
+
+    def past_the_records(conn, cursor, statement, *args):
+        # The purge has deleted call_records and is about to wait for the
+        # action's row: only now may the writer commit.
+        if statement.startswith('DELETE FROM proposed_actions'):
+            go_on.set()
+    _loaded, done, result, thread = _report_in_a_thread(app, action_id)
     assert written.wait(30)
-    # The purge passes call_records, then waits for the action's row.
-    threading.Timer(2, go_on.set).start()
-    with pytest.raises(RuntimeError, match='call_records still holds'):
-        purge_tenant(TENANT)
+    event.listen(db.engine, 'before_cursor_execute', past_the_records)
+    try:
+        with pytest.raises(RuntimeError, match='call_records still holds'):
+            purge_tenant(TENANT)
+    finally:
+        event.remove(db.engine, 'before_cursor_execute', past_the_records)
     db.session.rollback()
     thread.join(30)
-    assert done.is_set()
+    assert done.is_set() and 'raised' not in result
     assert purge_tenant(TENANT)['call_records'] == 1
     db.session.commit()
     assert CallRecord.query.count() == 0
