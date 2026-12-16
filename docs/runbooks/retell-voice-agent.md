@@ -82,8 +82,13 @@ callback number. The adapter deletes it (`DELETE /delete-retell-llm/<id>`):
 It never deletes one while the call may be live: Retell's docs do not say
 whether a running call needs it. A failed delete is logged with the id only
 (`retell LLM not deleted: llm_id=... HTTP ...`) and changes nothing else.
-Retell refuses to delete an LLM an agent still uses, so the agent's
-placeholder cannot be deleted this way.
+
+The id to delete comes from the call's metadata, which nothing stored here
+binds. So before a delete (other than the one after a refusal, whose id was
+just created) the adapter reads the agent and refuses the LLM it runs, the
+placeholder (`... is the one the agent runs`). If the agent cannot be read
+it deletes nothing (`... the agent could not be read`). Retell also refuses
+to delete an LLM an agent still uses, but no run has seen that refusal.
 
 **What can still leave one behind:**
 
@@ -97,16 +102,25 @@ placeholder cannot be deleted this way.
 - no signed `call_analyzed` ever arrives (every retry lost or refused as
   unverified), and reconcile cannot name the LLM because the action has no
   stored ref or get-call no longer returns `metadata`;
-- the delete request failed;
+- the delete request failed, or the agent could not be read just before it;
+- the report of a finished call carried no `llm_id` in its metadata
+  (`retell call over with no llm_id in its metadata: call_id=...`, a
+  warning). place_call always sends one, so this means Retell changed what
+  it returns, and every call's script will stay until that is fixed;
 - the report was for a tenant that has since been purged: its action is
   gone, so the report cannot be bound, and the body's own tenant decides
-  nothing;
+  nothing. Making a purge delete its tenant's per-call LLMs is #1270;
 - the report was refused as unbound, for another tenant or for another
   call's ref, including a report that came before the call's ref was stored
   and was never retried.
 
 The sweep below finds every one of these: it lists what Retell holds, not
 what we know about.
+
+**When it runs (proposed; the owner to confirm).** The operator runs the
+sweep after each supervised call, and weekly while calling is limited to
+allow-listed tenants (`DELEGATED_CALLS_TENANTS`). Nothing runs it
+automatically.
 
 **How to find them (the sweep).** Every per-call LLM's id is in an INFO log
 line. To list

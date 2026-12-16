@@ -202,6 +202,26 @@ under it (one in another file is named with it):
       -> test_disconnection_reasons_map_to_dispositions
   ids not escaped in paths
       -> test_a_ref_cannot_change_the_path_it_is_read_from
+  release: the agent's own LLM deletable
+      -> test_release_never_deletes_the_llm_the_agent_runs
+  release: an unreadable agent deletes anyway
+      -> test_release_deletes_nothing_when_the_agent_cannot_be_read
+  release: agent read with the long timeout
+      -> test_release_deletes_exactly_the_named_llm
+  release: agent read errors escape
+      -> test_release_deletes_nothing_when_the_agent_cannot_be_read
+  release: unreadable JSON escapes
+      -> test_release_deletes_nothing_when_the_agent_cannot_be_read
+  refusal cleanup reads the agent
+      -> test_a_failed_llm_delete_does_not_change_the_verdict
+  no-llm_id warning dropped
+      -> test_a_finished_call_with_no_llm_id_is_logged
+  no-llm_id warning while the call runs
+      -> test_no_llm_id_warning_while_there_is_nothing_to_release
+  no-llm_id warning for every finished call
+      -> test_no_llm_id_warning_while_there_is_nothing_to_release
+  no-llm_id warning logs any call id
+      -> test_a_call_id_that_is_not_an_id_is_not_logged
 """
 import copy
 import hashlib
@@ -481,10 +501,17 @@ class _Seen(dict):
 
 
 def test_preflight_reads_only_documented_fields(http):
-    """Each name preflight reads is in Retell's response schema, taken from
-    its OpenAPI file (tests/fixtures/retell/documented_fields.json says
-    which revision). A misspelt name would read as absent, which preflight
-    takes as unset and safe."""
+    """Each top-level name preflight reads from the agent or the LLM is in
+    one of the two response schemas, taken from Retell's OpenAPI file
+    (tests/fixtures/retell/documented_fields.json says which revision).
+    A misspelt name would read as absent, which preflight takes as unset.
+
+    What it does not cover: the names checked against the union of both
+    schemas, not each body against its own; and names inside nested
+    objects (response_engine's type, llm_id and version, contact memory's
+    two flags, handbook entries) are not tracked. Contact memory fails
+    closed; a wrong version name would read the latest LLM, which
+    test_preflight_passes_a_clean_agent catches by its request."""
     documented = json.loads((FIXTURES / 'documented_fields.json').read_text())
     _Seen.asked = set()
     for path in (AGENT, LLM):
@@ -763,6 +790,8 @@ def test_a_failed_llm_delete_does_not_change_the_verdict(http, monkeypatch,
     assert exc.value.outcome_unknown is False
     assert [s['path'] for s in http.sent if s['method'] == 'DELETE'] == [
         retell.API + '/delete-retell-llm/llm_percall']
+    # The id was made in this call, so the agent is not read first.
+    assert [s['method'] for s in http.sent] == ['POST', 'POST', 'DELETE']
 
 
 # --- webhook signature ---------------------------------------------------
@@ -1117,7 +1146,39 @@ def test_a_running_call_releases_nothing(http):
 def test_release_deletes_exactly_the_named_llm(http):
     retell.RetellVoiceProvider().release('llm_percall')
     assert [(s['method'], s['path']) for s in http.sent] == [
+        ('GET', '/get-agent/agent_fixture'),
         ('DELETE', '/delete-retell-llm/llm_percall')]
+    assert [s['timeout'] for s in http.sent] == [retell.RELEASE_TIMEOUT_S] * 2
+
+
+def test_release_never_deletes_the_llm_the_agent_runs(http, caplog):
+    """The id comes from the call's metadata, not from anything stored
+    here: the agent's own LLM, the placeholder, is refused by name."""
+    retell.RetellVoiceProvider().release('llm_stored')
+    assert [s['method'] for s in http.sent] == ['GET']
+    assert 'llm_id=llm_stored is the one the agent runs' in caplog.text
+
+
+@pytest.mark.parametrize('answer', [
+    requests.Timeout, (500, {}), (200, _Raw(b'<html>')), (200, None),
+    (200, {'agent_id': 'a'}),
+    (200, {'response_engine': {'type': 'retell-llm'}})])
+def test_release_deletes_nothing_when_the_agent_cannot_be_read(
+        http, monkeypatch, caplog, answer):
+    routed = requests.request   # the http fixture's router
+
+    def request(method, url, **kw):
+        if method == 'GET':
+            http.sent.append({'method': 'GET'})
+            if answer is requests.Timeout:
+                raise requests.Timeout()
+            return _Resp(*answer)
+        return routed(method, url, **kw)
+
+    monkeypatch.setattr('requests.request', request)
+    retell.RetellVoiceProvider().release('llm_percall')
+    assert [s['method'] for s in http.sent] == ['GET']
+    assert 'llm_id=llm_percall, the agent could not be read' in caplog.text
 
 
 @pytest.mark.parametrize('ref', ['../x', 'llm percall', 'a' * 129, '\x00'])
@@ -1139,8 +1200,12 @@ def test_a_failed_release_logs_the_id_only(http, caplog, status):
 
 def test_a_release_that_times_out_is_logged_not_raised(http, monkeypatch,
                                                       caplog):
+    routed = requests.request   # the http fixture's router
+
     def slow(method, url, **kw):
         assert kw['timeout'] == retell.RELEASE_TIMEOUT_S
+        if method == 'GET':
+            return routed(method, url, **kw)
         raise requests.Timeout()
 
     monkeypatch.setattr('requests.request', slow)
@@ -1176,6 +1241,52 @@ def test_only_a_finished_call_names_what_to_release():
     for event in ('call_started', 'call_ended'):
         body['event'] = event
         assert parse(json.dumps(body).encode()).release_ref == ''
+
+
+NO_LLM = 'retell call over with no llm_id in its metadata'
+
+
+@pytest.mark.parametrize('metadata', [
+    {'action_id': 'a', 'tenant_id': 't'}, {'llm_id': ''}, {'llm_id': None},
+    None])
+def test_a_finished_call_with_no_llm_id_is_logged(http, caplog, metadata):
+    """place_call always sends one: without it the script stays at
+    Retell, so say so, by call id only. Both readers: the webhook's and
+    reconcile's."""
+    body = _fixture('call_analyzed.json')
+    body['call']['metadata'] = metadata
+    body['call']['transcript_object'][0]['content'] = 'Sunny 412-555-0177'
+    retell.RetellVoiceProvider().parse_event(json.dumps(body).encode())
+    assert caplog.messages == [NO_LLM + ': call_id=call_fixture']
+    caplog.clear()
+    http.routes[('GET', '/v2/get-call/call_fixture')] = (200, body['call'])
+    retell.RetellVoiceProvider().fetch_call('call_fixture')
+    assert caplog.messages == [NO_LLM + ': call_id=call_fixture']
+    assert 'Sunny' not in caplog.text
+
+
+def test_a_call_id_that_is_not_an_id_is_not_logged(caplog):
+    body = _fixture('call_analyzed.json')
+    body['call'].update(metadata={}, call_id='Sunny 412-555-0177')
+    retell.RetellVoiceProvider().parse_event(json.dumps(body).encode())
+    assert caplog.messages == [NO_LLM + ': call_id=(not an id)']
+
+
+def test_no_llm_id_warning_while_there_is_nothing_to_release(http, caplog):
+    """Named, or not over yet: nothing is missing."""
+    parse = retell.RetellVoiceProvider().parse_event
+    body = _fixture('call_analyzed.json')
+    parse(json.dumps(body).encode())
+    retell.RetellVoiceProvider().fetch_call('call_fixture')
+    body['call']['metadata'] = {}
+    for event in ('call_started', 'call_ended'):
+        body['event'] = event
+        parse(json.dumps(body).encode())
+    status, call = http.routes[('GET', '/v2/get-call/call_fixture')]
+    http.routes[('GET', '/v2/get-call/call_fixture')] = (
+        status, dict(call, call_status='ongoing', metadata={}))
+    retell.RetellVoiceProvider().fetch_call('call_fixture')
+    assert NO_LLM not in caplog.text
 
 
 def test_a_ref_cannot_change_the_path_it_is_read_from(http):

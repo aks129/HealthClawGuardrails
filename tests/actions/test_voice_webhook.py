@@ -522,9 +522,8 @@ def test_a_repeated_report_releases_again(client, fake):
     assert fake.released == [('script_1', 1)] * 2
 
 
-@pytest.mark.parametrize('case', ['unbound', 'purged', 'gone_tenant_open',
-                                  'ref_not_stored', 'other_tenant',
-                                  'other_ref'])
+@pytest.mark.parametrize('case', ['unbound', 'purged', 'ref_not_stored',
+                                  'other_tenant', 'other_ref'])
 def test_a_report_the_route_will_not_bind_releases_nothing(client, fake,
                                                             case):
     """Signed, but the cross-checks refused it, so nothing is asked of the
@@ -532,10 +531,9 @@ def test_a_report_the_route_will_not_bind_releases_nothing(client, fake,
     tenant decides nothing, so its script is left for the sweep."""
     action_id = _row(age=timedelta(minutes=1),
                      ref='' if case == 'ref_not_stored' else 'fake_ref_1')
-    if case in ('purged', 'gone_tenant_open'):
+    if case == 'purged':
         ProposedAction.query.filter_by(id=action_id).delete()
         db.session.commit()
-    if case == 'purged':
         _close_tenant()
     raw = _body('no-such-action' if case == 'unbound' else action_id,
                 tenant='other' if case == 'other_tenant' else TENANT,

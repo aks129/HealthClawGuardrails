@@ -54,8 +54,6 @@ ALLOWED = re.compile(
 BASE = 'https://staging.example.test'   # reserved: no report reaches it
 FROM_NUMBER = '+14125550100'            # fictional: nothing is dialled
 TIMEOUT = 30
-#: What a delete answers when it deleted; the adapter agrees.
-DELETED = (200, 204)
 #: How long a new knowledge base may take to index before its case is
 #: NOT CHECKED, and how often to look.
 KB_WAIT_S, KB_POLL_S = 180, 3
@@ -134,6 +132,7 @@ class Retell:
 
     def delete_all(self):
         """Delete what was created, agents first. Returns what is left."""
+        from r6.actions.voice.retell import DELETED
         order = {'agent': 0, 'retell-llm': 1, 'knowledge-base': 2}
         left = []
         for kind, made in sorted(self.created, key=lambda c: order[c[0]]):

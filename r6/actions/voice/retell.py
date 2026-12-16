@@ -38,8 +38,9 @@ transcript lost, and reconcile sends that call to a person
 
 That setting covers the call, not the per-call LLM, which holds the script.
 Its id travels as metadata llm_id, so the report of the call names it, and
-release deletes it once the call is over. What can still leave one behind,
-and how an operator finds it, is in the runbook.
+release deletes it once a bound report or reconcile shows the call is
+over. What can still leave one behind, and how an operator finds it, is in
+the runbook.
 
 Webhooks are signed with X-Retell-Signature, "v=<ms>,d=<hex>", an
 HMAC-SHA256 of the raw body followed by the timestamp, keyed by the API key
@@ -86,14 +87,17 @@ RECORDING_NOTICE = 'this call is being recorded'
 #: What create-phone-call answers when it refuses, per its schema. Any other
 #: answer may have dialled.
 _REFUSALS = (400, 401, 402, 422, 429)
-#: An LLM id, checked before it is put in a URL or a call's metadata.
+#: An LLM id, checked before it is put in a URL or a call's metadata;
+#: also the shape a call id must have to be logged.
 _LLM_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
 #: Milliseconds up to the year 9999, the last a datetime holds.
 _MAX_MS = 253_402_300_799_999
-#: Seconds a delete may take (see release).
+#: The timeout for each of release's two requests. requests applies it to
+#: each phase on its own, connecting and each read, not to the request as
+#: a whole, and a DNS lookup is outside it (see release).
 RELEASE_TIMEOUT_S = 2
 #: What a delete answers when it deleted: the docs give 204; 200 is taken
-#: too, so this agrees with scripts/retell_preflight_check.py.
+#: too. scripts/retell_preflight_check.py reads it from here.
 DELETED = (200, 204)
 #: The stored LLM's text, exactly as the runbook creates it. A call that ever
 #: ran on it must only hang up.
@@ -349,7 +353,7 @@ class RetellVoiceProvider:
         except _ProviderTransportError:
             raise _ProviderTransportError(outcome_unknown=True) from None
         if resp.status_code in _REFUSALS:
-            self.release(llm_id)
+            self._delete(llm_id)   # just made: not the agent's own
             raise _refuse()
         if resp.status_code not in (200, 201):
             raise _ProviderTransportError(outcome_unknown=True)
@@ -362,15 +366,42 @@ class RetellVoiceProvider:
     def release(self, release_ref):
         """Delete a per-call LLM: it holds the person's name and callback
         number. Called only when no call is using it, because Retell's docs
-        do not say whether a live call needs it. Safe to repeat. Retell
-        itself refuses to delete one an agent still uses, so this cannot
-        take the operator's stored LLM."""
+        do not say whether a live call needs it. Safe to repeat.
+
+        The id comes from the call's metadata, which nothing stored here
+        binds. So it first reads the agent, and never deletes the LLM the
+        agent runs (the runbook's placeholder), nor anything when the agent
+        cannot be read. Retell also refuses to delete an LLM an agent uses,
+        but no run has seen that refusal."""
         if not _LLM_ID.fullmatch(release_ref):
             logger.error('retell LLM not deleted: the id is not an id')
             return
+        # Short, both this read and the delete: the webhook route waits on
+        # them before it answers, and Retell retries a report that gets no
+        # 2xx within 10 seconds.
         try:
-            # Short: the webhook route waits on this before it answers, and
-            # Retell retries a report that gets no 2xx within 10 seconds.
+            resp = requests.request(
+                'GET', API + '/get-agent/%s' % _part(
+                    os.environ.get('RETELL_AGENT_ID', '')),
+                headers=self._headers(), params={'version': 'latest'},
+                timeout=RELEASE_TIMEOUT_S)
+            agent = resp.json() if resp.status_code == 200 else None
+        except (requests.RequestException, ValueError):
+            agent = None
+        engine = agent.get('response_engine') if isinstance(
+            agent, dict) else None
+        if not isinstance(engine, dict) or not engine.get('llm_id'):
+            logger.error('retell LLM not deleted: llm_id=%s, the agent '
+                         'could not be read', release_ref)
+            return
+        if engine['llm_id'] == release_ref:
+            logger.error('retell LLM not deleted: llm_id=%s is the one the '
+                         'agent runs', release_ref)
+            return
+        self._delete(release_ref)
+
+    def _delete(self, release_ref):
+        try:
             status = requests.request(
                 'DELETE', API + '/delete-retell-llm/%s' % release_ref,
                 headers=self._headers(), timeout=RELEASE_TIMEOUT_S
@@ -489,6 +520,15 @@ def _disposition(call):
 def _event(call, *, terminal, over):
     # As place_call sent it and the signed body returns it.
     metadata = call.get('metadata') or {}
+    if over and not metadata.get('llm_id'):
+        # place_call always sends one, so Retell has changed what it
+        # returns, and each call's script will stay there until the sweep.
+        # Not yet bound to any action: this says nothing of whose call it
+        # is. The call id only, and only if it is an id.
+        ref = call.get('call_id') or ''
+        logger.warning('retell call over with no llm_id in its metadata: '
+                       'call_id=%s',
+                       ref if _LLM_ID.fullmatch(ref) else '(not an id)')
     return CallEvent(
         provider_ref=call.get('call_id') or '',
         metadata_action_id=metadata.get('action_id') or '',
