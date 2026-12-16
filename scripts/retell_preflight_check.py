@@ -15,6 +15,13 @@ With --save-fixtures it writes the clean agent and LLM, as read back, to
 tests/fixtures/retell/, with ids, timestamps and every text Retell made up
 replaced by fixed values.
 
+With --dry-run it sends nothing: it prints, in order, every request a real
+run would send, answering each one itself as Retell's schema says.
+
+It reads RETELL_API_KEY. For its own run it sets PUBLIC_BASE_URL,
+RETELL_FROM_NUMBER and RETELL_AGENT_ID, and puts them back as they were
+when it ends.
+
 The key comes from RETELL_API_KEY and is never printed. Output is the name of
 each setting and PASS, FAIL or NOT CHECKED (Retell refused to create it,
 with the HTTP status). An id is printed only if its delete failed, so it can
@@ -51,14 +58,27 @@ class Refused(Exception):
     """A request this script must not send."""
 
 
+#: What this run created. A read or a delete may name nothing else.
+OURS = set()
+
+
+def allowed(method, url):
+    """Raise Refused for any request this script must not send: anything
+    but creating, or reading or deleting what this run created."""
+    path = url[len(API):] if url.startswith(API + '/') else None
+    path = path.split('?')[0] if path else None
+    if path is None or not ALLOWED.fullmatch('%s %s' % (method, path)) or (
+            method != 'POST' and path.rsplit('/', 1)[1] not in OURS):
+        raise Refused('%s %s' % (method, url))
+
+
 class Retell:
     def __init__(self, key):
         self._key = key
         self.created = []   # (kind, id), in creation order
 
     def send(self, method, path, **kw):
-        if not ALLOWED.fullmatch('%s %s' % (method, path.split('?')[0])):
-            raise Refused('%s %s' % (method, path))
+        allowed(method, API + path)
         return requests.request(
             method, API + path, timeout=TIMEOUT,
             headers={'Authorization': 'Bearer %s' % self._key}, **kw)
@@ -75,6 +95,12 @@ class Retell:
         if resp.status_code not in (200, 201):
             return None, resp.status_code
         made = resp.json().get(key)
+        if not isinstance(made, str) or not re.fullmatch(r'[A-Za-z0-9_-]+',
+                                                          made):
+            print('%s: created, but its id is unreadable; find it in the '
+                  'dashboard' % kind)
+            return None, resp.status_code
+        OURS.add(made)
         self.created.append((kind, made))
         return made, resp.status_code
 
@@ -95,6 +121,43 @@ class Retell:
             if status not in (200, 204):
                 left.append((kind, made, status))
         return left
+
+
+class _Answer:
+    def __init__(self, status, body):
+        self.status_code, self._body = status, body
+
+    def json(self):
+        return json.loads(json.dumps(self._body))
+
+
+class DryRun:
+    """Stands in for the network: prints each request and answers it as
+    Retell's schema says, so the order printed is a real run's."""
+
+    def __init__(self):
+        self.objects, self.n = {}, 0
+
+    def __call__(self, method, url, **kw):
+        allowed(method, url)
+        path = url[len(API):]
+        query = '&'.join('%s=%s' % kv for kv in (kw.get('params') or {}).items())
+        print('would send: %s %s%s' % (method, path, '?' + query if query else ''))
+        if method == 'POST':
+            self.n += 1
+            kind = path[len('/create-'):]
+            made = 'new_%s_%d' % (kind.replace('-', '_'), self.n)
+            body = dict(kw.get('json') or {}, last_modification_timestamp=1,
+                        **{'agent': {'agent_id': made, 'version': 0},
+                           'retell-llm': {'llm_id': made},
+                           'knowledge-base': {'knowledge_base_id': made}}[kind])
+            self.objects[made] = body
+            return _Answer(201, body)
+        made = path.split('?')[0].rsplit('/', 1)[1]
+        if method == 'GET':
+            return _Answer(200, self.objects.get(made, {}))
+        self.objects.pop(made, None)
+        return _Answer(204, None)
 
 
 def placeholder_llm(**extra):
@@ -287,23 +350,50 @@ def main(argv=None):
     parser.add_argument('--voice-id', required=True,
                         help='a voice_id from list-voices')
     parser.add_argument('--save-fixtures', action='store_true')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='print the requests a run would send; send none')
     args = parser.parse_args(argv)
     key = os.environ.get('RETELL_API_KEY', '')
-    if not key:
+    if not key and not args.dry_run:
         print('RETELL_API_KEY is not set')
         return 1
+    saved = {k: os.environ.get(k) for k in (
+        'PUBLIC_BASE_URL', 'RETELL_FROM_NUMBER', 'RETELL_AGENT_ID',
+        'RETELL_API_KEY')}
+    real = requests.request
     os.environ.update(PUBLIC_BASE_URL=BASE, RETELL_FROM_NUMBER=FROM_NUMBER)
-    retell = Retell(key)
-    ok = False
+    if args.dry_run:
+        print('DRY RUN: nothing is sent')
+        os.environ['RETELL_API_KEY'] = 'dry-run'
+        requests.request = DryRun()
+    else:
+        # Every request in the process, the adapter's own reads included,
+        # passes the same check before it is sent.
+        def guarded(method, url, **kw):
+            allowed(method, url)
+            return real(method, url, **kw)
+        requests.request = guarded
+    OURS.clear()
+    retell = Retell(key or 'dry-run')
+    ok, left = False, []
     try:
-        ok = run(retell, args.voice_id, args.save_fixtures)
+        ok = run(retell, args.voice_id,
+                 args.save_fixtures and not args.dry_run)
     finally:
-        left = retell.delete_all()
-        for kind, made, status in left:
-            print('NOT DELETED, delete by hand: %s %s (HTTP %s)'
-                  % (kind, made, status))
-        print('created %d, deleted %d' % (len(retell.created),
-                                         len(retell.created) - len(left)))
+        try:
+            left = retell.delete_all()
+            for kind, made, status in left:
+                print('NOT DELETED, delete by hand: %s %s (HTTP %s)'
+                      % (kind, made, status))
+            print('created %d, deleted %d' % (
+                len(retell.created), len(retell.created) - len(left)))
+        finally:
+            requests.request = real
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
     return 0 if ok and not left else 1
 
 
