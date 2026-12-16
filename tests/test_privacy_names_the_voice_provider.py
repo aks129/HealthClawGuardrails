@@ -5,7 +5,8 @@ Each place_call parameter maps to the words that disclose it, so a new
 parameter fails here until the page covers it. What an adapter sends beyond
 these parameters is not seen.
 
-MUTATION, each run against the committed tree:
+MUTATION, each run against the committed tree, then a test that fails
+under it:
   privacy: transcripts not purged
       -> test_section_4_says_deleting_the_space_deletes_calls
   privacy: section 4 sentence dropped

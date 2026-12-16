@@ -2,7 +2,8 @@
 needs the owner's permission and a key; this proves the script's own logic:
 what it sends, what it deletes and what it prints.
 
-MUTATION, each run against the committed tree:
+MUTATION, each run against the committed tree, then a test that fails
+under it:
   check: may place a call
       -> test_it_cannot_place_a_call
   check: nothing deleted

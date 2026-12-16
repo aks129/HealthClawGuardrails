@@ -8,8 +8,8 @@ scrubbed, by scripts/retell_preflight_check.py against the real account on
 create_retell_llm.json, are written from Retell's published API schema; no
 call has been placed to record them.
 
-MUTATION, each run against the committed tree, then the first test that
-fails (rows whose first catching test is in another file name it):
+MUTATION, each run against the committed tree, then a test that fails
+under it (one in another file is named with it):
   preflight: engine unreadable
       -> test_preflight_refuses_a_response_missing_what_is_always_sent
   preflight: another engine type with an llm_id
@@ -103,15 +103,21 @@ fails (rows whose first catching test is in another file name it):
   call transport errors keep their class
       -> test_a_call_step_failure_is_unknown
   refused call keeps its LLM
-      -> test_a_refused_call_is_classified
+      -> test_a_failed_llm_delete_does_not_change_the_verdict
   LLM deleted when the call may be live
       -> test_a_refused_call_is_classified
   release: id unchecked
       -> test_release_sends_nothing_for_an_id_that_is_not_an_id
   release: transport failure raises
-      -> test_a_release_that_times_out_is_logged_not_raised
+      -> test_a_failed_llm_delete_does_not_change_the_verdict
   release: failure not logged
       -> test_a_failed_release_logs_the_id_only
+  voice.release lets a failure through
+      -> test_voice_release_never_changes_the_verdict
+  route: release before the record
+      -> test_the_rails_call_resolves_by_its_own_signed_webhook
+  route: never releases
+      -> test_the_rails_call_resolves_by_its_own_signed_webhook
   reconcile: over call keeps its script
       -> test_reconcile_after_deletion_goes_to_a_person
   reconcile: recorded call keeps its script
@@ -158,6 +164,14 @@ fails (rows whose first catching test is in another file name it):
       -> test_preflight_refuses_with_one_reason_per_branch
   preflight: reads the latest LLM, not the agent's
       -> test_preflight_passes_a_clean_agent
+  route: releases a report it refused
+      -> test_the_rails_call_resolves_by_its_own_signed_webhook
+  route: a tenant mismatch counted as bound
+      -> test_the_rails_call_resolves_by_its_own_signed_webhook
+  {{ check skips agent_prompt
+      -> test_a_variable_in_sealed_text_is_refused_before_any_request
+  {{ check skips voicemail_message
+      -> test_a_variable_in_sealed_text_is_refused_before_any_request
   {{ in sealed text allowed
       -> test_a_variable_in_sealed_text_is_refused_before_any_request
   tenant dropped by the executor

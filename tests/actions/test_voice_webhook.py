@@ -5,31 +5,22 @@ Every webhook is signed by the fake adapter, in either of its two shapes.
 The mutations each test catches are the table in the description of #1249,
 which added this file. They are not listed again here, so there is one list.
 
-MUTATION, added by #1252, each run against the committed tree:
-  voice.release lets a failure through
-      -> test_a_failed_release_keeps_the_answer_and_the_verdict
-  route: release before the record
-      -> test_a_repeated_report_releases_again
-  route: never releases
-      -> test_a_purged_tenants_report_releases
+MUTATION, added by #1252, each run against the committed tree, then a
+test that fails under it:
   route: id charset unchecked
       -> test_an_action_id_longer_than_its_column_is_unbound
   route: id charset allows anything
       -> test_an_action_id_no_database_reads_is_unbound
   route: ref comparison removed
       -> test_a_ref_that_is_not_the_stored_one_changes_nothing
-  route: releases every signed report
-      -> test_a_report_the_route_will_not_bind_releases_nothing
-  route: release ignores the tenant
-      -> test_a_report_the_route_will_not_bind_releases_nothing
-  route: release ignores the ref
-      -> test_a_report_the_route_will_not_bind_releases_nothing
-  route: release when the action is gone and the tenant open
-      -> test_a_report_the_route_will_not_bind_releases_nothing
-  route: no release for a purged tenant
-      -> test_a_purged_tenants_report_releases
   route: id cap raised past the column
       -> test_an_action_id_longer_than_its_column_is_unbound
+  route: an unbound report counted as bound
+      -> test_a_report_the_route_will_not_bind_releases_nothing
+  route: a ref not yet stored counted as bound
+      -> test_a_report_the_route_will_not_bind_releases_nothing
+  route: another call's ref counted as bound
+      -> test_a_report_the_route_will_not_bind_releases_nothing
 """
 import json
 import time
