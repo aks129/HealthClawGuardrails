@@ -22,7 +22,7 @@ PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
   8  drop call_records from the purge list         -> ..._purge_removes_call_records
   9  register without checking VOICE_PROVIDER      -> ..._unregistered_without_a_provider
   10 drop the production refusal in fake preflight -> ..._fake_refuses_in_production
-  11 drop the unique constraint on action_id       -> ..._terminal_event_is_recorded_once
+  11 drop the unique constraint on action_id       -> ..._duplicate_lookup_is_tenant_scoped
   12 drop the action-id term of the reconcile guard -> ..._another_action_is_not_recorded
   13 drop the provider-ref term                    -> ..._for_another_call_is_not_recorded
   14 drop the terminal term                        -> ..._non_terminal_event_after_grace_...
@@ -34,7 +34,7 @@ PYTHONDONTWRITEBYTECODE=1 and a purged __pycache__.
   20 map 'human' to completed                      -> ..._no_disposition_ends_completed
   21 an unknown disposition keeps its own text     -> ..._unknown_disposition_is_unknown
   22 redial from reconcile                         -> ..._never_redials
-  23 swallow a non-duplicate IntegrityError        -> ..._other_integrity_errors_raise
+  23 swallow an IntegrityError                     -> ..._an_integrity_error_raises
   24 filter the duplicate lookup by action only    -> ..._duplicate_lookup_is_tenant_scoped
   25 accept a bool duration limit                  -> ..._validate_rejects[limit_bool]
   26 accept an empty provider_ref                  -> ..._empty_provider_ref_...
@@ -603,22 +603,23 @@ def test_unknown_disposition_is_unknown(app, rail):
     assert CallRecord.query.one().disposition == 'unknown'
 
 
-def test_other_integrity_errors_raise(app, rail):
-    no_tenant = types.SimpleNamespace(id='act-x', tenant_id=None)
-    with pytest.raises(IntegrityError):
-        record_terminal_event(no_tenant, _ended('act-x'), 'fake')
+def test_an_integrity_error_raises(app, rail):
+    action = db.session.get(ProposedAction, _row(age=timedelta(minutes=30)))
+    with pytest.raises(IntegrityError):   # provider is not nullable
+        record_terminal_event(action, _ended(action.id), None)
 
 
 def test_duplicate_lookup_is_tenant_scoped(app, rail):
     """A row for the same action id under another tenant is not this
-    tenant's record: the insert still collides, and the lookup finds
-    nothing of its own, so it raises rather than adopt that verdict."""
-    db.session.add(CallRecord(action_id='act-shared', tenant_id='other-tenant',
+    tenant's record: the lookup finds nothing of its own and the insert
+    collides, so it raises rather than adopt that verdict."""
+    action_id = _row(age=timedelta(minutes=30))
+    db.session.add(CallRecord(action_id=action_id, tenant_id='other-tenant',
                               provider='fake', disposition='no_answer'))
     db.session.commit()
-    mine = types.SimpleNamespace(id='act-shared', tenant_id=TENANT)
     with pytest.raises(IntegrityError):
-        record_terminal_event(mine, _ended('act-shared'), 'fake')
+        record_terminal_event(db.session.get(ProposedAction, action_id),
+                              _ended(action_id), 'fake')
 
 
 def test_parse_event_stores_naive_utc():
