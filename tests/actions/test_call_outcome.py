@@ -37,6 +37,7 @@ PYTHONDONTWRITEBYTECODE=1); the PR's mutation table is the full record:
   count a value with no quote as checkable -> ..._no_values_extracted_is_...
   leave not_quoted out of the caveat     -> ..._answer_has_exactly_these_keys
   leave the other yes words out of the caveat -> ..._answer_has_exactly_these_keys
+  call any unreadable turn no_readable_callee_speech -> ..._bool_quote_must_carry_the_value
   serve call text from another route     -> ..._only_two_modules_touch_the_call_text
   evaluate despite a playbook mismatch   -> ..._outcome_says_which_case_applies
   report no fields as evaluated          -> ..._outcome_says_which_case_applies
@@ -140,8 +141,9 @@ def _outcome(client, fake, extracted, callee):
     (True, 'yes', 'Yes. No.', False),
     (False, 'no', 'No. Yes.', False),
     # A character that is not read could turn the answer round. Each call
-    # has a second, readable turn, so the call is evaluated and the field is
-    # refused by the per-field rule, not as no_readable_callee_speech.
+    # has a second, readable turn: the unreadable turn is set aside, so no
+    # turn left holds the quote, and the field is not quoted while the call
+    # is evaluated (not no_readable_callee_speech).
     (True, 'yes', ['Yes. \u041d\u0435\u0442.', 'Thank you.'], False),
     (True, 'yes', ['Yes \U0001f44e', 'Thank you.'], False),
     (True, 'yes \U0001f44e', 'Yes, we are open.', False),
@@ -462,6 +464,17 @@ def test_an_unreadable_later_turn_is_not_seen(client, fake):
                     ['Tuesday at 3 pm.',
                      '\u041d\u0435\u0442, \u0437\u0430\u043d\u044f\u0442\u043e.'])
     assert (body['quoted'], body['evaluation']) == ({'answer_time': PM},
+                                                    'evaluated')
+
+
+def test_a_quote_in_two_turns_is_read_from_either(client, fake):
+    """Known limit, pinned: a short quote such as "yes" can sit in more than
+    one callee turn. The field is quoted if any turn that holds it carries
+    the value, so a turn that refuses it does not stop a later one."""
+    body = _outcome(client, fake, {'answer_given': True,
+                                   'answer_given_quote': 'yes'},
+                    ['Yes. No.', 'Yes, we are open.'])
+    assert (body['quoted'], body['evaluation']) == ({'answer_given': True},
                                                     'evaluated')
 
 
