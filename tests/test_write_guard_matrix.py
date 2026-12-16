@@ -174,6 +174,7 @@ def _setup_fasten_connection(app):
 # GET  /r6/smbp/report/<id>?format=pdf     |  x  | x | x  |    |    |      |  x   |  x
 # POST /shc/ingest                         |  x  | x |    |    |    |  x   |  x   |  x
 # POST /r6/ops/reap                        |     |   |    |    |    |  x   |      |  x  <- #304 fixed (#308)
+# PUT  /r6/admin/caller-settings           |     |   |    |    |    |  x   |      |  x
 # POST /wearables/sync-now                 |  x  | x |    | x  |    |      |      |  x  <- #304
 #
 # x* = the guard exempts public/synthetic tenants by design.
@@ -637,6 +638,21 @@ MATRIX: tuple = (
              "not tenant-scoped.",
     ),
     Row(
+        id="admin-caller-settings-save",
+        method="PUT", path="/r6/admin/caller-settings",
+        endpoint="caller_settings.save_caller_settings",
+        guards=frozenset({INTERNAL_SECRET, AUDIT}),
+        anon_refusal=(403,), internal_secret_status=403,
+        note="The words the AI caller says after the fixed disclosure, and "
+             "its voicemail, for the whole deployment. Operator-scoped like "
+             "ops-reap: X-Internal-Secret, fail-closed when unset, no "
+             "public-tenant exemption, no tenant read. The refusal is "
+             "audited with no tenant; so is a save, naming the fields and "
+             "version, never the text. TENANT_FILTER is correctly absent: "
+             "one row, no tenant. A save never reaches a plan already "
+             "proposed; the builder seals the words at propose.",
+    ),
+    Row(
         id="wearables-sync-now",
         method="POST", path="/wearables/sync-now",
         endpoint="wearables.sync_now",
@@ -728,6 +744,7 @@ NON_CLINICAL_MUTATORS = {
     "r6.care_gaps": "read-only care-gap evaluation",
     "r6.evaluate_measure": "read-only measure evaluation",
     "r6.sdc_populate": "read-only questionnaire population",
+    "caller_settings.preview_caller_settings": "renders caller settings with sample values; stores nothing; internal secret",
     "email_inbound.inbound_email": "forwards mail; no local persistence",
     "api_subscribe": "external mailing-list call; no local persistence",
 }

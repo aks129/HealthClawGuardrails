@@ -261,6 +261,11 @@ def _register_blueprints(flask_app: Flask) -> None:
 
     flask_app.register_blueprint(ops_blueprint)
 
+    # The operator's caller settings for delegated calls, under /r6/admin.
+    from r6.actions.caller_settings import admin_blueprint
+
+    flask_app.register_blueprint(admin_blueprint)
+
     # SDC delivery Blueprint — public signed download route for intake PDFs
     # (Task 7). On its OWN blueprint (not r6_blueprint) so it is reachable
     # without X-Tenant-Id / X-Step-Up-Token headers: the signed URL is the

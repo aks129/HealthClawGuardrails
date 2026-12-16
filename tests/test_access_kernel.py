@@ -1885,7 +1885,12 @@ _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      'r6/ktc.py',
                      # The provider-directory search route, born on the
                      # kernel: tenant_from_request and require_grant.
-                     'r6/directory_routes.py'}
+                     'r6/directory_routes.py',
+                     # The operator's caller settings: the bounded refusal
+                     # audit and the save's audit row, through the kernel.
+                     # Its gate is the internal secret; no tenant, no
+                     # step-up site.
+                     'r6/actions/caller_settings.py'}
 
 
 def test_no_request_handler_has_adopted_the_kernel():

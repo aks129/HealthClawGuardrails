@@ -67,7 +67,7 @@ from flask import jsonify, request
 
 from models import db
 from r6.access import Scope, require_grant, require_open_tenant
-from r6.actions import errors
+from r6.actions import caller_settings, errors
 from r6.actions.contacts import DelegationContact
 from r6.actions.facts import FACT_RULES, DelegationFact
 from r6.actions.models import ProposedAction, _utcnow
@@ -325,7 +325,10 @@ def propose_call():
         script = render_call_script(
             playbook, contact_label=contact.label,
             callee_kind=contact.callee_kind,
-            facts={k: f.value for k, f in facts.items()}, stated=stated)
+            facts={k: f.value for k, f in facts.items()}, stated=stated,
+            # Read here and nowhere later: the words are sealed with the
+            # plan, so a settings change never reaches a proposed call.
+            **caller_settings.current())
     except RenderError:
         # The message names caller-supplied keys; it stays off the wire.
         return _refused(tenant, 'not_renderable', 422,

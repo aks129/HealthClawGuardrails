@@ -23,6 +23,12 @@ Values are checked, never coerced. Every value is substituted once, as
 literal text, so a value that looks like a placeholder stays literal.
 Checked is not screened: a stated Rx number is any 4 to 20 letters, digits
 and hyphens, and the builder's red-flag screen covers what that allows.
+
+An operator may replace two of those texts deployment-wide (the caller
+settings): the greeting that follows the disclosure, and the voicemail
+message. Never the disclosure, which comes first in every opening line,
+and never the call rules. The builder passes the settings in at propose,
+so a plan already proposed keeps the words it was approved with.
 """
 from __future__ import annotations
 
@@ -104,6 +110,80 @@ def _is_name(value):
 def _is_label(value):
     return (_LABEL.fullmatch(value) is not None
             and sum(ch.isdigit() for ch in value) <= _LABEL_MAX_DIGITS)
+
+
+# --- Caller settings (r6/actions/caller_settings.py) -----------------------
+# An operator may replace the words after the disclosure and the voicemail
+# message, deployment-wide. The disclosure is never a setting: it is cut
+# from OPENING here, so it is whatever OPENING says, and the opening line is
+# always the disclosure, one space, then the greeting.
+
+#: The greeting as shipped, and the one used while nothing is saved.
+DEFAULT_GREETING_BODY = ("I'm calling on behalf of {name}. "
+                         'Am I speaking with {label}?')
+if not OPENING.endswith(' ' + DEFAULT_GREETING_BODY):
+    raise RuntimeError('OPENING must end with the default greeting')
+#: The AI disclosure and the recording notice. Always first; fixed.
+DISCLOSURE = OPENING[:-len(DEFAULT_GREETING_BODY) - 1]
+GREETING_MAX = 200
+VOICEMAIL_MAX = 200
+_PLACEHOLDERS = ('{name}', '{label}')
+
+
+def _plain_text_error(value, limit):
+    """None, or why value is not plain printable text of at most limit
+    characters: letters, marks, numbers, punctuation, symbols and the
+    ordinary space, nothing invisible, no line breaks."""
+    if not isinstance(value, str) or not value.strip():
+        return 'required'
+    value = unicodedata.normalize('NFC', value)
+    if len(value) > limit:
+        return 'too_long'
+    if value != value.strip(' '):
+        return 'surrounding_space'
+    if not all((ch == ' ' or unicodedata.category(ch)[0] in 'LMNPS')
+               and ord(ch) not in _REFUSED_IN_NAMES for ch in value):
+        return 'invalid_characters'
+    return None
+
+
+def greeting_body_error(value):
+    """None, or the code for why value cannot follow the disclosure: it
+    must hold {name} once and {label} once, and no other brace."""
+    code = _plain_text_error(value, GREETING_MAX)
+    if code is not None:
+        return code
+    rest = value
+    for placeholder in _PLACEHOLDERS:
+        if value.count(placeholder) != 1:
+            return 'placeholders'
+        rest = rest.replace(placeholder, '')
+    if '{' in rest or '}' in rest:
+        return 'placeholders'
+    return None
+
+
+def voicemail_message_error(value):
+    """None, or the code for why value cannot be left on a voicemail. No
+    braces and no digit of any script, so it cannot carry a number."""
+    code = _plain_text_error(value, VOICEMAIL_MAX)
+    if code is not None:
+        return code
+    if '{' in value or '}' in value:
+        return 'braces'
+    if any(ch.isnumeric() for ch in value):
+        return 'digits'
+    return None
+
+
+def opening_line(greeting_body, *, name, label):
+    """The disclosure, then the greeting with {name} and {label} filled
+    once each, as literal text. RenderError for a greeting the settings
+    rule refuses, so a row that skipped the rule never reaches a call."""
+    if greeting_body_error(greeting_body) is not None:
+        raise RenderError('greeting_body is not valid')
+    greeting = unicodedata.normalize('NFC', greeting_body)
+    return DISCLOSURE + ' ' + _fill(greeting, {'name': name, 'label': label})
 
 
 class RenderError(ValueError):
@@ -217,7 +297,10 @@ def _slot_values(playbook, facts, stated, record):
 def render_call_script(playbook: Playbook, *, contact_label: str,
                        callee_kind: str, facts: Mapping[str, str],
                        stated: Mapping[str, str] | None = None,
-                       record: Mapping[str, str] | None = None) -> CallScript:
+                       record: Mapping[str, str] | None = None,
+                       greeting_body: str = DEFAULT_GREETING_BODY,
+                       voicemail_message: str = VOICEMAIL_MESSAGE
+                       ) -> CallScript:
     """The script for one call.
 
     contact_label and callee_kind come from the saved contact. facts are the
@@ -225,6 +308,8 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
     selects are used, so passing the whole set is safe. stated holds slot
     values the assistant supplied; record holds labels already resolved from
     the terminology service by code, never from a record's own text.
+    greeting_body and voicemail_message are the caller settings, read by
+    the builder at propose only; the defaults are the shipped texts.
     """
     stated, record = stated or {}, record or {}
     if callee_kind not in playbook.callee_kinds:
@@ -238,7 +323,9 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
                    Disclosure('callback_phone', 'Callback number', callback,
                               'profile')] + [d for d, _ in slots]
 
-    first = OPENING.format(name=name, label=label)
+    first = opening_line(greeting_body, name=name, label=label)
+    if voicemail_message_error(voicemail_message) is not None:
+        raise RenderError('voicemail_message is not valid')
     request = _fill(playbook.request_template,
                     {d.slot: spoken for d, spoken in slots})
     # The callback number is not a fact to offer: it is given once, in the
@@ -262,6 +349,7 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
         'goodbye and end the call.\n- Callback number: "%s"' % callback,
     ))
     return CallScript(
-        playbook.id, playbook.version, first, prompt, VOICEMAIL_MESSAGE,
+        playbook.id, playbook.version, first, prompt,
+        unicodedata.normalize('NFC', voicemail_message),
         tuple(disclosures), tuple(c.id for c in playbook.commitments),
         tuple(outcome_field_names(outcome_schema(playbook))))

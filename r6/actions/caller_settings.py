@@ -1,0 +1,265 @@
+"""Caller settings: what the AI caller says, set by the operator.
+
+One row for the whole deployment, not per tenant: the greeting spoken after
+the fixed disclosure, and the message left on a voicemail. No row means the
+shipped texts, so nothing changes until someone saves.
+
+The disclosure (the AI assistant line and the recording notice) and the call
+rules are not settings. They are shown read-only, from the code constants in
+r6/actions/playbooks/render.py, which also owns the rules every saved text
+must pass.
+
+The builder reads these once, when a call is proposed, and seals the
+rendered words into the plan. Saving here never changes a plan already
+proposed.
+
+An operator console calls these routes with the internal secret, the same
+gate and the same bounded refusal audit as the other secret-only routes
+(#1131). They take no tenant. A save is audited with no tenant, naming
+which fields changed and the new version, never the text.
+
+GET  /r6/admin/caller-settings          current settings, defaults, fixed texts
+PUT  /r6/admin/caller-settings          save, with the version last read
+POST /r6/admin/caller-settings/preview  render without saving
+"""
+
+import unicodedata
+
+from flask import Blueprint, jsonify
+from sqlalchemy.exc import IntegrityError
+
+from models import db
+from r6.access import audit, audit_unattributed_refusal
+from r6.actions.models import _utcnow
+from r6.actions.playbooks.render import (CALL_RULES, DEFAULT_GREETING_BODY,
+                                         DISCLOSURE, GREETING_MAX,
+                                         VOICEMAIL_MAX, VOICEMAIL_MESSAGE,
+                                         greeting_body_error, opening_line,
+                                         voicemail_message_error)
+from r6.body_guard import json_body_within_depth
+from r6.internal_auth import internal_secret_presented
+from r6.rate_limit import rate_limit_middleware
+
+admin_blueprint = Blueprint('caller_settings', __name__,
+                            url_prefix='/r6/admin')
+rate_limit_middleware(admin_blueprint)
+
+_ROW_ID = 1
+DEFAULTS = {'greeting_body': DEFAULT_GREETING_BODY,
+            'voicemail_message': VOICEMAIL_MESSAGE}
+_RULES = {'greeting_body': greeting_body_error,
+          'voicemail_message': voicemail_message_error}
+UPDATED_BY_MAX = 64
+#: Shown in the preview. Synthetic; never a person's details.
+SAMPLE_NAME = 'Sam Sample'
+SAMPLE_LABEL = 'Example Street Pharmacy'
+
+#: Audit detail for a call refused for lacking the secret. Fixed.
+REFUSED = 'caller settings refused; reason=no-secret'
+
+#: Every error message, by code. Fixed: none repeats what was sent.
+MESSAGES = {
+    'required': 'A value is required.',
+    'too_long': 'This is longer than the limit.',
+    'surrounding_space': 'Remove the space at the start or the end.',
+    'invalid_characters': 'Use letters, numbers, punctuation and spaces '
+                          'only, with no line breaks or tabs.',
+    'placeholders': 'Include {name} once and {label} once, and no other '
+                    'curly braces.',
+    'braces': 'Curly braces are not allowed here.',
+    'digits': 'Numbers are not allowed here.',
+    'unknown_field': 'This request has a field that is not a setting.',
+    'invalid': 'This value is not valid.',
+}
+
+
+class CallerSettings(db.Model):
+    """The one settings row. A null text means the shipped default."""
+    __tablename__ = 'caller_settings'
+
+    id = db.Column(db.Integer, primary_key=True)
+    version = db.Column(db.Integer, nullable=False)
+    greeting_body = db.Column(db.String(GREETING_MAX), nullable=True)
+    voicemail_message = db.Column(db.String(VOICEMAIL_MAX), nullable=True)
+    updated_at = db.Column(db.DateTime, nullable=False)
+    updated_by = db.Column(db.String(64), nullable=False)
+
+
+def _row():
+    return db.session.get(CallerSettings, _ROW_ID)
+
+
+def _effective(row):
+    if row is None:
+        return dict(DEFAULTS)
+    return {key: getattr(row, key) if getattr(row, key) is not None
+            else DEFAULTS[key] for key in DEFAULTS}
+
+
+def current():
+    """The settings a call proposed now is rendered with."""
+    return _effective(_row())
+
+
+def _view(row):
+    return {
+        'settings': _effective(row),
+        'defaults': dict(DEFAULTS),
+        'fixed': {'disclosure': DISCLOSURE, 'call_rules': CALL_RULES},
+        'limits': {'greeting_body_max': GREETING_MAX,
+                   'voicemail_max': VOICEMAIL_MAX},
+        'version': 0 if row is None else row.version,
+        'updated_at': None if row is None else row.updated_at.isoformat(),
+    }
+
+
+def _is_operator_id(value):
+    """An opaque operator id: printable, with no line break or tab. It is
+    stored on the row only, never returned and never audited."""
+    return all(ch == ' ' or unicodedata.category(ch)[0] not in 'CZ'
+               for ch in value)
+
+
+def _error(field, code):
+    return {'field': field, 'code': code, 'message': MESSAGES[code]}
+
+
+def _invalid(errors):
+    return jsonify({'errors': errors}), 422
+
+
+def _merged(given, base):
+    """(settings, errors) for a `settings` object over base. A key left out
+    keeps its base value; null means the default. Unknown keys are refused
+    under the field name `settings`, never echoed."""
+    if not isinstance(given, dict):
+        return None, [_error('settings', 'required')]
+    if not set(given) <= set(DEFAULTS):
+        return None, [_error('settings', 'unknown_field')]
+    merged, errors = dict(base), []
+    for key in DEFAULTS:
+        if key not in given:
+            continue
+        value = DEFAULTS[key] if given[key] is None else given[key]
+        code = _RULES[key](value)
+        if code is not None:
+            errors.append(_error(key, code))
+        else:
+            merged[key] = unicodedata.normalize('NFC', value)
+    return (None, errors) if errors else (merged, [])
+
+
+def _gate():
+    """None for a caller holding the secret, else the audited refusal.
+    Fail-closed: with no secret configured, nobody holds it."""
+    if internal_secret_presented():
+        return None
+    audit_unattributed_refusal(detail=REFUSED)
+    return jsonify({'error': 'Forbidden'}), 403
+
+
+def _json_object():
+    body, too_deep = json_body_within_depth()
+    if too_deep or not isinstance(body, dict):
+        return None
+    return body
+
+
+@admin_blueprint.route('/caller-settings', methods=['GET'])
+def read_caller_settings():
+    refusal = _gate()
+    if refusal is not None:
+        return refusal
+    return jsonify(_view(_row()))
+
+
+@admin_blueprint.route('/caller-settings/preview', methods=['POST'])
+def preview_caller_settings():
+    """The opening line and voicemail these settings would give, with
+    synthetic sample values. Stores nothing."""
+    refusal = _gate()
+    if refusal is not None:
+        return refusal
+    body = _json_object()
+    if body is None:
+        return jsonify({'error': 'A JSON object is required'}), 400
+    if not set(body) <= {'settings'}:
+        return _invalid([_error('request', 'unknown_field')])
+    settings, errors = _merged(body.get('settings'), current())
+    if errors:
+        return _invalid(errors)
+    return jsonify({
+        'first_message': opening_line(settings['greeting_body'],
+                                      name=SAMPLE_NAME, label=SAMPLE_LABEL),
+        'voicemail_message': settings['voicemail_message'],
+    })
+
+
+def _conflict():
+    db.session.rollback()
+    row = _row()
+    return jsonify({'error': 'version_conflict',
+                    'version': 0 if row is None else row.version}), 409
+
+
+@admin_blueprint.route('/caller-settings', methods=['PUT'])
+def save_caller_settings():
+    """Save, if `version` is the version the operator last read."""
+    refusal = _gate()
+    if refusal is not None:
+        return refusal
+    body = _json_object()
+    if body is None:
+        return jsonify({'error': 'A JSON object is required'}), 400
+    errors = []
+    if not set(body) <= {'version', 'settings', 'updated_by'}:
+        errors.append(_error('request', 'unknown_field'))
+    version = body.get('version')
+    # bool is an int subclass: `true` is not version 1.
+    if type(version) is not int or version < 0:
+        errors.append(_error('version', 'invalid'))
+    updated_by = body.get('updated_by')
+    if not isinstance(updated_by, str) or not updated_by:
+        errors.append(_error('updated_by', 'required'))
+    elif len(updated_by) > UPDATED_BY_MAX:
+        errors.append(_error('updated_by', 'too_long'))
+    elif not _is_operator_id(updated_by):
+        errors.append(_error('updated_by', 'invalid'))
+    row = _row()
+    before = _effective(row)
+    settings, setting_errors = _merged(body.get('settings'), before)
+    errors.extend(setting_errors)
+    if errors:
+        return _invalid(errors)
+    if version != (0 if row is None else row.version):
+        return _conflict()
+
+    # A key left out keeps what is stored; null stores "use the default".
+    stored = {key: getattr(row, key) if row is not None else None
+              for key in DEFAULTS}
+    for key, value in body['settings'].items():
+        stored[key] = None if value is None else settings[key]
+    fields = dict(stored, updated_at=_utcnow(), updated_by=updated_by,
+                  version=version + 1)
+    if row is None:
+        db.session.add(CallerSettings(id=_ROW_ID, **fields))
+        try:
+            db.session.flush()
+        except IntegrityError:
+            return _conflict()   # another first save won
+    else:
+        # Compare-and-swap: a save that read the same version and got here
+        # first leaves this one matching no row.
+        moved = CallerSettings.query.filter_by(
+            id=_ROW_ID, version=version).update(
+            fields, synchronize_session=False)
+        if moved != 1:
+            return _conflict()
+    changed = [key for key in DEFAULTS if settings[key] != before[key]]
+    audit(tenant=None, event_type='update', resource_type='CallerSettings',
+          agent_id='operator',
+          detail='caller settings saved; changed=%s; version=%d'
+          % (','.join(changed) or 'none', version + 1))
+    db.session.commit()
+    db.session.expire_all()
+    return jsonify(_view(_row()))
