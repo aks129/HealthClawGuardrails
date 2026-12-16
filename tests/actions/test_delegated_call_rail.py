@@ -271,7 +271,8 @@ def test_reconcile_stores_a_fixed_code_not_provider_text(client, rail, fake,
     assert row.outcome_summary == json.dumps({'code': 'call_ended:human'})
     record = CallRecord.query.filter_by(action_id=action_id).one()
     assert record.disposition == 'human'
-    assert SENTINEL in record.transcript_json   # stored here, never served
+    # Stored here; see test_only_two_modules_touch_the_call_text.
+    assert SENTINEL in record.transcript_json
     ended = AuditEventRecord.query.filter(
         AuditEventRecord.resource_id == action_id,
         AuditEventRecord.detail.like('call ended;%')).all()

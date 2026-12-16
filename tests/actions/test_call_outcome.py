@@ -30,6 +30,7 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   evaluate a call with no readable turn  -> ..._no_readable_callee_speech_is_...
   count a turn with "?" in it            -> ..._bool_quote_must_carry_the_value
   count a turn with "!" in it            -> ..._bool_quote_must_carry_the_value
+  let a plain affirmative stand by a no  -> ..._bool_quote_must_carry_the_value
   count a turn of punctuation as speech  -> ..._no_callee_speech_is_not_evaluated
   evaluate with no value extracted       -> ..._no_values_extracted_is_not_evaluated
   count an enum value as extracted       -> ..._no_values_extracted_is_not_evaluated
@@ -162,6 +163,12 @@ def _outcome(client, fake, extracted, callee):
     (True, 'yes', 'Yes!?', False),
     (True, 'yes', 'Yes. Who is calling?', False),
     (True, 'yes', 'Yes. Sorry, wrong number.', False),
+    # A plain affirmative beside a no: the no answers nothing.
+    (False, 'no', 'No, that works.', False),
+    (False, 'no', "No, that's fine.", False),
+    (False, 'no', 'No, sure, we can do that.', False),
+    # Known limit, pinned: plain words that hedge together.
+    (True, 'yes', "Yes, we'll see.", True),
     # Known limits, pinned: common confirmations refused, since one word in
     # the turn is not plain, or it holds "!".
     (True, 'yes', 'Yes, this is the clinic.', False),

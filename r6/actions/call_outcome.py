@@ -49,6 +49,10 @@ _READABLE = re.compile(r'''[A-Za-z0-9 \t\r\n.,;:!?'"()-]*''')
 _YES = frozenset({'yes', 'yeah', 'yep', 'yup', 'correct', 'absolutely',
                   'definitely'})
 _NO = frozenset({'no', 'nope', 'nah'})
+#: Words that affirm: none may stand beside a no. The plain ones among them
+#: would otherwise pass the allow-list ("No, that works", "No, sure").
+_AFFIRMS = _YES | frozenset({'sure', 'ok', 'okay', 'fine', 'great', 'good',
+                             'perfect', 'works'})
 #: Words for a half of the day.
 _AM = frozenset({'am', 'morning', 'midnight'})
 _PM = frozenset({'pm', 'afternoon', 'evening', 'noon'})
@@ -78,10 +82,11 @@ _MONTHS = ('january', 'february', 'march', 'april', 'may', 'june', 'july',
 
 def _words(text):
     """The text as lower-case words and numbers, with '|' for the end of a
-    sentence, '?' and '!' kept as themselves, ',' for a lesser break, or
-    None when it holds anything
-    _READABLE does not: a character dropped here is one no check below can
-    see. "p.m." and "p m" are the word pm."""
+    sentence (from '.', ':', ';' and line breaks), ',' for a lesser break
+    (from ',', '(', ')', '"' and '-'), and '?' and '!' kept as themselves.
+    None when it holds anything _READABLE does not: a character dropped
+    here is one no check below can see. "p.m." and "p m" are the word
+    pm."""
     text = text.translate(_TYPESET)
     if not _READABLE.fullmatch(text):
         return None
@@ -126,7 +131,10 @@ def _contact_zone(action):
 def _answered(words, want):
     """Whether the words, a quote or a whole turn, answer with a word from
     `want`: they hold one, and nothing else but _PLAIN words, other words
-    from `want`, commas and full stops. Every sentence is read, and a
+    from `want` (such as "correct", which is not plain), and the ',' and
+    '|' tokens _words makes of commas, brackets, quotation marks, dashes,
+    full stops, colons, semicolons and line breaks. Every sentence is read,
+    and a
     question mark or an exclamation mark anywhere refuses them. So "Yes,
     we are open." answers; "Yes?", "Yes...?", "Yes!?", "Yes. Who is
     calling?", "Yes. Sorry, wrong number." and "Yes. This is the clinic."
@@ -139,11 +147,11 @@ def _bool_carried(value, quote, turn):
     """The quote and the whole turn each answer with the value (a yes for
     true, a no for false), as _answered reads an answer. A no or a negation
     ("not", "can't") beside a yes needs no check of its own: none is a
-    plain word, so _answered refuses the turn. A yes beside a no does, since
-    the yes words are plain."""
+    plain word, so _answered refuses the turn. A no beside a yes or another
+    word from _AFFIRMS does, since those words are plain."""
     want = _YES if value else _NO
     return bool(_answered(quote, want) and _answered(turn, want)
-                and (value or not _YES & set(turn)))
+                and (value or not _AFFIRMS & set(turn)))
 
 
 def _half(words, i):
