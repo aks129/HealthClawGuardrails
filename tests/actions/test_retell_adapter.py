@@ -406,6 +406,11 @@ def test_a_variable_in_sealed_text_is_refused_before_any_request(http):
     assert http.sent == []
 
 
+def test_the_sealed_opening_says_what_place_call_requires():
+    """The opening every plan seals passes the recording check."""
+    assert retell.RECORDING_NOTICE in render.OPENING
+
+
 @pytest.mark.parametrize('first', [
     'Hi, this is an AI assistant, and this call is being transcribed.',
     'Hi, this is an AI assistant. This call is recorded.',
@@ -619,10 +624,6 @@ def test_the_rails_call_resolves_by_its_own_signed_webhook(client, http,
     sent is what the body returns, so a tenant dropped anywhere on the way
     is refused here."""
     monkeypatch.setenv('VOICE_PROVIDER', 'retell')
-    # The opening #1268 seals; once it is on main this changes nothing.
-    monkeypatch.setattr(render, 'OPENING', render.OPENING.replace(
-        'this call is being transcribed',
-        'this call is being recorded and transcribed'))
     action_id = _row(age=timedelta(minutes=1), ref='call_fixture')
     result = delegated_call.DelegatedCallExecutor().execute(
         db.session.get(ProposedAction, action_id))
