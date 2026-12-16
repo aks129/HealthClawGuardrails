@@ -43,7 +43,7 @@ another file is named). 41 run, all caught; 1 control green:
   match without the start-of-phrase break      -> ..._a_phrase_inside_a_longer_word_is_not_a_denial
   no NFKC fold                                 -> ..._a_greeting_that_denies_being_an_ai_is_refused
   no case fold                                 -> ..._a_greeting_that_denies_being_an_ai_is_refused
-  combining marks kept                         -> ..._a_greeting_that_denies_being_an_ai_is_refused
+  combining marks kept                         -> ..._a_phrase_inside_a_longer_word_is_not_a_denial
   punctuation kept in the letter run           -> ..._a_greeting_that_denies_being_an_ai_is_refused
   voicemail line without the prefix            -> ..._defaults_render_byte_identical_to_the_constants
   voicemail prefix hand-copied, drifted        -> ..._shapes_and_texts_are_the_shipped_ones
@@ -658,6 +658,10 @@ def test_the_columns_are_as_wide_as_the_limits(tmp_path):
     'For {name} at {label}; i am a person.',
     'For {name} at {label}: \uff4e\uff4f\uff54 \uff41\uff4e \uff41\uff49.',
     'For {name} at {label}: a hu\u0300man being.',
+    # Mathematical bold capitals: no case mapping of their own, so only an
+    # NFKC fold before the case fold reads them as "not an ai".
+    'For {name} at {label}: \U0001d40d\U0001d40e\U0001d413 '
+    '\U0001d400\U0001d40d \U0001d400\U0001d408.',
     'For {name} at {label}, a live person.',
     'For {name} at {label}, a human.',
     'For {name} at {label}, not automated.',
@@ -688,6 +692,8 @@ def test_a_voicemail_that_denies_being_an_ai_is_refused(client, voicemail):
     {'greeting_body': 'Panama human resources, for {name} at {label}?'},
     {'voicemail_message': 'This was a personal call. Goodbye.'},
     {'voicemail_message': 'We cannot answer now. Goodbye.'},
+    # A combining mark inside "personal" is part of the word, not a break.
+    {'voicemail_message': 'This is a person\u0301al call. Goodbye.'},
 ])
 def test_a_phrase_inside_a_longer_word_is_not_a_denial(client, settings):
     """A match starts and ends where the text breaks, so a listed phrase
