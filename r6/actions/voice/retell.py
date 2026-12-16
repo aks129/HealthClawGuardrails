@@ -386,7 +386,7 @@ class RetellVoiceProvider:
                 headers=self._headers(), params={'version': 'latest'},
                 timeout=RELEASE_TIMEOUT_S)
             agent = resp.json() if resp.status_code == 200 else None
-        except (requests.RequestException, ValueError):
+        except requests.RequestException:   # an unreadable body included
             agent = None
         engine = agent.get('response_engine') if isinstance(
             agent, dict) else None

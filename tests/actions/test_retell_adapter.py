@@ -210,8 +210,6 @@ under it (one in another file is named with it):
       -> test_release_deletes_exactly_the_named_llm
   release: agent read errors escape
       -> test_release_deletes_nothing_when_the_agent_cannot_be_read
-  release: unreadable JSON escapes
-      -> test_release_deletes_nothing_when_the_agent_cannot_be_read
   refusal cleanup reads the agent
       -> test_a_failed_llm_delete_does_not_change_the_verdict
   no-llm_id warning dropped
