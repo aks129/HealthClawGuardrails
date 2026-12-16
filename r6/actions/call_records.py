@@ -8,8 +8,7 @@ column gets only the fixed code from r6.actions.voice.DISPOSITIONS.
 """
 import json
 import uuid
-
-from sqlalchemy.exc import IntegrityError
+from datetime import timedelta
 
 from models import db
 from r6.actions.models import ProposedAction, _utcnow
@@ -52,63 +51,62 @@ def _duration_s(event):
     every retry of that report fails."""
     if not (event.started_at and event.ended_at):
         return None
-    seconds = int((event.ended_at - event.started_at).total_seconds())
-    return seconds if 0 <= seconds <= MAX_PLAUSIBLE_DURATION_S else None
-
-
-def _drop_record_of_a_purged_action(action_id, tenant_id):
-    """Delete this call's record when its action is no longer this tenant's.
-    A purge that committed while the record was being written did not see it,
-    and it would outlive the purge. The row lock makes this wait for a purge
-    that is still running; one that starts later finds the record itself.
-    Commits."""
-    if db.session.query(ProposedAction.id).filter_by(
-            id=action_id, tenant_id=tenant_id).with_for_update().first() is None:
-        CallRecord.query.filter_by(
-            action_id=action_id, tenant_id=tenant_id).delete()
-    db.session.commit()
+    length = event.ended_at - event.started_at
+    # Compared before it is cut to whole seconds: half a second short of the
+    # start would become 0.
+    if not timedelta(0) <= length <= timedelta(
+            seconds=MAX_PLAUSIBLE_DURATION_S):
+        return None
+    return int(length.total_seconds())
 
 
 def record_terminal_event(action, event, provider):
     """Store a terminal CallEvent for `action` and return (end state, fixed
     code). Commits. A second event for the same action stores nothing, not
-    even its audit row, and returns the verdict of the first.
+    even its audit row, and returns the verdict of the first. An action that
+    is gone, purged for example, gets no record and no audit row.
+
+    The action's row stays locked until the commit, so a purge of it is
+    either finished before the record is written, and nothing is, or waits
+    and then sees the record (#1265). One already past its call_records
+    delete fails its own count check, rolls back and reports the error; run
+    again, it deletes the record. The lock comes before anything else is
+    written or waited for: a purge that holds the record's row wants the
+    action's next. SQLite has no row locks.
 
     A closed tenant takes no new records. The call was placed before the
     person disconnected, so how it ended is still kept, but nothing said on
     it: no turns and no extracted fields (#1264). Asked just before the
-    write; a disconnect that commits between the two is not seen. A purge
-    that does is: the record is deleted again (#1265)."""
+    write; a disconnect that commits between the two is not seen."""
     from r6.fasten import models as _fasten_models_mod   # at call time
     action_id, tenant_id = action.id, action.tenant_id
     state, code = verdict(event.disposition)
+    held = db.session.query(ProposedAction.id).filter_by(
+        id=action_id, tenant_id=tenant_id).with_for_update().first()
+    existing = CallRecord.query.filter_by(
+        action_id=action_id, tenant_id=tenant_id).first()
+    if held is None or existing is not None:
+        if existing is not None:   # the other writer won
+            state, code = verdict(existing.disposition)
+        db.session.commit()   # releases the row
+        return state, code
     disposition = (event.disposition if event.disposition in DISPOSITIONS
                    else 'unknown')
     duration = _duration_s(event)
     turns, extracted = event.turns, event.extracted
     if _fasten_models_mod.tenant_closed(tenant_id):
         turns, extracted = (), {}
-    try:
-        # Flushed by the audit write, so a duplicate raises in either call.
-        db.session.add(CallRecord(
-            action_id=action_id, tenant_id=tenant_id,
-            provider=provider, provider_ref=event.provider_ref,
-            disposition=disposition, started_at=event.started_at,
-            ended_at=event.ended_at, duration_s=duration,
-            transcript_json=json.dumps([list(t) for t in turns]),
-            outcome_json=json.dumps(extracted)))
-        add_audit_event(
-            'create', resource_type='ProposedAction', resource_id=action_id,
-            agent_id='voice:%s' % provider, tenant_id=tenant_id,
-            detail='call ended; disposition=%s; duration_s=%s'
-            % (disposition, 'unknown' if duration is None else duration))
-        db.session.commit()
-    except IntegrityError:
-        db.session.rollback()
-        existing = CallRecord.query.filter_by(
-            action_id=action_id, tenant_id=tenant_id).first()
-        if existing is None:
-            raise   # not the duplicate: some other constraint refused it
-        return verdict(existing.disposition)   # the other writer won
-    _drop_record_of_a_purged_action(action_id, tenant_id)
+    db.session.add(CallRecord(
+        action_id=action_id, tenant_id=tenant_id,
+        provider=provider, provider_ref=event.provider_ref,
+        disposition=disposition, started_at=event.started_at,
+        ended_at=event.ended_at, duration_s=duration,
+        transcript_json=json.dumps([list(t) for t in turns]),
+        outcome_json=json.dumps(extracted)))
+    add_audit_event(
+        'create', resource_type='ProposedAction', resource_id=action_id,
+        agent_id='voice:%s' % provider, tenant_id=tenant_id,
+        detail='call ended; disposition=%s; duration_s=%s'
+        % (disposition, 'unknown' if duration is None else duration))
+    db.session.commit()
     return state, code
