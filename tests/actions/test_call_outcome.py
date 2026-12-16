@@ -291,6 +291,10 @@ DATETIME_ROWS = [
     (AM, 'Am I free, Tuesday at 3', False),
     (AM, 'am I free, Tuesday at 3', False),
     (AM, 'Tuesday at 3, am I free', False),
+    # "am" right beside the hour, so only the "I am" and "am I" rule refuses
+    # these. In the rows above a comma or a weekday stands between.
+    (AM, 'I am in at 3 on Tuesday', False),
+    (AM, 'Tuesday at 3 am I free', False),
     (AM, 'We are open in the morning. Tuesday at 3', False),
     (PM, 'Good afternoon, 3 on Tuesday', False),
     (AM, 'Good morning, Tuesday at 3 am', True),
