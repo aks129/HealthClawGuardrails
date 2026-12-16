@@ -29,8 +29,8 @@ CAVEAT = (
     'Quoted means the callee said words that match the value. It is not '
     'confirmed: the words may answer another question or be corrected later '
     'in the call. A yes counts only when the whole turn holds the yes and '
-    'nothing else but plain words and other yes words such as "correct", '
-    'with no question mark, no '
+    'nothing else but words from a short fixed list of plain words and '
+    'other yes words such as "correct", with no question mark, no '
     'exclamation mark and no "no" or negation. A no counts only when the turn '
     'holds nothing but the no: "No, we are closed." is not read as a no. For '
     'a time, only the hour, the minute and the weekday or day of the month '
@@ -289,8 +289,9 @@ def typed_outcome(action, extracted, turns):
     - the quote carries the value: for a boolean, the quote and the whole
       turn answer with it, with no question or exclamation mark, and hold
       nothing else but answer words of that kind ("correct") and, for a
-      yes, plain words (see _bool_carried); for a datetime, its time and day, with nothing in the
-      turn beyond that but a few plain words (see _datetime_carried).
+      yes, plain words (see _bool_carried); for a datetime, its time and
+      day, with nothing else in the turn but plain words (see
+      _datetime_carried).
     Enum fields (the engine's reached and follow_up) are never quoted: _typed
     builds no enum, so they are always in not_quoted.
     Anything else is not quoted, which is the honest default.
