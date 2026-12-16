@@ -11,7 +11,7 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   ignore the other polarity in the turn  -> ..._bool_quote_must_carry_the_value
   accept a negation as a no              -> ..._bool_quote_must_carry_the_value
   drop negations from the turn check     -> ..._bool_quote_must_carry_the_value
-  count the no of "no problem"           -> ..._bool_quote_must_carry_the_value
+  count a sentence with a word not plain -> ..._bool_quote_must_carry_the_value
   drop each clause of _stated, one by one -> ..._datetime_quote_must_carry_the_value
   add a word that refuses to _PLAIN      -> ..._datetime_quote_must_carry_the_value
   drop a character that is not read      -> ..._character_that_is_not_read_...
@@ -29,7 +29,11 @@ Mutations each test must catch (run with PYTHONDONTWRITEBYTECODE=1):
   read stored JSON without checking it   -> ..._unreadable_stored_record_fails_closed
   evaluate a record with no callee words -> ..._no_callee_speech_is_not_evaluated
   evaluate a call with no readable turn  -> ..._no_readable_callee_speech_is_...
-  count a "yes?" as a yes                -> ..._bool_quote_must_carry_the_value
+  count a sentence that ends in "?"     -> ..._bool_quote_must_carry_the_value
+  count a turn of punctuation as speech  -> ..._no_callee_speech_is_not_evaluated
+  evaluate with no value extracted       -> ..._no_values_extracted_is_not_evaluated
+  leave not_quoted out of the caveat     -> ..._answer_has_exactly_these_keys
+  serve call text from another route     -> ..._only_two_modules_touch_the_call_text
   evaluate despite a playbook mismatch   -> ..._outcome_says_which_case_applies
   report no fields as evaluated          -> ..._outcome_says_which_case_applies
   type only the playbook's own fields    -> ..._engine_fields_are_typed_by_the_one_owner
@@ -78,11 +82,11 @@ def test_outcome_carries_no_callee_string(client, fake):
         'answer_time': '2026-12-15T15:00:00',
         'answer_time_quote': 'Tuesday at 3pm',
         'business_confirmed': True,
-        'business_confirmed_quote': 'the clinic, yes',   # the agent said it
+        'business_confirmed_quote': 'yes, it is',   # the agent said it
         'reached': SENTINEL, 'reached_quote': SENTINEL,
         'notes': SENTINEL, SENTINEL: True,
-    }, turns=[['agent', 'Hi, this is an AI assistant calling the clinic, '
-                        'yes, about an appointment.'],
+    }, turns=[['agent', 'Hi, this is an AI assistant. Is this the clinic? '
+                        'Yes, it is.'],
               ['callee', 'Yes, we are open! Come by Tuesday at 3pm.'],
               # Its own turn: "two" in it is a number no time accounts for.
               ['callee', SENTINEL]])
@@ -108,40 +112,54 @@ def _outcome(client, fake, extracted, callee):
 
 
 @pytest.mark.parametrize('value,quote,turn,quoted', [
-    (True, 'yes', 'Yes, we are open today.', True),
-    (False, 'no', 'No, we are closed today.', True),
-    (True, 'we', 'No, we are closed today.', False),       # no polarity
-    (True, 'we', 'We are open today.', False),             # no polarity
-    (True, 'we are open', 'Yes, we are open today.', False),  # turn only
-    (True, 'no', 'No, we are closed today.', False),       # contradicts
+    (True, 'yes', 'Yes, we are open.', True),
+    (False, 'no', 'No.', True),
+    (True, 'we', 'No, we are open.', False),           # no polarity
+    (True, 'we', 'We are open.', False),               # no polarity
+    (True, 'we are open', 'Yes, we are open.', False),  # turn only
+    (True, 'no', 'No.', False),                        # contradicts
     (True, 'yes', 'Yes. Actually no, we are closed.', False),  # both said
-    (False, 'nope', 'Nope, we are closed today.', True),
-    (False, 'nah', 'Nah, not today.', True),
+    (False, 'nope', 'Nope.', True),
+    (False, 'nah', 'Nah, sorry.', False),              # "sorry" is not plain
     # A negation is not an answer: "don't know" and "can't say" say neither.
     (False, "don't know", "I don't know if we can advise that.", False),
     (False, "can't say", "I can't say, you would need to ask.", False),
     (False, 'not', 'We are not sure.', False),
-    (True, 'yes', "Yes, but we can't today.", False),  # negation in the turn
-    (True, 'yes', 'Yes, but we cant today.', False),   # no apostrophe
-    (True, 'yes', 'Yes, but we arent open.', False),
+    # A negation or a no anywhere in the turn: no yes is carried.
+    (True, 'yes', "Yes. We can't.", False),
+    (True, 'yes', 'Yes. We cant.', False),             # no apostrophe
+    (True, 'yes', 'Yes. We arent.', False),
+    (True, 'yes', 'Yes. No.', False),
+    (False, 'no', 'No. Yes.', False),
     # A character that is not read could turn the answer round.
     (True, 'yes', 'Yes. \u041d\u0435\u0442.', False),
     (True, 'yes', 'Yes \U0001f44e', False),
-    (True, 'yes \U0001f44e', 'Yes, we are open today.', False),
+    (True, 'yes \U0001f44e', 'Yes, we are open.', False),
     (True, 'yes', 'Yes \u2014 we\u2019re open\u2026', True),   # typeset
-    # The "no" ends its sentence, so it answers.
+    # The answer's sentence holds only plain words, and ends without "?".
     (False, 'no', 'No. Problem is, we are closed.', True),
-    # These say "no" and answer nothing.
     (False, 'no', 'No problem, this is the clinic.', False),
     (False, 'no problem', 'No problem, this is the clinic.', False),
     (False, 'no', 'No idea, let me check.', False),
     (False, 'no', 'No worries, go ahead.', False),
-    (False, 'no', 'No problem. No, we are closed today.', True),
+    (False, 'no', 'No problem. No.', True),
     (True, 'yes', 'Yes, no idea though.', False),      # a no beside a yes
-    # A "Yes?" asks who is calling; it answers nothing.
     (True, 'yes', 'Yes?', False),
+    (False, 'no', 'No?', False),
     (True, 'yes?', 'Yes? Who is this?', False),
-    (True, 'yes', 'Yes? Yes, we are open today.', True),
+    (True, 'yes', 'Yes, who is calling?', False),
+    (True, 'yes', 'Yes, sorry, wrong number.', False),
+    (True, 'yes', 'Yes? Yes, we are open.', True),
+    (True, 'yes', 'Yes. This is the clinic.', True),   # its own sentence
+    # Known limit, pinned: another sentence is not read unless it holds a
+    # no or a negation.
+    (True, 'yes', 'Yes. We are closed.', True),
+    # Known limits, pinned: common confirmations refused, since one word in
+    # the answer's sentence is not plain.
+    (True, 'yes', 'Yes, this is the clinic.', False),
+    (True, 'yes', 'Yes, we are open today.', False),
+    (False, 'no', 'No, we are closed today.', False),
+    (True, 'yeah', "Yeah, that's right.", False),
 ])
 def test_bool_quote_must_carry_the_value(client, fake, value, quote, turn,
                                          quoted):
@@ -159,7 +177,7 @@ def test_engine_fields_are_typed_by_the_one_owner(client, fake):
     body = _outcome(client, fake, {
         'business_confirmed': True, 'business_confirmed_quote': 'yes',
         'reached': 'human', 'reached_quote': 'yes'},
-        ['Yes, this is the clinic.'])
+        ['Yes. This is the clinic.'])
     assert body['quoted'] == {'business_confirmed': True}
     assert 'reached' in body['not_quoted']
 
@@ -396,7 +414,8 @@ def test_the_answer_has_exactly_these_keys(client, fake):
                          'evaluation', 'quoted', 'not_quoted', 'caveat'}
     assert body['caveat'] == call_outcome.CAVEAT
     for said in ('not confirmed', 'week, month and year were not',
-                 'local time of the office'):
+                 'local time of the office', 'not_quoted is unknown, not false',
+                 'does not end in a question mark'):
         assert said in body['caveat']
 
 
@@ -405,6 +424,10 @@ def test_the_answer_has_exactly_these_keys(client, fake):
     ([], 'no_answer', False),
     ([['agent', 'Hi, this is an AI assistant.']], 'voicemail', False),
     ([['callee', '  ']], 'human', False),
+    # Silence, or audio the provider could not make out.
+    ([['callee', '...']], 'human', False),
+    ([['callee', '\u2026']], 'human', False),
+    ([['callee', '?']], 'human', False),
     # Nothing said is kept for a tenant that has disconnected (#1264).
     ([['callee', 'Yes, we are open.']], 'human', True),
 ])
@@ -437,6 +460,39 @@ def test_no_readable_callee_speech_is_not_evaluated(client, fake, callee,
                                    'answer_given_quote': 'yes'}, callee)
     assert body['evaluation'] == evaluation
     assert ('answer_given' in body['quoted']) is (evaluation == 'evaluated')
+
+
+@pytest.mark.parametrize('extracted,evaluation', [
+    ({}, 'no_values_extracted'),
+    ({'answer_given': None, 'answer_given_quote': 'yes'},
+     'no_values_extracted'),
+    ({'not_a_field': True}, 'no_values_extracted'),   # not declared
+    ({'answer_given': True, 'answer_given_quote': 'yes'}, 'evaluated'),
+])
+def test_no_values_extracted_is_not_evaluated(client, fake, extracted,
+                                             evaluation):
+    """The callee spoke, but the provider filled no declared field: a
+    wrong key mapping would look the same on every call."""
+    body = _outcome(client, fake, extracted, ['Yes, we are open.'])
+    assert body['evaluation'] == evaluation
+    assert set(body['not_quoted']) | set(body['quoted']) == {
+        'answer_given', 'answer_time', 'business_confirmed', 'reached',
+        'callee_advised_urgent_care', 'follow_up'}
+
+
+def test_only_two_modules_touch_the_call_text():
+    """The transcript and the raw extracted fields are written by
+    call_records and read only by call_outcome, which serves typed values
+    rebuilt from them. Any other module that names either column is a new
+    reader to check."""
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[2]
+    touching = sorted(
+        str(path.relative_to(root)) for path in (root / 'r6').rglob('*.py')
+        if 'transcript_json' in path.read_text()
+        or 'outcome_json' in path.read_text())
+    assert touching == ['r6/actions/call_outcome.py',
+                        'r6/actions/call_records.py']
 
 
 def test_outcome_needs_a_tenant_token(client, fake):
@@ -575,7 +631,7 @@ def test_a_yes_to_another_question_is_quoted(client, fake):
     body = _outcome(client, fake, {
         'callee_advised_urgent_care': True,
         'callee_advised_urgent_care_quote': 'yes'},
-        ['Yes, we are open today.'])
+        ['Yes, we are open.'])
     assert body['quoted'] == {'callee_advised_urgent_care': True}
 
 

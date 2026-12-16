@@ -27,10 +27,14 @@ from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 CAVEAT = (
     'Quoted means the callee said words that match the value. It is not '
     'confirmed: the words may answer another question or be corrected later '
-    'in the call. For a time, only the hour, the minute and the weekday or '
-    'day of the month were compared; the week, month and year were not. A '
-    'time without an offset is the local time of the office that was called. '
-    'Check with the business before acting on it.')
+    'in the call. A yes or a no counts only in a sentence that holds the '
+    'answer and a few plain words and does not end in a question mark, in a '
+    'turn with no opposite answer; a later sentence of that turn is not read '
+    'for a correction. For a time, only the hour, the minute and the weekday '
+    'or day of the month were compared; the week, month and year were not. '
+    'A time without an offset is the local time of the office that was '
+    'called. A field in not_quoted is unknown, not false: the call was not '
+    'found to state it. Check with the business before acting on it.')
 
 #: Typeset characters read as their plain forms.
 _TYPESET = str.maketrans({
@@ -44,8 +48,6 @@ _READABLE = re.compile(r'''[A-Za-z0-9 \t\r\n.,;:!?'"()-]*''')
 _YES = frozenset({'yes', 'yeah', 'yep', 'yup', 'correct', 'absolutely',
                   'definitely'})
 _NO = frozenset({'no', 'nope', 'nah'})
-#: "no problem", "no idea", "no worries": that "no" answers nothing.
-_NOT_A_NO = frozenset({'problem', 'idea', 'worries'})
 #: Negations. Never an answer ("don't know" says neither), but a turn that
 #: has one cannot carry a yes. "t" is what a contraction such as "can't"
 #: leaves once split; the rest are contractions written without the
@@ -126,22 +128,33 @@ def _contact_zone(action):
         return None
 
 
-def _answers(words):
-    """The words that can answer, without the "no" of a "no problem", "no
-    idea" or "no worries", or a yes asked as a question: "Yes?", as a callee
-    picking up says it."""
-    return {word for word, after in zip(words, words[1:] + [''])
-            if not (word == 'no' and after in _NOT_A_NO)
-            and not (word in _YES and after == '?')}
+def _answered(words, want):
+    """Whether one sentence of the words answers with a word from `want`: a
+    run that ends at '|', '?' or the end, does not end in '?', and holds
+    that word and nothing but _PLAIN words and commas besides. So "Yes, we
+    are open." answers; "Yes?", "Yes, who is calling?" and "Yes, sorry,
+    wrong number." do not, nor does the no of "No problem"."""
+    run = []
+    for word in words + ['|']:
+        if word not in ('|', '?'):
+            run.append(word)
+            continue
+        said = [w for w in run if w != ',']
+        if (word != '?' and want & set(said)
+                and all(w in _PLAIN or w in want for w in said)):
+            return True
+        run = []
+    return False
 
 
 def _bool_carried(value, quote, turn):
-    """The quote says the value with an answer word (a yes for true, a no
-    for false), it is an answer in the turn too, and the turn never says the
-    other: no "no" and nothing from _NEGATIONS beside a yes, no yes beside a
-    no."""
+    """The quote and the turn each answer with the value (a yes for true, a
+    no for false), as _answered reads an answer, and the turn holds no word
+    of the opposite anywhere: for true, nothing from _NO or _NEGATIONS; for
+    false, nothing from _YES. Nothing else in the turn is read, so "Yes. We
+    are closed." quotes true."""
     want, other = (_YES, _NO | _NEGATIONS) if value else (_NO, _YES)
-    return bool(want & _answers(quote) and want & _answers(turn)
+    return bool(_answered(quote, want) and _answered(turn, want)
                 and not other & set(turn))
 
 
@@ -159,9 +172,12 @@ def _half(words, i):
 def _half_beside(words, first, last, weekday):
     """Whether a half of the day is said right beside the hour that fills
     words[first] to words[last]: after it, with nothing but _BETWEEN and the
-    value's weekday in between, or before it, with nothing but _BETWEEN and a
-    comma. A half in another sentence or clause does not count: "We are open
-    in the morning. Tuesday at 3", "Tuesday at 3. In the morning we ..." """
+    value's weekday in between and no comma ("3 on Tuesday afternoon"), or
+    before it, with nothing but _BETWEEN and commas in between ("Tuesday
+    afternoon, at 3"). A sentence end between them always refuses it: "We
+    are open in the morning. Tuesday at 3", "Tuesday at 3. In the morning
+    we ...", and so does a comma after the hour: "Tuesday at 3, in the
+    morning". """
     i = last + 1
     while i < len(words) and words[i] in _BETWEEN | {weekday}:
         i += 1
@@ -275,15 +291,16 @@ def typed_outcome(action, extracted, turns):
     - its quote is the callee's own words: a run of whole words in a callee
       turn, so a quote of the agent's turn does not count;
     - neither holds a character that is not read (see _READABLE);
-    - the quote carries the value: a yes or a no matching a boolean, with
-      no opposite in that turn; a datetime's time and day, with nothing in
-      the turn beyond that but a few plain words (see _datetime_carried).
+    - the quote carries the value: for a boolean, the quote and the turn
+      each hold a sentence that answers with it, and the turn holds no word
+      of the opposite (see _bool_carried); for a datetime, its time and day,
+      with nothing in the turn beyond that but a few plain words (see
+      _datetime_carried).
     Anything else is not quoted, which is the honest default.
 
     Quoted is not confirmed. It says the callee spoke words that match the
-    value, not that they spoke them about this field: "Yes, we are open
-    today" quotes a true callee_advised_urgent_care if the extractor put it
-    there. Nothing here checks which question a "yes" answered, that the
+    value, not that they spoke them about this field: "Yes, we are open"
+    quotes a true callee_advised_urgent_care if the extractor put it there. Nothing here checks which question a "yes" answered, that the
     callee was right, or that the provider read the call correctly. No page
     shows a person the transcript yet, so a quoted value can only be checked
     with the business. CAVEAT says so in the answer.
@@ -293,10 +310,11 @@ def typed_outcome(action, extracted, turns):
     asked for none), playbook_version_mismatch (the plan's playbook is not
     the one on this server, so no field is evaluated), no_callee_speech (the
     record holds no words of the callee's: no one answered, the provider sent
-    none, or the tenant had disconnected), no_readable_callee_speech (the
-    callee spoke, but no turn of theirs holds only characters that are read,
-    see _READABLE: another language, or a name with an accent), or
-    evaluated."""
+    none or only punctuation, or the tenant had disconnected),
+    no_readable_callee_speech (the callee spoke, but no turn of theirs holds
+    only characters that are read, see _READABLE: another language, or a
+    name with an accent), no_values_extracted (no declared field has a
+    value, so there was nothing to check against the call), or evaluated."""
     names = list(action.payload.get('outcome_fields') or ())
     if not names:
         return {}, [], 'no_fields_declared'
@@ -308,13 +326,18 @@ def typed_outcome(action, extracted, turns):
     # engine's alike. Enum fields are never quoted (_typed has no enum).
     types = {f['name']: f['type'] for f in outcome_schema(loaded)['fields']
              if not f['name'].endswith(QUOTE_SUFFIX)}
-    callee = [_words(text) for role, text in turns
-              if role == 'callee' and text.strip()]
+    said = [_words(text) for role, text in turns if role == 'callee']
+    # Speech only when a turn holds a word: blank, "..." and "?" are silence
+    # or audio the provider could not make out. An unreadable turn may hold
+    # words, so it counts until the next check.
+    callee = [words for words in said if words is None or _norm(words).strip()]
     if not callee:
         return {}, names, 'no_callee_speech'
     callee = [words for words in callee if words is not None]
     if not callee:
         return {}, names, 'no_readable_callee_speech'
+    if all(extracted.get(name) is None for name in names):
+        return {}, names, 'no_values_extracted'
     zone = _contact_zone(action)
     quoted, not_quoted = {}, []
     for name in names:
