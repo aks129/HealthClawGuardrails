@@ -268,7 +268,9 @@ CASES = {
     # does Retell use"), and the reserved .test host does not resolve.
     # example.com is reserved for documentation (RFC 2606) and resolves;
     # nothing connects to it, because no call is placed.
-    'MCP server': ('llm', {'mcps': [{'name': 'check',
+    # Retell also requires each MCP entry to carry an id: it answered 400
+    # "MCP id cannot be empty or null" without one (live run, 2026-12-16).
+    'MCP server': ('llm', {'mcps': [{'id': 'preflight-check', 'name': 'check',
                                      'url': 'https://example.com/mcp'}]},
                    ['the agent LLM has MCP servers or states']),
     'states': ('llm', {'states': [{'name': 'only',

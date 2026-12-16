@@ -278,7 +278,10 @@ def test_the_mcp_case_names_a_public_reserved_host(fake):
     _load().main(ONLY)
     mcps = [body['mcps'] for path, body in fake.bodies
             if path == '/create-retell-llm' and 'mcps' in body]
-    assert mcps == [[{'name': 'check', 'url': 'https://example.com/mcp'}]]
+    # Retell needs the id: without it the live create answered 400
+    # "MCP id cannot be empty or null" (2026-12-16).
+    assert mcps == [[{'id': 'preflight-check', 'name': 'check',
+                      'url': 'https://example.com/mcp'}]]
 
 
 def test_a_refused_create_says_why(fake, capsys):
