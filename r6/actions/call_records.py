@@ -1,8 +1,11 @@
 """The record of one delegated call: what the provider reported when it
 ended. One row per action, tenant-scoped, purged with the tenant.
 
-This is the human-only store. The transcript and the provider's extracted
-fields are callee speech, untrusted input: they live here and never in
+The transcript and the provider's extracted fields are callee speech,
+untrusted input. No module under r6/ other than this one and
+r6/actions/call_outcome.py names their columns
+(test_only_two_modules_touch_the_call_text); call_outcome.py serves only
+typed values rebuilt from them. They live here and never in
 ProposedAction.outcome_summary, which a tenant-bound token can read. That
 column gets only the fixed code from r6.actions.voice.DISPOSITIONS.
 """

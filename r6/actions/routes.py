@@ -59,16 +59,18 @@ rate_limit_middleware(actions_blueprint)
 
 
 def _error(status, message):
-    """A JSON error body. Imported by r6/actions/call_routes.py, calls.py,
-    contacts.py and review.py; a change here changes their answers too."""
+    """A JSON error body. Imported by r6/actions/call_outcome.py,
+    call_routes.py, calls.py, contacts.py and review.py; a change here
+    changes their answers too."""
     return jsonify({'error': message}), status
 
 
 def _tenant_or_none():
     """Resolve X-Tenant-Id through the access kernel (spec §1.1, slice 10).
 
-    Imported by r6/actions/calls.py, contacts.py and review.py; a change to
-    what it returns changes their tenant handling too (#468).
+    Imported by r6/actions/call_outcome.py, calls.py, contacts.py and
+    review.py; a change to what it returns changes their tenant handling
+    too (#468).
 
     Returns a validated `Tenant`, or None when the header is ABSENT so every
     handler keeps answering the 400 it always answered. A MALFORMED id now
