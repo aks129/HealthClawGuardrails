@@ -226,7 +226,11 @@ under it (one in another file is named with it):
       -> test_release_sends_nothing_for_an_id_that_is_not_an_id
   id log gate: no letter required
       -> test_a_call_id_that_is_not_an_id_is_not_logged
-  release logs an id with no letter
+  release logs an id with no letter: agent unreadable
+      -> test_release_never_logs_an_llm_id_with_no_letter
+  release logs an id with no letter: the agent runs it
+      -> test_release_never_logs_an_llm_id_with_no_letter
+  release logs an id with no letter: delete refused
       -> test_release_never_logs_an_llm_id_with_no_letter
   LLM create unreadable reads as may-have-dialled
       -> test_an_unreadable_llm_create_dials_nothing
@@ -1388,12 +1392,27 @@ def test_a_call_id_that_is_not_an_id_is_not_logged(caplog, call_id):
     assert caplog.messages == [NO_LLM_ID_WARNING + ': call_id=(not an id)']
 
 
-def test_release_never_logs_an_llm_id_with_no_letter(http, caplog):
-    http.routes[('GET', '/get-agent/agent_fixture')] = (500, {})
-    retell.RetellVoiceProvider().release('412-555-0177')
+PHONE = '412-555-0177'
+
+
+@pytest.mark.parametrize('site,line', [
+    ('agent unreadable', 'llm_id=(not an id), the agent could not be read'),
+    ('agent runs it', 'llm_id=(not an id) is the one the agent runs'),
+    ('delete refused', 'llm_id=(not an id) HTTP 404')])
+def test_release_never_logs_an_llm_id_with_no_letter(http, caplog, site,
+                                                       line):
+    """Each of release's lines that names the id: the value comes from
+    signed metadata, but a phone number never reaches the log."""
+    if site == 'agent unreadable':
+        http.routes[('GET', AGENT)] = (500, {})
+    elif site == 'agent runs it':
+        _set(http, AGENT, response_engine={'type': 'retell-llm',
+                                           'llm_id': PHONE})
+    else:
+        http.routes[('DELETE', '/delete-retell-llm/' + PHONE)] = (404, None)
+    retell.RetellVoiceProvider().release(PHONE)
     assert '412' not in caplog.text
-    assert ('retell LLM not deleted: llm_id=(not an id), the agent could '
-            'not be read') in caplog.text
+    assert 'retell LLM not deleted: ' + line in caplog.text
 
 
 def test_no_llm_id_warning_while_there_is_nothing_to_release(http, caplog):

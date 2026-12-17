@@ -159,7 +159,12 @@ class DelegatedCallExecutor:
         """Ask the provider about a call whose webhook never came. Before
         the call's limit plus RECONCILE_GRACE it is still running. After it,
         a call the provider cannot account for needs review: it may have
-        connected, and it is never redialled."""
+        connected, and it is never redialled.
+
+        Once the provider says the call is over, with its content or with it
+        gone, it also asks the provider to delete the call's script
+        (voice.release, at both sites below: best effort, and it never
+        changes the verdict; test_reconcile_after_deletion_goes_to_a_person)."""
         limit = action.payload.get('limits', {}).get('max_duration_s', 0)
         sent = action.provider_request_at or action.claimed_at
         if sent is not None and _utcnow() < (

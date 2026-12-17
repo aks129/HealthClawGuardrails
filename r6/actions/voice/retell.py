@@ -7,7 +7,11 @@ the call runs the configured agent with that LLM as its response engine.
 No dynamic variable is sent at all
 (test_place_call_sends_only_the_sealed_fields); the action, attempt and
 tenant ids travel as metadata, which Retell returns in the signed webhook
-body but never puts in a prompt. A business associate agreement must be in
+body but never puts in a prompt: create-phone-call documents metadata as
+"for storage purpose only ... Not used for processing"
+(https://docs.retellai.com/api-references/create-phone-call; OpenAPI
+revision 2026-12-17-a20b09a). No test here can check that; it is Retell's
+word. A business associate agreement must be in
 place before any call carries health information; the runbook has the
 operator check it.
 
@@ -90,7 +94,11 @@ RECORDING_NOTICE = 'this call is being recorded'
 #: answer may have dialled.
 _REFUSALS = (400, 401, 402, 422, 429)
 #: An LLM id, checked before it is put in a URL or a call's metadata;
-#: also the shape a call id must have to be logged.
+#: also the shape a call id must have to be logged. Retell documents no
+#: length for either id (its examples are 32 characters), so 128 is our own
+#: cap: the width of ProposedAction.external_ref (String(128)), where a call
+#: id is stored. A longer value is refused, never cut, and nothing is sent
+#: for it ('a' * 129 rows in tests/actions/test_retell_adapter.py).
 _LLM_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
 #: Milliseconds up to the year 9999, the last a datetime holds.
 _MAX_MS = 253_402_300_799_999
@@ -360,7 +368,10 @@ class RetellVoiceProvider:
                          'HTTP %s', idempotency_key, resp.status_code)
             raise _refuse()
         # Logged before the call goes out: if nothing about the call ever
-        # comes back, this line is how the script at Retell is found.
+        # comes back, this line is how the script at Retell is found. Not
+        # behind _loggable: the id is Retell's own answer, already checked
+        # against _LLM_ID, not a value from a body anyone else can send,
+        # and hiding it would lose the one way to find the script.
         logger.info('retell LLM created: llm_id=%s attempt=%s', llm_id,
                     idempotency_key)
 
@@ -420,8 +431,10 @@ class RetellVoiceProvider:
 
         The id comes from the call's metadata, which nothing stored here
         binds. So it first reads the agent, and never deletes the LLM the
-        agent runs (the runbook's placeholder), nor anything when the agent
-        cannot be read. Retell also refuses to delete an LLM an agent uses,
+        agent runs (the runbook's placeholder;
+        test_release_never_deletes_the_llm_the_agent_runs), nor anything
+        when the agent cannot be read
+        (test_release_deletes_nothing_when_the_agent_cannot_be_read). Retell also refuses to delete an LLM an agent uses,
         but no run has seen that refusal."""
         if not _LLM_ID.fullmatch(release_ref):
             logger.error('retell LLM not deleted: the id is not an id')

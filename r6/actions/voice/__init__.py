@@ -119,7 +119,9 @@ class VoiceProvider(Protocol):
 def release(adapter, event):
     """Delete what the provider still holds for a finished call. Best
     effort, after the call is recorded: a failure is logged without its text
-    and never changes what the call is reported as."""
+    and never changes what the call is reported as
+    (test_voice_release_never_changes_the_verdict,
+    test_a_failed_release_keeps_the_answer_and_the_verdict)."""
     if not event.release_ref:
         return
     try:

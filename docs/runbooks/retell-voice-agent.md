@@ -121,10 +121,9 @@ to delete an LLM an agent still uses, but no run has seen that refusal.
 The sweep below lists what Retell holds, not what we know about, so each
 of these shows up in it, as long as it reads every page.
 
-**When it runs (proposed; the owner to confirm).** The operator runs the
-sweep after each supervised call, and weekly while calling is limited to
-allow-listed tenants (`DELEGATED_CALLS_TENANTS`). Nothing runs it
-automatically.
+**When it runs.** The operator runs the sweep after each supervised call,
+and weekly while calling is limited to allow-listed tenants
+(`DELEGATED_CALLS_TENANTS`). Nothing runs it automatically.
 
 **How to find them (the sweep).** Every per-call LLM's id is in an INFO log
 line. To list what Retell holds, with each id and its age and nothing else,

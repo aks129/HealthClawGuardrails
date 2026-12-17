@@ -27,7 +27,9 @@ event is refused with a fixed detail before anything is written.
 The call carries the per-call script's id as well, metadata llm_id. For a
 report it has bound and that ends the call, the route asks the provider to
 delete that script before it answers (voice.release: best effort, ids only
-logged, never changes the verdict). A report it refused asks for nothing.
+logged, never changes the verdict:
+test_a_failed_release_keeps_the_answer_and_the_verdict). A report it refused
+asks for nothing.
 """
 import json
 import os
