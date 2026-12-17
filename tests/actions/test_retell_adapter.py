@@ -224,6 +224,22 @@ under it (one in another file is named with it):
       -> test_an_llm_id_that_is_not_an_id_dials_nothing
   log dropped: release id is not an id
       -> test_release_sends_nothing_for_an_id_that_is_not_an_id
+  id log gate: no letter required
+      -> test_a_call_id_that_is_not_an_id_is_not_logged
+  release logs an id with no letter
+      -> test_release_never_logs_an_llm_id_with_no_letter
+  LLM create unreadable reads as may-have-dialled
+      -> test_an_unreadable_llm_create_dials_nothing
+  log dropped: LLM create answered unreadably
+      -> test_an_unreadable_llm_create_dials_nothing
+  log dropped: call outcome unknown on a status
+      -> test_a_refused_call_is_classified
+  log dropped: call outcome unknown on no call id
+      -> test_an_answer_with_no_call_id_is_logged_as_unknown
+  log dropped: call outcome unknown on an unreadable answer
+      -> test_an_answer_with_no_call_id_is_logged_as_unknown
+  preflight: a null handbook is refused
+      -> test_preflight_passes_an_absent_or_null_handbook
   preflight: a non-integer version reads the latest
       -> test_preflight_refuses_with_one_reason_per_branch
   refusal log dropped: sealed text has a variable
@@ -456,6 +472,13 @@ def test_preflight_refuses_with_one_reason_per_branch(
         http, path, key, value, reason):
     _set(http, path, **{key: value})
     assert retell.RetellVoiceProvider().preflight() == [reason]
+
+
+@pytest.mark.parametrize('path,key,value', [
+    (AGENT, 'handbook_config', None), (AGENT, 'handbook_config', 'absent')])
+def test_preflight_passes_an_absent_or_null_handbook(http, path, key, value):
+    _set(http, path, **{key: value})
+    assert retell.RetellVoiceProvider().preflight() == []
 
 
 @pytest.mark.parametrize('path,reason', [
@@ -744,10 +767,25 @@ def test_a_timed_out_llm_create_is_never_sent(http, monkeypatch, caplog):
     assert 'retell LLM create unanswered: attempt=attempt-1' in caplog.text
 
 
+def test_an_unreadable_llm_create_dials_nothing(http, caplog):
+    """Answered, so not 'unanswered'; nothing dialled, so not unknown."""
+    http.routes[('POST', '/create-retell-llm')] = (201, _Raw(b'<html>'))
+    with pytest.raises(_ProviderTransportError) as exc:
+        retell.RetellVoiceProvider().place_call(**_sealed())
+    assert exc.value.outcome_unknown is False
+    assert [s['path'] for s in http.sent] == ['/create-retell-llm']
+    assert ('retell LLM create answered unreadably: attempt=attempt-1 '
+            'HTTP 201') in caplog.text
+    assert 'unanswered' not in caplog.text
+
+
+UNKNOWN_LINE = 'retell call outcome unknown: attempt=attempt-1 HTTP %d'
+
+
 @pytest.mark.parametrize('status,unknown', [
     (400, False), (401, False), (402, False), (422, False), (429, False),
     (302, True), (404, True), (409, True), (500, True), (502, True)])
-def test_a_refused_call_is_classified(http, status, unknown):
+def test_a_refused_call_is_classified(http, caplog, status, unknown):
     http.routes[('POST', '/v2/create-phone-call')] = (status, {})
     with pytest.raises(_ProviderTransportError) as exc:
         retell.RetellVoiceProvider().place_call(**_sealed())
@@ -756,6 +794,24 @@ def test_a_refused_call_is_classified(http, status, unknown):
     # can be using it, and stays while one might be.
     assert [s['path'] for s in http.sent[2:]] == (
         [] if unknown else ['/delete-retell-llm/llm_percall'])
+    # An unknown answer says which one; a refusal has its own line.
+    assert ((UNKNOWN_LINE % status) in caplog.text) is unknown
+
+
+@pytest.mark.parametrize('body', [{}, {'call_id': ''}, {'call_id': 5},
+                                  _Raw(b'<html>')])
+def test_an_answer_with_no_call_id_is_logged_as_unknown(http, caplog, body):
+    """A 2xx may have dialled, so the rail judges it unknown; the log says
+    which attempt and which status."""
+    http.routes[('POST', '/v2/create-phone-call')] = (201, body)
+    if isinstance(body, _Raw):
+        with pytest.raises(_ProviderTransportError) as exc:
+            retell.RetellVoiceProvider().place_call(**_sealed())
+        assert exc.value.outcome_unknown is True
+    else:
+        placed = retell.RetellVoiceProvider().place_call(**_sealed())
+        assert placed.provider_ref == ''
+    assert (UNKNOWN_LINE % 201) in caplog.text
 
 
 @pytest.mark.parametrize('case,line', [
@@ -1321,11 +1377,23 @@ def test_a_finished_call_with_no_llm_id_is_logged(http, caplog, metadata):
     assert 'Sunny' not in caplog.text
 
 
-def test_a_call_id_that_is_not_an_id_is_not_logged(caplog):
+@pytest.mark.parametrize('call_id', ['Sunny 412-555-0177', '412-555-0177',
+                                     '4125550177'])
+def test_a_call_id_that_is_not_an_id_is_not_logged(caplog, call_id):
+    """Digits and dashes have an id's characters but no letter: a phone
+    number is never logged."""
     body = _fixture('call_analyzed.json')
-    body['call'].update(metadata={}, call_id='Sunny 412-555-0177')
+    body['call'].update(metadata={}, call_id=call_id)
     retell.RetellVoiceProvider().parse_event(json.dumps(body).encode())
     assert caplog.messages == [NO_LLM_ID_WARNING + ': call_id=(not an id)']
+
+
+def test_release_never_logs_an_llm_id_with_no_letter(http, caplog):
+    http.routes[('GET', '/get-agent/agent_fixture')] = (500, {})
+    retell.RetellVoiceProvider().release('412-555-0177')
+    assert '412' not in caplog.text
+    assert ('retell LLM not deleted: llm_id=(not an id), the agent could '
+            'not be read') in caplog.text
 
 
 def test_no_llm_id_warning_while_there_is_nothing_to_release(http, caplog):

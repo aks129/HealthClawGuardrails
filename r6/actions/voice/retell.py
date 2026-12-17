@@ -135,6 +135,16 @@ def _part(value):
     return quote(str(value), safe='')
 
 
+def _loggable(ref):
+    """An id from outside, as it may be logged: only with an id's shape and
+    at least one ASCII letter, so digits and dashes such as 412-555-0177
+    never reach the log (test_a_call_id_that_is_not_an_id_is_not_logged)."""
+    if (isinstance(ref, str) and _LLM_ID.fullmatch(ref)
+            and re.search('[A-Za-z]', ref)):
+        return ref
+    return '(not an id)'
+
+
 def _now_ms():
     return int(time.time() * 1000)
 
@@ -331,11 +341,18 @@ class RetellVoiceProvider:
                                      'general_tools': list(CALL_TOOLS),
                                      'knowledge_base_ids': [],
                                  })
-            llm = _safe_json(resp) if resp.status_code in (200, 201) else {}
         except _ProviderTransportError:
             # It may exist all the same, with no id to delete it by.
             logger.error('retell LLM create unanswered: attempt=%s',
                          idempotency_key)
+            raise _refuse() from None
+        try:
+            llm = _safe_json(resp) if resp.status_code in (200, 201) else {}
+        except _ProviderTransportError:
+            # Answered, so it very likely exists, but nothing has dialled
+            # (test_an_unreadable_llm_create_dials_nothing).
+            logger.error('retell LLM create answered unreadably: attempt=%s '
+                         'HTTP %s', idempotency_key, resp.status_code)
             raise _refuse() from None
         llm_id = llm.get('llm_id') if isinstance(llm, dict) else None
         if not isinstance(llm_id, str) or not _LLM_ID.fullmatch(llm_id):
@@ -374,13 +391,27 @@ class RetellVoiceProvider:
                          idempotency_key, resp.status_code)
             self._delete(llm_id)   # just made: not the agent's own
             raise _refuse()
+        # Anything else may have dialled: one line names the attempt and
+        # the status, so a 409 and a 503 can be told apart afterwards
+        # (test_a_refused_call_is_classified,
+        # test_an_answer_with_no_call_id_is_logged_as_unknown).
+        unknown = ('retell call outcome unknown: attempt=%s HTTP %s',
+                   idempotency_key, resp.status_code)
         if resp.status_code not in (200, 201):
+            logger.error(*unknown)
             raise _ProviderTransportError(outcome_unknown=True)
-        call = _safe_json(resp)   # unreadable: raises unknown
+        try:
+            call = _safe_json(resp)
+        except _ProviderTransportError:
+            logger.error(*unknown)
+            raise
         ref = call.get('call_id') if isinstance(call, dict) else None
+        ref = ref if isinstance(ref, str) else ''
+        if not ref:
+            logger.error(*unknown)
         # An empty ref is the rail's to judge: it may have dialled
         # (test_empty_provider_ref_is_failed_and_outcome_unknown).
-        return PlacedCall(provider_ref=ref if isinstance(ref, str) else '')
+        return PlacedCall(provider_ref=ref)
 
     def release(self, release_ref):
         """Delete a per-call LLM: it holds the person's name and callback
@@ -411,11 +442,11 @@ class RetellVoiceProvider:
             agent, dict) else None
         if not isinstance(engine, dict) or not engine.get('llm_id'):
             logger.error('retell LLM not deleted: llm_id=%s, the agent '
-                         'could not be read', release_ref)
+                         'could not be read', _loggable(release_ref))
             return
         if engine['llm_id'] == release_ref:
             logger.error('retell LLM not deleted: llm_id=%s is the one the '
-                         'agent runs', release_ref)
+                         'agent runs', _loggable(release_ref))
             return
         self._delete(release_ref)
 
@@ -430,7 +461,7 @@ class RetellVoiceProvider:
         if status not in DELETED:
             # Gone already, on a repeat, or still there: look it up.
             logger.error('retell LLM not deleted: llm_id=%s HTTP %s',
-                         release_ref, status)
+                         _loggable(release_ref), status)
 
     # --- webhooks and reconcile -----------------------------------------
 
@@ -548,16 +579,12 @@ def _event(call, *, terminal, over):
         # place_call always sends one, so Retell has changed what it
         # returns, and each call's script will stay there until the sweep.
         # Not yet bound to any action: this says nothing of whose call it
-        # is. The call id only, and only if it has an id's shape: the
-        # check is the character set and length, so a digits-and-dashes
-        # value such as 412-555-0177 would pass. Only a signed body or
-        # get-call can supply it, and Retell documents no prefix to match:
-        # OpenAPI revision 2026-12-17-a20b09a gives call ids both with and
-        # without 'call_' as examples.
-        ref = call.get('call_id') or ''
+        # is. The call id only, and only if it has an id's shape and a
+        # letter (_loggable), so a phone number never passes. Retell
+        # documents no prefix to match: OpenAPI revision 2026-12-17-a20b09a
+        # gives call ids both with and without 'call_' as examples.
         logger.warning('retell call over with no llm_id in its metadata: '
-                       'call_id=%s',
-                       ref if _LLM_ID.fullmatch(ref) else '(not an id)')
+                       'call_id=%s', _loggable(call.get('call_id')))
     return CallEvent(
         provider_ref=call.get('call_id') or '',
         metadata_action_id=metadata.get('action_id') or '',

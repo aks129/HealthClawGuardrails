@@ -92,12 +92,14 @@ to delete an LLM an agent still uses, but no run has seen that refusal.
 
 **What can still leave one behind:**
 
-- the LLM create timed out or answered without a usable id
-  (`retell LLM create unanswered`, `... gave no usable id`): it may exist,
-  and its id is not known;
-- the call request failed in a way that may have dialled (a timeout, a 5xx,
-  an unreadable answer), and Retell in fact placed no call, so no report ever
-  comes;
+- the LLM create timed out, answered with a body that could not be read,
+  or answered without a usable id (`retell LLM create unanswered`,
+  `... answered unreadably`, `... gave no usable id`): it may exist, and its
+  id is not known;
+- the call request failed in a way that may have dialled (a timeout, a 3xx,
+  404, 409 or 5xx, an unreadable answer, or no call id; all but a timeout
+  are logged as `retell call outcome unknown: attempt=... HTTP ...`), and
+  Retell in fact placed no call, so no report ever comes;
 - the process stopped between creating the LLM and placing the call;
 - no signed `call_analyzed` ever arrives (every retry lost or refused as
   unverified), and reconcile cannot name the LLM because the action has no
@@ -217,7 +219,8 @@ set to false. Do not send `handbook_config`. Retell's schema (OpenAPI
 revision 2026-12-17-a20b09a) says "An empty object enables the
 Retell-provided prompt" and "omit a handbook to disable it", and does not
 say what a config with every entry null or false does. So preflight refuses
-any `handbook_config` at all, empty or not; only an absent one passes.
+any `handbook_config` at all, empty or not; only an absent or null one
+passes.
 
 Leave the number with no outbound agent; calls name the agent per call.
 Inbound calls should hear a fixed message that names no one ("This line only
