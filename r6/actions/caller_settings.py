@@ -38,11 +38,14 @@ and a reviewer there checks them:
   (owner-only, on all three routes);
 - test_a_form_post_is_refused_before_the_engine
   (forged requests: JSON only);
-- the signed-out and unset-owner cases in the same file (sign-in).
+- sign-in: test_a_non_owner_gets_what_admin_funnel_gives, whose
+  signed-out client gets the same 404 as /admin/funnel, plus
+  test_closed_for_everyone_when_no_owner_is_set and
+  test_a_confirm_link_session_is_refused_as_on_admin_funnel.
 
 Nothing checks the texts for health content beyond the red-flag screen,
-which runs at save and again in the stored-settings check at propose. The approval card, which shows
-both texts verbatim, is the last control.
+which runs at save and again in the stored-settings check at propose.
+The approval card, which shows both texts verbatim, is the last control.
 
 GET  /r6/admin/caller-settings          current settings, defaults, fixed texts
 PUT  /r6/admin/caller-settings          save, with the version last read
