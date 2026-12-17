@@ -42,11 +42,14 @@ under it:
       -> test_a_failed_read_back_is_said_and_fails_a_fixture_run
   check: MCP id dropped
       -> test_the_mcp_case_names_a_public_reserved_host
+  runbook: placeholder text drifts from PLACEHOLDER_TEXT
+      -> test_the_runbook_placeholder_is_the_one_preflight_accepts
 """
 import copy
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -55,6 +58,8 @@ from r6.actions.voice import retell as adapter
 
 SCRIPT = (Path(__file__).resolve().parent.parent / 'scripts'
           / 'retell_preflight_check.py')
+RUNBOOK = (Path(__file__).resolve().parent.parent / 'docs' / 'runbooks'
+           / 'retell-voice-agent.md')
 KEY = 'sk-test-not-a-real-key'
 SECRET_NAME = 'Account Owner Name'
 
@@ -371,3 +376,16 @@ def test_a_refused_create_says_why(fake, capsys):
                          'MCP server']) == 1
     assert ('MCP server: NOT CHECKED (HTTP 400: mcps[0].url is not '
             'reachable)') in capsys.readouterr().out
+
+
+def test_the_runbook_placeholder_is_the_one_preflight_accepts():
+    """The runbook's create-retell-llm body is copied by hand. It must be
+    the script's placeholder, and its text exactly PLACEHOLDER_TEXT, or
+    preflight refuses every call on the agent it sets up."""
+    found = re.findall(r"create-retell-llm \\\n.*?-d '(\{.*?\})'",
+                       RUNBOOK.read_text(), re.S)
+    assert len(found) == 1
+    body = json.loads(found[0])
+    assert body == _load().placeholder_llm()
+    assert {k: body.get(k) for k in adapter.PLACEHOLDER_TEXT} == (
+        adapter.PLACEHOLDER_TEXT)

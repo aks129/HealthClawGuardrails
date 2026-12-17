@@ -138,18 +138,18 @@ while :; do
   page=$(curl -sS -G 'https://api.retellai.com/v2/list-retell-llms' "$@" \
     -H "Authorization: Bearer $RETELL_API_KEY") \
     || { echo "sweep: $total LLMs so far; request failed, list incomplete"; break; }
-  echo "$page" | jq -e '.items | type == "array"' >/dev/null 2>&1 \
+  printf '%s\n' "$page" | jq -e '.items | type == "array"' >/dev/null 2>&1 \
     || { echo "sweep: $total LLMs so far; unexpected answer, list incomplete"; break; }
-  echo "$page" | jq -r '.items[] | "\(.llm_id) \(.last_modification_timestamp)"'
-  total=$((total + $(echo "$page" | jq '.items | length')))
-  more=$(echo "$page" | jq -r 'if .has_more == true then "yes" elif .has_more == false then "no" else "unknown" end')
+  printf '%s\n' "$page" | jq -r '.items[] | "\(.llm_id) \(.last_modification_timestamp)"'
+  total=$((total + $(printf '%s\n' "$page" | jq '.items | length')))
+  more=$(printf '%s\n' "$page" | jq -r 'if .has_more == true then "yes" elif .has_more == false then "no" else "unknown" end')
   if [ "$more" = no ]; then
     if [ "$total" -gt 0 ]; then echo "sweep: $total LLMs, every page read"
     else echo 'sweep: 0 LLMs, not even the placeholder: wrong key or workspace, list incomplete'; fi
     break
   fi
   [ "$more" = yes ] || { echo "sweep: $total LLMs so far; has_more is neither true nor false, list incomplete"; break; }
-  key=$(echo "$page" | jq -r '.pagination_key // empty')
+  key=$(printf '%s\n' "$page" | jq -r '.pagination_key // empty')
   [ -n "$key" ] || { echo "sweep: $total LLMs so far; has_more with no pagination_key, list incomplete"; break; }
 done
 ```
@@ -213,10 +213,11 @@ curl -sS -X POST https://api.retellai.com/create-agent \
 
 `contact_memory_config` must be sent: an agent created by API reads contact
 memory unless told not to, and preflight refuses one that does not have both
-set to false. Do not send `handbook_config`. Retell's schema says "An empty
-object enables the Retell-provided prompt", which reads as an empty entry
-but could mean the whole config, so preflight refuses both an empty entry
-and an empty `handbook_config: {}`; only an absent one passes.
+set to false. Do not send `handbook_config`. Retell's schema (OpenAPI
+revision 2026-12-17-a20b09a) says "An empty object enables the
+Retell-provided prompt" and "omit a handbook to disable it", and does not
+say what a config with every entry null or false does. So preflight refuses
+any `handbook_config` at all, empty or not; only an absent one passes.
 
 Leave the number with no outbound agent; calls name the agent per call.
 Inbound calls should hear a fixed message that names no one ("This line only
@@ -234,9 +235,9 @@ and its stored LLM (`GET /get-retell-llm/<llm_id>`). It refuses to call if:
 - `data_storage_setting` is anything but `basic_attributes_only`, or
   `opt_in_signed_url` is not `true`; unset is refused for both;
 - the agent's contact memory is not explicitly off, read and update both;
-- the agent has a handbook entry (an empty one included), an empty or
-  malformed `handbook_config`, expressive mode or colloquial mode on, which
-  add prompt text or rewrite what is said;
+- the agent has any `handbook_config` (even one with every entry off),
+  expressive mode or colloquial mode on, which add prompt text or rewrite
+  what is said;
 - the agent's webhook URL is not exactly this server's voice callback, or
   its events exclude `call_analyzed`;
 - the stored LLM has a knowledge base, an MCP server, states, or any tool but
@@ -248,9 +249,10 @@ and its stored LLM (`GET /get-retell-llm/<llm_id>`). It refuses to call if:
   latest. With no version on the engine it reads the latest, which is what
   Retell would run; a version that is present but not an integer is refused
   as an unreadable LLM;
-- either response lacks a field Retell's schema says is always returned
-  (`agent_id`, `version`, `last_modification_timestamp`; for the LLM,
-  `llm_id` and `last_modification_timestamp`).
+- either response lacks a field Retell's schema (revision
+  2026-12-15-fc94074) says is always returned (`agent_id`, `version`,
+  `last_modification_timestamp`; for the LLM, `llm_id` and
+  `last_modification_timestamp`).
 
 Apart from contact memory, storage and signed links, where the default is
 unsafe, an absent field reads as unset: Retell's schema makes them optional.

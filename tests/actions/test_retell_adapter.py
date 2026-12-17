@@ -32,11 +32,9 @@ under it (one in another file is named with it):
       -> test_preflight_reads_only_documented_fields
   preflight: colloquial mode
       -> test_preflight_reads_only_documented_fields
-  preflight: handbook wrong type
+  preflight: handbook ignored
       -> test_preflight_refuses_with_one_reason_per_branch
-  preflight: handbook entries ignored
-      -> test_preflight_refuses_with_one_reason_per_branch
-  preflight: empty handbook entry is off
+  preflight: an all-off handbook passes
       -> test_preflight_refuses_with_one_reason_per_branch
   preflight: events unchecked
       -> test_preflight_webhook_events
@@ -220,8 +218,12 @@ under it (one in another file is named with it):
       -> test_no_llm_id_warning_while_there_is_nothing_to_release
   no-llm_id warning logs any call id
       -> test_a_call_id_that_is_not_an_id_is_not_logged
-  preflight: empty handbook config is off
-      -> test_preflight_refuses_with_one_reason_per_branch
+  log dropped: LLM create unanswered
+      -> test_a_timed_out_llm_create_is_never_sent
+  log dropped: LLM create gave no usable id
+      -> test_an_llm_id_that_is_not_an_id_dials_nothing
+  log dropped: release id is not an id
+      -> test_release_sends_nothing_for_an_id_that_is_not_an_id
   preflight: a non-integer version reads the latest
       -> test_preflight_refuses_with_one_reason_per_branch
   refusal log dropped: sealed text has a variable
@@ -414,6 +416,9 @@ def _set(http, path, **changes):
     (AGENT, 'handbook_config', {'conversational': {}}, REWRITES),
     (AGENT, 'handbook_config', {}, REWRITES),
     (AGENT, 'handbook_config', False, REWRITES),
+    # Every entry off is still a config: what it does is not documented.
+    (AGENT, 'handbook_config', {'conversational': None,
+                                'high_empathy': False}, REWRITES),
     (AGENT, 'handbook_config', 'on', REWRITES),
     (AGENT, 'enable_expressive_mode', True, REWRITES),
     (AGENT, 'enable_colloquial_model', True, REWRITES),
@@ -451,12 +456,6 @@ def test_preflight_refuses_with_one_reason_per_branch(
         http, path, key, value, reason):
     _set(http, path, **{key: value})
     assert retell.RetellVoiceProvider().preflight() == [reason]
-
-
-def test_preflight_allows_handbooks_that_are_all_off(http):
-    _set(http, AGENT, handbook_config={'conversational': None,
-                                       'high_empathy': False})
-    assert retell.RetellVoiceProvider().preflight() == []
 
 
 @pytest.mark.parametrize('path,reason', [
@@ -527,7 +526,7 @@ def test_preflight_reads_only_documented_fields(http):
     What it does not cover: the names checked against the union of both
     schemas, not each body against its own; and names inside nested
     objects (response_engine's type, llm_id and version, contact memory's
-    two flags, handbook entries) are not tracked. Contact memory fails
+    two flags) are not tracked. Contact memory fails
     closed; a wrong version name would read the latest LLM, which
     test_preflight_passes_a_clean_agent catches by its request."""
     documented = json.loads((FIXTURES / 'documented_fields.json').read_text())
@@ -690,12 +689,14 @@ def test_a_first_message_that_does_not_say_recorded_is_refused(http, first):
 
 @pytest.mark.parametrize('body', [{}, {'llm_id': ''}, {'llm_id': 5},
                                   {'llm_id': '../x'}, {'llm_id': 'a' * 129}])
-def test_an_llm_id_that_is_not_an_id_dials_nothing(http, body):
+def test_an_llm_id_that_is_not_an_id_dials_nothing(http, caplog, body):
     http.routes[('POST', '/create-retell-llm')] = (201, body)
     with pytest.raises(_ProviderTransportError) as exc:
         retell.RetellVoiceProvider().place_call(**_sealed())
     assert exc.value.outcome_unknown is False
     assert [s['path'] for s in http.sent] == ['/create-retell-llm']
+    assert ('retell LLM create gave no usable id: attempt=attempt-1 HTTP 201'
+            in caplog.text)
 
 
 def test_the_llm_id_is_logged_before_the_call_goes_out(http, caplog):
@@ -717,15 +718,17 @@ def test_the_llm_id_is_logged_before_the_call_goes_out(http, caplog):
     assert exc.value.outcome_unknown is True
 
 
-def test_a_failed_llm_create_dials_nothing(http):
+def test_a_failed_llm_create_dials_nothing(http, caplog):
     http.routes[('POST', '/create-retell-llm')] = (500, {})
     with pytest.raises(_ProviderTransportError) as exc:
         retell.RetellVoiceProvider().place_call(**_sealed())
     assert exc.value.outcome_unknown is False
     assert [s['path'] for s in http.sent] == ['/create-retell-llm']
+    assert ('retell LLM create gave no usable id: attempt=attempt-1 HTTP 500'
+            in caplog.text)
 
 
-def test_a_timed_out_llm_create_is_never_sent(http, monkeypatch):
+def test_a_timed_out_llm_create_is_never_sent(http, monkeypatch, caplog):
     """A timeout usually means 'may have acted'. Creating the LLM dials
     nothing, so here it means 'not sent'."""
     def timeout(method, url, **kw):
@@ -737,6 +740,8 @@ def test_a_timed_out_llm_create_is_never_sent(http, monkeypatch):
         retell.RetellVoiceProvider().place_call(**_sealed())
     assert exc.value.outcome_unknown is False
     assert http.sent == [retell.API + '/create-retell-llm']
+    # No status: the create was never answered.
+    assert 'retell LLM create unanswered: attempt=attempt-1' in caplog.text
 
 
 @pytest.mark.parametrize('status,unknown', [
@@ -1228,9 +1233,14 @@ def test_release_deletes_nothing_when_the_agent_cannot_be_read(
 
 
 @pytest.mark.parametrize('ref', ['../x', 'llm percall', 'a' * 129, '\x00'])
-def test_release_sends_nothing_for_an_id_that_is_not_an_id(http, ref):
+def test_release_sends_nothing_for_an_id_that_is_not_an_id(http, caplog, ref):
+    """Release has no attempt id, and the ref is untrusted, so the line
+    carries neither."""
     retell.RetellVoiceProvider().release(ref)
     assert http.sent == []
+    assert [r.getMessage() for r in caplog.records
+            if r.name == retell.logger.name] == [
+        'retell LLM not deleted: the id is not an id']
 
 
 @pytest.mark.parametrize('status', [400, 404, 422, 500])

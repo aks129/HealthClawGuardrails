@@ -12,7 +12,9 @@ place before any call carries health information; the runbook has the
 operator check it.
 
 Two limits on "the approved prompt is the prompt". Retell documents that the
-per-call response engine replaces the agent's, but its call object does not
+per-call response engine replaces the agent's (OpenAPI revision
+2026-12-17-a20b09a, "will override the base agent configuration for this
+call"), but its call object does not
 say which one ran, so nothing here can check it after the call: the runbook
 checks it by hand on a supervised call first. And two texts the person does
 not see also reach the model, both fixed here: the end_call description and
@@ -20,7 +22,7 @@ the extraction-field descriptions.
 
 The per-call LLM has only end_call, no knowledge base and no MCP server. The agent it runs under is the operator's, so preflight
 reads it, and its stored LLM, and refuses to run if a tool, knowledge base,
-MCP server, contact memory, handbook or rewriting mode is attached, or if
+MCP server, contact memory, handbook config or rewriting mode is attached, or if
 its webhook is not exactly this server's callback. Retell's schema makes those
 fields optional, so an absent one reads as unset, except contact memory,
 which must be there and off
@@ -138,9 +140,11 @@ def _now_ms():
 
 
 def _refuse():
-    """Nothing was sent, so nothing was dialled. Pinned by
-    test_a_variable_in_sealed_text_is_refused_before_any_request and
-    test_a_failed_llm_create_dials_nothing."""
+    """Nothing was dialled: raised before any request, after only the LLM
+    create, or after Retell refused the call itself. Pinned by
+    test_a_variable_in_sealed_text_is_refused_before_any_request,
+    test_a_failed_llm_create_dials_nothing and
+    test_a_refused_call_is_classified."""
     return _ProviderTransportError(outcome_unknown=False)
 
 
@@ -173,17 +177,14 @@ def analysis_fields(outcome_schema):
 
 def _rewrites(agent):
     """Whether the agent adds provider prompt text to a call or rewrites
-    what it says. VoiceHandbookConfig says "An empty object enables the
-    Retell-provided prompt" and "omit a handbook to disable it". That
-    reads as an empty entry, but could be the whole config, so both an
-    empty entry and an empty config count as on. Absent is off."""
-    books = agent.get('handbook_config')
+    what it says. VoiceHandbookConfig (OpenAPI revision 2026-12-17-a20b09a)
+    says "An empty object enables the Retell-provided prompt" and "omit a
+    handbook to disable it", which leaves open what a present config with
+    every entry null or false does. So any handbook_config at all counts
+    as on; only an absent (or null) one is off."""
     return (agent.get('enable_expressive_mode')
             or agent.get('enable_colloquial_model')
-            or (books is not None
-                and (not isinstance(books, dict) or not books
-                     or any(v is not None and v is not False
-                            for v in books.values()))))
+            or agent.get('handbook_config') is not None)
 
 
 class RetellVoiceProvider:
@@ -209,7 +210,9 @@ class RetellVoiceProvider:
     # --- preflight ------------------------------------------------------
 
     # The names read below are AgentResponse's and RetellLLMResponse's in
-    # https://docs.retellai.com/openapi-final.yaml (revision 2026-12-15),
+    # https://docs.retellai.com/openapi-final.yaml (revision
+    # 2026-12-15-fc94074; the handbook wording in _rewrites is quoted from
+    # 2026-12-17-a20b09a),
     # and the same in the Python SDK's types/agent_response.py and
     # types/llm_response.py. The schema says only agent_id, version and
     # last_modification_timestamp are always returned, and for an LLM its
@@ -345,7 +348,7 @@ class RetellVoiceProvider:
                     idempotency_key)
 
         # From here the call may have gone out, so every failure is unknown
-        # except an answer that refuses it (test_a_call_step_failure).
+        # except an answer that refuses it (test_a_call_step_failure_is_unknown).
         try:
             resp = _safe_request('POST', API + '/v2/create-phone-call',
                                  headers=self._headers(), json={
@@ -477,7 +480,10 @@ class RetellVoiceProvider:
         # content is not there yet or is already deleted, and an empty
         # record would read as a silent call.
         # An empty string is what the analysis asks for when nothing was
-        # said, so it is not content.
+        # said, so it is not content: the reconcile test's
+        # empty_string_answers_no_words row stands for a free-text answer
+        # left empty. A typed answer still counts, as false or 'none' do:
+        # a call that answered "no one there" is recorded.
         said = bool(call.get('transcript_object')) or any(
             v is not None and v != '' for v in _answers(call).values())
         unconnected = verdict(_disposition(call))[0] == 'failed'
@@ -542,7 +548,12 @@ def _event(call, *, terminal, over):
         # place_call always sends one, so Retell has changed what it
         # returns, and each call's script will stay there until the sweep.
         # Not yet bound to any action: this says nothing of whose call it
-        # is. The call id only, and only if it is an id.
+        # is. The call id only, and only if it has an id's shape: the
+        # check is the character set and length, so a digits-and-dashes
+        # value such as 412-555-0177 would pass. Only a signed body or
+        # get-call can supply it, and Retell documents no prefix to match:
+        # OpenAPI revision 2026-12-17-a20b09a gives call ids both with and
+        # without 'call_' as examples.
         ref = call.get('call_id') or ''
         logger.warning('retell call over with no llm_id in its metadata: '
                        'call_id=%s',
