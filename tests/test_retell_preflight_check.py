@@ -10,8 +10,10 @@ under it:
       -> test_a_dry_run_sends_nothing_and_lists_every_request
   check: prints the key
       -> test_it_prints_no_key_and_no_account_data
-  check: a refusal that is not one passes
-      -> test_a_dry_run_sends_nothing_and_lists_every_request
+  check: a case whose settings refuse nothing still passes
+      -> test_every_refused_setting_is_refused_and_the_clean_one_passes
+  check: every case passes whatever preflight finds
+      -> test_a_wrong_or_missing_reason_fails_its_case
   check: fixtures not scrubbed
       -> test_saved_fixtures_are_scrubbed
   check: environment not put back
@@ -139,6 +141,33 @@ def test_every_refused_setting_is_refused_and_the_clean_one_passes(
     assert 'clean agent: PASS' in out
     assert out.count(': PASS') == 1 + len(_load().CASES)
     assert 'FAIL' not in out and 'NOT CHECKED' not in out
+
+
+def test_a_wrong_or_missing_reason_fails_its_case(fake, capsys,
+                                                 monkeypatch):
+    """The verdict is the comparison: preflight giving another reason, or
+    none, is a FAIL and the run exits 1."""
+    module = _load()
+    real = module.preflight
+    calls = []
+
+    def preflight(agent_id):
+        calls.append(agent_id)
+        found = real(agent_id)
+        if found == ['the agent may keep transcripts and recordings']:
+            return ['the agent does not sign its recording links']
+        if found == ['the agent does not sign its recording links']:
+            return []
+        return found
+
+    monkeypatch.setattr(module, 'preflight', preflight)
+    assert module.main(['--voice-id', 'voice_x', '--only',
+                        'storage: everything,signed links off']) == 1
+    out = capsys.readouterr().out
+    assert ('storage: everything: FAIL, got: the agent does not sign its '
+            'recording links') in out
+    assert 'signed links off: FAIL, got: nothing' in out
+    assert ': PASS' not in out and len(calls) == 2
 
 
 def test_everything_it_creates_is_deleted_even_on_failure(fake, capsys,

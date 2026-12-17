@@ -72,9 +72,10 @@ def voice_callback(provider):
     except ValueError:   # the protocol's malformed body; anything else is a bug
         return _refuse(400, 'malformed body')
     response, bound = _settle(adapter, event)
-    # Only for a report bound to its action by id, kind, tenant and ref:
-    # one the route refused asks the provider for nothing.
-    if bound:
+    # Only for a report bound to its action by id, kind, tenant and ref,
+    # and only once the call is over: one the route refused asks the
+    # provider for nothing (test_a_non_terminal_report_releases_nothing).
+    if bound and event.terminal:
         voice.release(adapter, event)
     return response
 

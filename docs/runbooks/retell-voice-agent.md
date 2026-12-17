@@ -114,8 +114,8 @@ to delete an LLM an agent still uses, but no run has seen that refusal.
   call's ref, including a report that came before the call's ref was stored
   and was never retried.
 
-The sweep below finds every one of these: it lists what Retell holds, not
-what we know about.
+The sweep below lists what Retell holds, not what we know about, so each
+of these shows up in it, as long as it reads every page.
 
 **When it runs (proposed; the owner to confirm).** The operator runs the
 sweep after each supervised call, and weekly while calling is limited to
@@ -123,18 +123,37 @@ allow-listed tenants (`DELEGATED_CALLS_TENANTS`). Nothing runs it
 automatically.
 
 **How to find them (the sweep).** Every per-call LLM's id is in an INFO log
-line. To list
-what Retell holds, with each id and its age and nothing else:
+line. To list what Retell holds, with each id and its age and nothing else,
+page by page until Retell says there is no more
+([list-retell-llms](https://docs.retellai.com/api-references/list-retell-llms):
+`limit` up to 1000, `has_more`, `pagination_key`), then the total:
 
 ```sh
-curl -sS 'https://api.retellai.com/v2/list-retell-llms?limit=1000' \
-  -H "Authorization: Bearer $RETELL_API_KEY" \
-  | jq -r '.items[] | "\(.llm_id) \(.last_modification_timestamp)"'
+key=; total=0
+while :; do
+  if [ -n "$key" ]; then next="pagination_key=$key"; else next='sort_order=descending'; fi
+  page=$(curl -sS -G 'https://api.retellai.com/v2/list-retell-llms' \
+    --data-urlencode 'limit=1000' --data-urlencode "$next" \
+    -H "Authorization: Bearer $RETELL_API_KEY") || { echo 'sweep: request failed'; break; }
+  echo "$page" | jq -e '.items | type == "array"' >/dev/null \
+    || { echo 'sweep: unexpected answer, list incomplete'; break; }
+  echo "$page" | jq -r '.items[] | "\(.llm_id) \(.last_modification_timestamp)"'
+  total=$((total + $(echo "$page" | jq '.items | length')))
+  [ "$(echo "$page" | jq -r '.has_more')" = true ] || { echo "sweep: $total LLMs, every page read"; break; }
+  key=$(echo "$page" | jq -r '.pagination_key // empty')
+  [ -n "$key" ] || { echo "sweep: $total LLMs so far; has_more with no pagination_key, list incomplete"; break; }
+done
 ```
 
-Every one except the agent's placeholder (`response_engine.llm_id` in
-get-agent) is a per-call LLM. Delete one only if it is more than a day old,
-so no call can be using it.
+Only a run that ends with `every page read` has listed everything; any
+other last line means the list is partial.
+
+**One Retell workspace per environment.** Every LLM in the list except the
+agent's placeholder (`response_engine.llm_id` in get-agent) is a per-call
+LLM, and `release` protects only `RETELL_AGENT_ID`'s LLM. Both hold only if
+the workspace holds this environment's agent alone: staging and production
+sharing one would each see the other's placeholder as an old per-call LLM.
+Delete one only if it is more than a day old, so no call can be using it.
 
 ## Settings
 
@@ -273,8 +292,20 @@ run, and everything created was deleted.
 | 2 | `--only "knowledge base,MCP server"` | knowledge base PASS; MCP server NOT CHECKED (HTTP 400: "MCP id cannot be empty or null") | 3 / 3 |
 | 3 | `--only "MCP server"`, with an MCP `id` | PASS | 2 / 2 |
 
-So all 18 refusals have been seen against the real account. Between runs
-the two bodies were fixed:
+So all 17 cases the script had then, and the clean agent, passed against
+the real account. Not run live:
+
+- the cases added since, `pre-session tools` and `placeholder text`, for the
+  next permitted run;
+- refusals the script has no case for: an engine that is not `retell-llm`,
+  an LLM that cannot be read, a response missing an always-returned field,
+  a missing setting, and an empty event list;
+- preflight as it is now. After the runs it gained the placeholder-text
+  check and reads the LLM version the agent runs; both fail closed, and the
+  saved `get_retell_llm.json` shows the placeholder's text coming back as
+  the check expects.
+
+Between runs the two bodies were fixed:
 
 - the knowledge base carries one synthetic text ("Preflight check
   placeholder."), sent as the `knowledge_base_texts` form field the

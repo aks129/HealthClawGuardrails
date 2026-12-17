@@ -21,7 +21,10 @@ test that fails under it:
       -> test_a_report_the_route_will_not_bind_releases_nothing
   route: another call's ref counted as bound
       -> test_a_report_the_route_will_not_bind_releases_nothing
+  route: releases on a non-terminal report
+      -> test_a_non_terminal_report_releases_nothing
 """
+import dataclasses
 import json
 import time
 from datetime import timedelta
@@ -507,7 +510,12 @@ def test_the_script_is_released_after_the_call_is_recorded(client, fake):
     assert fake.released == [('script_1', 1)]
 
 
-def test_a_non_terminal_report_releases_nothing(client, fake):
+def test_a_non_terminal_report_releases_nothing(client, fake, monkeypatch):
+    """The route's own rule, not the adapter's: even a non-terminal event
+    that names a script is bound but asks for nothing."""
+    real_parse = fake.parse_event
+    monkeypatch.setattr(fake, 'parse_event', lambda raw: dataclasses.replace(
+        real_parse(raw), release_ref='script_1'))
     action_id = _row(age=timedelta(minutes=1))
     resp = _post(client, fake, _body(action_id, terminal=False))
     assert resp.status_code == 200 and fake.released == []
@@ -543,15 +551,21 @@ def test_a_report_the_route_will_not_bind_releases_nothing(client, fake,
     assert fake.released == []
 
 
-def test_an_action_id_longer_than_its_column_is_unbound(client, fake):
-    """The id column is String(64). SQLite stores a longer one anyway, so
-    this pins the cap rather than the database."""
-    action_id = _row(age=timedelta(minutes=1))
-    long_id = 'a' * 65
-    ProposedAction.query.filter_by(id=action_id).update(
-        {'id': long_id}, synchronize_session=False)
-    db.session.commit()
-    resp = _post(client, fake, _body(long_id))
+class _NoLookup:
+    """Stands in for ProposedAction in the route: reaching the lookup is
+    the failure."""
+    class query:   # noqa: N801 - the attribute the route reads
+        @staticmethod
+        def filter_by(**kw):
+            raise AssertionError('the action lookup was reached')
+
+
+def test_an_action_id_longer_than_its_column_is_unbound(client, fake,
+                                                        monkeypatch):
+    """The id column is String(64): a longer id is refused before the
+    lookup, so nothing here depends on what a database does with it."""
+    monkeypatch.setattr(call_routes, 'ProposedAction', _NoLookup)
+    resp = _post(client, fake, _body('a' * 65))
     assert resp.status_code == 404 and fake.released == []
     assert 'voice webhook rejected: unbound' in _details()
 

@@ -226,6 +226,10 @@ CASES = {
         'type': 'custom', 'name': 'check', 'url': BASE + '/tool',
         'description': 'Never runs.'}]},
         ['the agent has session tools attached']),
+    'pre-session tools': ('agent', {'pre_session_tools': [{
+        'type': 'custom', 'name': 'check', 'url': BASE + '/tool',
+        'description': 'Never runs.'}]},
+        ['the agent has session tools attached']),
     'contact memory read': ('agent', {'contact_memory_config': {
         'enable_read': True, 'enable_update': False}},
         ['the agent does not have contact memory explicitly off']),
@@ -279,6 +283,8 @@ CASES = {
                                    'state_prompt': 'End the call.'}],
                        'starting_state': 'only'},
                ['the agent LLM has MCP servers or states']),
+    'placeholder text': ('llm', {'general_prompt': 'Say hello.'},
+                         ['the agent LLM says more than the placeholder']),
     'keypad tool': ('llm', {'general_tools': [
         {'type': 'end_call', 'name': 'end_call', 'description': 'End.'},
         {'type': 'press_digit', 'name': 'press_digit',

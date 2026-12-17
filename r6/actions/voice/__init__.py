@@ -113,6 +113,7 @@ class VoiceProvider(Protocol):
 
     def release(self, release_ref: str) -> None: ...
     # deletes exactly what CallEvent.release_ref names; safe to repeat
+    # (test_a_repeated_report_releases_again, test_a_failed_release_logs_the_id_only)
 
 
 def release(adapter, event):

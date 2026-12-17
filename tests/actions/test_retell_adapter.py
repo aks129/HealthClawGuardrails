@@ -115,7 +115,7 @@ under it (one in another file is named with it):
   voice.release lets a failure through
       -> test_voice_release_never_changes_the_verdict
   route: release before the record
-      -> test_the_rails_call_resolves_by_its_own_signed_webhook
+      -> test_the_script_is_released_after_the_call_is_recorded
   route: never releases
       -> test_the_rails_call_resolves_by_its_own_signed_webhook
   reconcile: over call keeps its script
@@ -519,8 +519,7 @@ def test_preflight_reads_only_documented_fields(http):
     assert retell.RetellVoiceProvider().preflight() == []
     agent_fields = set(documented['AgentResponse']['fields'])
     llm_fields = set(documented['RetellLLMResponse']['fields'])
-    # The response engine's own keys belong to ResponseEngineRetellLm.
-    assert _Seen.asked - {'type'} <= agent_fields | llm_fields
+    assert _Seen.asked <= agent_fields | llm_fields
     for name in ('enable_colloquial_model', 'enable_expressive_mode',
                  'handbook_config', 'contact_memory_config',
                  'pre_session_tools', 'post_session_tools',
