@@ -59,8 +59,9 @@ OPENING = ('Hi, this is an AI assistant, and this call is being recorded '
 #: Spoken by the provider when it reaches voicemail. Its first sentence is
 #: a fixed prefix; the rest is the operator's to replace. As shipped it has
 #: no name, no number, no business and no reason for the call: a voicemail
-#: is heard by whoever plays it back. A saved text is held to the rules in
-#: r6/actions/caller_settings.py and to the red-flag screen.
+#: is heard by whoever plays it back. A saved text is held to the checks in
+#: the module docstring, and to the red-flag screen that
+#: r6/actions/caller_settings.py runs at save and at propose.
 VOICEMAIL_MESSAGE = ('Hello, this is an AI assistant. Sorry we missed you. '
                      'Goodbye.')
 
