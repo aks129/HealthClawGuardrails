@@ -586,6 +586,10 @@ Coverage, ServiceRequest, Specimen, FamilyMemberHistory
 | `DELEGATED_CALLS_HOURS` | No | `09:00-17:00` | Calling window, Monday to Saturday in the office's time zone, checked at propose and again at confirm (422 `outside_calling_hours`). A window outside 08:00-21:00 or unreadable falls back to the default |
 | `DELEGATED_CALLS_DAILY_CAP` | No | `3` | Delegated calls per tenant per UTC day, checked at confirm (429 `daily_cap_reached`). Only calls that reached the provider count: an approval refused before dialling spends nothing. 0 refuses every call |
 | `DELEGATED_CALLS_CONTACT_DAILY_CAP` | No | `2` | Delegated calls to one saved contact per UTC day, checked at confirm (429 `daily_cap_reached`). Counted the same way: only calls that reached the provider |
+| `VOICE_PROVIDER` | No | — | Voice provider for delegated calls: `retell`. Unset means no call can be placed. Setup, and the checks to pass first: [docs/runbooks/retell-voice-agent.md](docs/runbooks/retell-voice-agent.md) |
+| `RETELL_API_KEY` | With `retell` | — | Retell API key that carries the webhook badge. It also verifies Retell's webhooks, so a leak allows forged call reports as well as full use of the Retell API |
+| `RETELL_AGENT_ID` | With `retell` | — | The Retell agent set up in the runbook |
+| `RETELL_FROM_NUMBER` | With `retell` | — | The number calls come from, E.164 |
 | `DIRECTORY_SEARCH_ENABLED` | No | `false` | Answer `GET /r6/directory/search` (public provider-directory lookups). Off, the route is a 404. Leave off until lookups are limited per tenant |
 | `PUBLIC_TENANTS` | Production | — | Explicit comma-separated synthetic/demo tenant allowlist |
 | `REDIS_URL` | Production | — | Shared nonce, OAuth, rate-limit, and worker state |

@@ -12,7 +12,12 @@
       <h1 class="legal__title">Privacy Policy</h1>
       <p class="legal__meta">
         <strong>HealthClaw Guardrails</strong> &middot; healthclaw.io &middot;
-        Effective: March 29, 2026 &middot; Last updated: December 15, 2026
+        Effective: March 29, 2026 &middot; Last updated: December 16, 2026
+      </p>
+      <p class="legal__meta">
+        Changes on December 16, 2026: section 5 now lists Retell AI, which places phone calls when calling is
+        turned on, and says what a call sends, what comes back, what Retell keeps and when we ask it to delete the
+        script. Section 4 now says how long we keep what comes back from a call, and what stays after you delete.
       </p>
       <p class="legal__meta">
         Changes on December 15, 2026: section 5 now lists the two public directories used, when provider
@@ -137,6 +142,15 @@
         Data submitted to the public demo may be retained for up to 30 days for debugging purposes, then deleted.
         No backups are made of demo data. Do not submit real PHI to the public demo.
       </p>
+      <h3>Phone calls</h3>
+      <p>
+        When calling is turned on and you approve a call, HealthClaw keeps what came back from it in your private
+        space: the transcript, the answers drawn from it, when the call started and ended, and how it ended. We do
+        not keep the recording. These stay until that space is deleted, and deleting it deletes them. If a call is
+        still running when you delete the space, we do not keep what is said on it. Our activity log also notes each
+        call: how it ended and how long it lasted, with nothing that was said. Like the rest of that
+        log, the note stays after you delete.
+      </p>
       <h3>Self-Hosted Deployments</h3>
       <p>
         You control all retention. The software does not phone home. No data leaves your infrastructure unless
@@ -173,7 +187,8 @@
         Some things stay after you delete, and none of them are health records:
       </p>
       <ul>
-        <li>our log of when your records were looked at or shared, including the deletion itself;</li>
+        <li>our log of when your records were looked at or shared, including the deletion itself, and of how each
+            phone call ended and how long it lasted;</li>
         <li>a note that each deleted space was closed, with only its id and the time;</li>
         <li>records of the permissions you gave apps through the connector: which app, what it could do, and
             when; they hold no health data and expire after 31 days;</li>
@@ -183,6 +198,10 @@
         <li>daily totals that count everyone together, and records that a text was delivered, with no
             number or words in them.</li>
       </ul>
+      <p>
+        One more thing can stay, outside HealthClaw: the script of a phone call, at Retell, if it was not deleted
+        there (see <a href="#third-party">section 5</a> for when that happens).
+      </p>
 
       <h2 id="third-party">5. Third-Party Services</h2>
       <p>The software may connect to the following external services, depending on configuration:</p>
@@ -193,6 +212,7 @@
         <li><strong>NLM RxNav API</strong> — used by Curatr for RxNorm drug code validation. No PHI is sent; only code values.</li>
         <li><strong>NPPES NPI Registry</strong> (npiregistry.cms.hhs.gov) — the federal government's public directory of health care providers, run by the Centers for Medicare &amp; Medicaid Services (CMS). Used, when provider search is enabled, to find a pharmacy, doctor or other provider. Our server sends the type of provider and what is being searched for: a ZIP code, or a provider's name with a state or ZIP code.</li>
         <li><strong>AINPI</strong> (ainpi.dev) — a public search of the CMS National Provider Directory, run by FHIR IQ, not by CMS. FHIR IQ and HealthClaw share an owner. Used, when provider search is enabled, to find a doctor or practice. Our server sends the provider's name and a state.</li>
+        <li><strong>Retell AI</strong> (retellai.com) — places phone calls for you and speaks on them as an AI assistant. Used only when calling is turned on and you have approved the call. Our server sends it the number to call, the script for the call, the voicemail message, the list of what to find out, the time limit, and four IDs: one for the action, one for the attempt, one for your private space, and Retell's own ID for the script. The script includes the name you asked to be called, the office's name, your callback number and the details you approved. Retell sends back a transcript, its answers to that list, when the call started and ended, and how it ended. We keep those: see <a href="#data-storage">section 4</a>. Retell records the call while it runs. We place a call only if our Retell account is set not to keep the recording or transcript; Retell's documentation says it then deletes them about 10 minutes after it finishes processing the call. We do not use the recording. Retell also stores the script, with your name and callback number in it, for the call to use. If Retell turns the call down, we ask it to delete the script at once. Otherwise we ask when the call's report reaches us and we can match it to the call you approved, or when we check on a call whose report did not come. If that request fails, if a report cannot be matched (for example, because you deleted your data first), or if we never learn that the call ended, the script stays at Retell until we find and delete it by hand.</li>
         <li><strong>Vercel</strong> — hosts this site, and counts page views on the public information pages through Vercel Web Analytics. See <a href="#cookies">section 7</a>.</li>
         <li><strong>Fasten Health</strong> — if the Fasten Connect integration is enabled, patient-authorized FHIR exports flow through Fasten's infrastructure. Subject to <a href="https://www.fastenhealth.com/privacy" target="_blank" rel="noopener noreferrer">Fasten's Privacy Policy</a>.</li>
         <li><strong>Redis</strong> — used for session management and rate limiting when configured. Data remains within your infrastructure.</li>

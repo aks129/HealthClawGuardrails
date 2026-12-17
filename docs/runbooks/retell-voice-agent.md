@@ -1,0 +1,371 @@
+# Runbook: Retell as the delegated-call voice provider
+
+`r6/actions/voice/retell.py` places a delegated call through Retell AI. This
+runbook sets up the Retell side once per environment. Nothing in the code
+creates or changes the agent: an operator runs the steps below, and the
+adapter's preflight checks the result before every call.
+
+## Before a real person's details go over this line
+
+A business associate agreement with Retell must be in place before any call
+carries health information, and the environment's `RETELL_API_KEY` must belong
+to the account it covers. Confirm both.
+
+Until that is confirmed, and every check in "Check on the first supervised
+call" has passed, set `DELEGATED_CALLS_NUMBERS` to numbers you control and use
+synthetic details. The owner signs off before that list is widened or unset.
+
+## What Retell keeps
+
+Retell records every call while it runs. By default it keeps the recording and
+transcript with no end date, at links that do not expire. Preflight refuses to
+call unless the agent has both:
+
+- `data_storage_setting: "basic_attributes_only"` ("Zero Data Retention" in
+  the dashboard). Retell then keeps only basic attributes, such as IDs,
+  timestamps, status and cost, and deletes the recording, transcript and logs
+  about 10 minutes after it finishes processing the call
+  ([storage](https://docs.retellai.com/accounts/privacy-disable),
+  [webhook privacy](https://docs.retellai.com/features/webhook-overview#privacy)).
+- `opt_in_signed_url: true`, so the recording's link is signed and expires
+  ([secure URLs](https://docs.retellai.com/accounts/signed-secure-url)). The
+  agent below also sets the shortest expiry the docs allow, 1 minute, because
+  nothing here opens the link. Preflight does not check the expiry.
+
+The webhook still carries the whole call under this setting, and it is the only
+copy we get. **If it never lands, the transcript is lost.** Reconcile runs at
+least 10 minutes after the call's time limit, when get-call may no longer have
+it, and sends the call to a person as `needs_review`. That trade is accepted.
+
+The setting covers the call, not the per-call LLM described below, which holds
+the script until it is deleted.
+
+## How a call is placed
+
+1. Retell cannot take a whole prompt in the call request. Its per-call
+   override reaches the first message, not the prompt. So the adapter
+   creates one Retell LLM per call (`POST /create-retell-llm`) holding the
+   sealed prompt and first message verbatim, with only `end_call`, no
+   knowledge base, and `start_speaker: user`. There is no keypad tool: the
+   sealed rules end the call at a phone menu. Its id is logged at INFO
+   (`retell LLM created: llm_id=... attempt=...`) before the call goes out.
+   The first message must say the call is recorded, or nothing is sent.
+2. It then calls `POST /v2/create-phone-call` with the configured agent
+   (`override_agent_id`) and the new LLM as its response engine, the call's
+   time limit, the fixed voicemail message and the extraction fields. The
+   action, attempt and tenant ids, and the LLM's id, travel as `metadata`.
+   No dynamic variables are sent.
+3. Retell reports `call_analyzed` to the agent's webhook URL. The engine
+   verifies `X-Retell-Signature` with `RETELL_API_KEY`
+   ([format](https://docs.retellai.com/features/secure-webhook)).
+
+Retell retries a webhook that gets no 2xx within 10 seconds, up to 3 times
+([docs](https://docs.retellai.com/features/webhook-overview)), so a 409 is
+retried like any other refusal. The docs do not give the interval, or say
+whether a retry is signed afresh. One sent with the first timestamp after 5
+minutes is refused here; reconcile then asks for the call.
+
+## Deleting the per-call LLM
+
+The per-call LLM holds the script, with the person's preferred name and
+callback number. The adapter deletes it (`DELETE /delete-retell-llm/<id>`):
+
+- at once, when Retell answers the call request with a refusal (400, 401, 402,
+  422 or 429), since no call can be using it;
+- when a signed `call_analyzed` report arrives and the webhook binds it to
+  its action (id, kind, tenant and ref all match), after the call is
+  recorded. A repeat of a bound report asks again, harmlessly. A report the
+  webhook refuses asks for nothing;
+- when reconcile finds the call over and get-call still names the LLM in
+  `metadata`.
+
+It never deletes one while the call may be live: Retell's docs do not say
+whether a running call needs it. A failed delete is logged with the id only
+(`retell LLM not deleted: llm_id=... HTTP ...`) and changes nothing else.
+
+The id to delete comes from the call's metadata, which nothing stored here
+binds. So before a delete (other than the one after a refusal, whose id was
+just created) the adapter reads the agent and refuses the LLM it runs, the
+placeholder (`... is the one the agent runs`). If the agent cannot be read
+it deletes nothing (`... the agent could not be read`). Retell also refuses
+to delete an LLM an agent still uses, but no run has seen that refusal.
+
+**What can still leave one behind:**
+
+- the LLM create timed out, answered with a body that could not be read,
+  or answered without a usable id (`retell LLM create unanswered`,
+  `... answered unreadably`, `... gave no usable id`): it may exist, and its
+  id is not known;
+- the call request failed in a way that may have dialled (a timeout, a 3xx,
+  404, 409 or 5xx, an unreadable answer, or no call id; all but a timeout
+  are logged as `retell call outcome unknown: attempt=... HTTP ...`), and
+  Retell in fact placed no call, so no report ever comes;
+- the process stopped between creating the LLM and placing the call;
+- no signed `call_analyzed` ever arrives (every retry lost or refused as
+  unverified), and reconcile cannot name the LLM because the action has no
+  stored ref or get-call no longer returns `metadata`;
+- reconcile found the call not yet over, or got a body it could not read:
+  the action goes to a person with nothing released, and no report follows;
+- the delete request failed, or the agent could not be read just before it;
+- the report of a finished call carried no `llm_id` in its metadata
+  (`retell call over with no llm_id in its metadata: call_id=...`, a
+  warning). place_call always sends one, so this means Retell changed what
+  it returns, and every call's script will stay until that is fixed;
+- the report was for a tenant that has since been purged: its action is
+  gone, so the report cannot be bound, and the body's own tenant decides
+  nothing. Making a purge delete its tenant's per-call LLMs is #1270;
+- the report was refused as unbound, for another tenant or for another
+  call's ref, including a report that came before the call's ref was stored
+  and was never retried.
+
+The sweep below lists what Retell holds, not what we know about, so each
+of these shows up in it, as long as it reads every page.
+
+**When it runs.** The operator runs the sweep after each supervised call,
+and weekly while calling is limited to allow-listed tenants
+(`DELEGATED_CALLS_TENANTS`). Nothing runs it automatically.
+
+**How to find them (the sweep).** Every per-call LLM's id is in an INFO log
+line. To list what Retell holds, with each id and its age and nothing else,
+page by page until Retell says there is no more
+([list-retell-llms](https://docs.retellai.com/api-references/list-retell-llms):
+`limit` up to 1000, `has_more`, `pagination_key`), then the total:
+
+```sh
+key=; total=0
+while :; do
+  set -- --data-urlencode 'limit=1000' --data-urlencode 'sort_order=descending'
+  [ -n "$key" ] && set -- "$@" --data-urlencode "pagination_key=$key"
+  page=$(curl -sS -G 'https://api.retellai.com/v2/list-retell-llms' "$@" \
+    -H "Authorization: Bearer $RETELL_API_KEY") \
+    || { echo "sweep: $total LLMs so far; request failed, list incomplete"; break; }
+  printf '%s\n' "$page" | jq -e '.items | type == "array"' >/dev/null 2>&1 \
+    || { echo "sweep: $total LLMs so far; unexpected answer, list incomplete"; break; }
+  printf '%s\n' "$page" | jq -r '.items[] | "\(.llm_id) \(.last_modification_timestamp)"'
+  total=$((total + $(printf '%s\n' "$page" | jq '.items | length')))
+  more=$(printf '%s\n' "$page" | jq -r 'if .has_more == true then "yes" elif .has_more == false then "no" else "unknown" end')
+  if [ "$more" = no ]; then
+    if [ "$total" -gt 0 ]; then echo "sweep: $total LLMs, every page read"
+    else echo 'sweep: 0 LLMs, not even the placeholder: wrong key or workspace, list incomplete'; fi
+    break
+  fi
+  [ "$more" = yes ] || { echo "sweep: $total LLMs so far; has_more is neither true nor false, list incomplete"; break; }
+  key=$(printf '%s\n' "$page" | jq -r '.pagination_key // empty')
+  [ -n "$key" ] || { echo "sweep: $total LLMs so far; has_more with no pagination_key, list incomplete"; break; }
+done
+```
+
+Only a run that ends with `every page read` has listed everything: that
+needs an explicit `has_more: false` and at least one LLM, since the
+placeholder is always there. Any other last line, which says
+`list incomplete`, means the list is partial. Every page asks for the same
+`sort_order`, so a `pagination_key` is never applied to another order.
+
+**One Retell workspace per environment.** Every LLM in the list except the
+agent's placeholder (`response_engine.llm_id` in get-agent) is a per-call
+LLM, and `release` protects only `RETELL_AGENT_ID`'s LLM. Both hold only if
+the workspace holds this environment's agent alone: staging and production
+sharing one would each see the other's placeholder as an old per-call LLM.
+Delete one only if it is more than a day old, so no call can be using it.
+
+## Settings
+
+| Variable | Value |
+|---|---|
+| `VOICE_PROVIDER` | `retell` |
+| `RETELL_API_KEY` | The workspace API key that carries the **webhook** badge. Retell signs webhooks with it, so it is also the verification secret. Rotating it rotates both. **If it leaks**, the holder can forge a call report for any tenant whose action id and call id they know, and can use the whole Retell API as us: place calls from our number, read any call Retell still holds, change or delete the agent. Rotate it on any suspicion, then rerun the checks below. |
+| `RETELL_AGENT_ID` | The agent created below |
+| `RETELL_FROM_NUMBER` | The Retell number calls come from, E.164 |
+| `PUBLIC_BASE_URL` | This environment's public URL. The agent's webhook must be exactly `$PUBLIC_BASE_URL/r6/actions/voice-callback/retell`. |
+
+## Create the agent (once per environment)
+
+Read the key from wherever you keep it. Never paste it into a file.
+
+```sh
+export RETELL_API_KEY=...        # the webhook-badge key
+export PUBLIC_BASE_URL=https://staging.example.test
+
+# A placeholder LLM. Each call replaces it with its own; preflight checks
+# this one too, in case a call ever ran on it.
+curl -sS -X POST https://api.retellai.com/create-retell-llm \
+  -H "Authorization: Bearer $RETELL_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"start_speaker": "user", "begin_message": "",
+       "general_prompt": "End the call.",
+       "general_tools": [{"type": "end_call", "name": "end_call",
+                          "description": "End the call."}],
+       "knowledge_base_ids": []}'
+# -> note llm_id
+
+curl -sS -X POST https://api.retellai.com/create-agent \
+  -H "Authorization: Bearer $RETELL_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"agent_name": "Delegated calls",
+       "response_engine": {"type": "retell-llm", "llm_id": "<llm_id>"},
+       "voice_id": "<a voice from list-voices>",
+       "webhook_url": "'"$PUBLIC_BASE_URL"'/r6/actions/voice-callback/retell",
+       "webhook_events": ["call_ended", "call_analyzed"],
+       "contact_memory_config": {"enable_read": false, "enable_update": false},
+       "data_storage_setting": "basic_attributes_only",
+       "opt_in_signed_url": true,
+       "signed_url_expiration_ms": 60000,
+       "max_call_duration_ms": 600000}'
+# -> note agent_id; set RETELL_AGENT_ID
+```
+
+`contact_memory_config` must be sent: an agent created by API reads contact
+memory unless told not to, and preflight refuses one that does not have both
+set to false. Do not send `handbook_config`. Retell's schema (OpenAPI
+revision 2026-12-17-a20b09a) says "An empty object enables the
+Retell-provided prompt" and "omit a handbook to disable it", and does not
+say what a config with every entry null or false does. So preflight refuses
+any `handbook_config` at all, empty or not; only an absent or null one
+passes.
+
+Leave the number with no outbound agent; calls name the agent per call.
+Inbound calls should hear a fixed message that names no one ("This line only
+places calls. Please contact your customer directly."). How to set that up
+on a Retell number with no agent is not yet checked against Retell's docs.
+
+## What preflight refuses
+
+Before every call the adapter reads the agent (`GET /get-agent/<id>?version=latest`)
+and its stored LLM (`GET /get-retell-llm/<llm_id>`). It refuses to call if:
+
+- any setting in the table above is missing;
+- the agent's response engine is not a readable Retell LLM;
+- the agent has pre- or post-session tools;
+- `data_storage_setting` is anything but `basic_attributes_only`, or
+  `opt_in_signed_url` is not `true`; unset is refused for both;
+- the agent's contact memory is not explicitly off, read and update both;
+- the agent has any `handbook_config` (even one with every entry off),
+  expressive mode or colloquial mode on, which add prompt text or rewrite
+  what is said;
+- the agent's webhook URL is not exactly this server's voice callback, or
+  its events exclude `call_analyzed`;
+- the stored LLM has a knowledge base, an MCP server, states, or any tool but
+  `end_call`;
+- the stored LLM's text is not the placeholder's: `general_prompt` exactly
+  `End the call.`, `begin_message` empty, and no `voice_prompt`. A call that
+  ever ran on it must only hang up. Preflight reads the LLM version the agent
+  runs (`response_engine.version`), since get-retell-llm defaults to the
+  latest. With no version on the engine it reads the latest, which is what
+  Retell would run; a version that is present but not an integer is refused
+  as an unreadable LLM;
+- either response lacks a field Retell's schema (revision
+  2026-12-15-fc94074) says is always returned (`agent_id`, `version`,
+  `last_modification_timestamp`; for the LLM, `llm_id` and
+  `last_modification_timestamp`).
+
+Apart from contact memory, storage and signed links, where the default is
+unsafe, an absent field reads as unset: Retell's schema makes them optional.
+Each field name is taken from Retell's OpenAPI file and SDK types, and
+`tests/fixtures/retell/documented_fields.json` records which revision.
+
+The live account also returned four fields the schema does not list: agent
+`channel`, and LLM `model`, `model_high_priority` and `model_ultrafast`
+(seen 2026-12-16, under `seen_live` in that file). None is refused. `channel`
+says what kind of agent it is, and the `model*` fields choose which language
+model runs the LLM. None adds prompt text, a tool, a knowledge base or
+stored data. If the schema later documents one of them as doing so, add it
+to preflight.
+
+`allow_user_dtmf` is `true` by default, and preflight leaves it alone. It
+lets the person who answers press keys, which reach the model as their
+input, the same as their words. It gives the agent no way to press keys: the
+agent's only tool is `end_call`.
+
+A refused call logs only `preflight_failed`. To see the reasons, run this
+where the settings are set (it reads the agent and LLM, and places nothing):
+
+```sh
+uv run python -c "from r6.actions.voice.retell import RetellVoiceProvider as R; print(*(R().preflight() or ['ok']), sep='\n')"
+```
+
+## The no-dial check (before the first supervised call)
+
+`scripts/retell_preflight_check.py` checks preflight against the real API
+without placing a call. It creates a placeholder LLM and agent as the steps
+below do, runs preflight on them, then for each refused setting creates
+another agent or LLM with only that setting turned on and checks preflight
+refuses it with the expected reason. It deletes everything it created, and
+can save the clean responses, scrubbed, as the test fixtures. It reads the
+key from the environment and prints no key and no account data: the name
+of each setting and PASS, FAIL or NOT CHECKED. A NOT CHECKED line also
+carries the HTTP status and Retell's own message, cut to 200 characters,
+which describes the body we sent. A read-back that fails is said, and fails
+a run that was asked to save fixtures.
+
+```sh
+read -rs RETELL_API_KEY && export RETELL_API_KEY
+uv run python scripts/retell_preflight_check.py --voice-id <a voice from list-voices> [--save-fixtures]
+```
+
+`--only "knowledge base,MCP server"` runs just the named cases: no clean
+check, and no fixtures saved. `--dry-run` prints every request it would
+send and sends none.
+
+Live record, 2026-12-16, voice `11labs-Marissa`. No call was placed in any
+run, and everything created was deleted.
+
+| Run | Command | Result | Created / deleted |
+|---|---|---|---|
+| 1 | all cases | 16 PASS; knowledge base and MCP server NOT CHECKED (HTTP 400) | 19 / 19 |
+| 2 | `--only "knowledge base,MCP server"` | knowledge base PASS; MCP server NOT CHECKED (HTTP 400: "MCP id cannot be empty or null") | 3 / 3 |
+| 3 | `--only "MCP server"`, with an MCP `id` | PASS | 2 / 2 |
+
+So all 17 cases the script had then, and the clean agent, passed against
+the real account. Not run live:
+
+- the cases added since, `pre-session tools` and `placeholder text`, for the
+  next permitted run;
+- refusals the script has no case for: an engine that is not `retell-llm`,
+  an LLM that cannot be read, a response missing an always-returned field,
+  a missing setting, and an empty event list;
+- preflight as it is now. After the runs it gained the placeholder-text
+  check and reads the LLM version the agent runs; both fail closed, and the
+  saved `get_retell_llm.json` shows the placeholder's text coming back as
+  the check expects.
+
+Between runs the two bodies were fixed:
+
+- the knowledge base carries one synthetic text ("Preflight check
+  placeholder."), sent as the `knowledge_base_texts` form field the
+  [create-knowledge-base](https://docs.retellai.com/api-references/create-knowledge-base)
+  cURL example uses, and is given to an LLM only once get-knowledge-base
+  says `status: complete`, as that page asks;
+- the MCP server's URL is `https://example.com/mcp`: Retell refuses one that
+  is not publicly reachable ([MCP tools](https://docs.retellai.com/build/single-multi-prompt/mcp),
+  FAQ), and `example.com` is reserved for documentation, resolves, and is
+  never contacted because no call is placed. Run 2 showed Retell also needs
+  an `id` on each MCP entry; the docs' MCP schema does not list one.
+
+It only creates, reads and deletes agents, LLMs and one knowledge base; it
+refuses any other request, so it cannot place a call.
+
+## Check on the first supervised call
+
+The docs do not settle these. Check each on a call to a number you control:
+
+- With `start_speaker: user`, the agent waits for the callee to speak, then
+  says the first message word for word. The message must say the call is
+  recorded and transcribed.
+- Voicemail gets the fixed message and nothing else. Ring out to voicemail
+  and listen to what was left.
+- The call ran the per-call LLM, not the placeholder. The call object does not
+  name the LLM, so judge by what was said: the placeholder only hangs up, so
+  the agent must ask the sealed question.
+- The transcript shows speaker roles (`agent`, `user`).
+- `call_analyzed` arrives, verifies, and carries the extraction fields and all
+  four ids in `metadata`, `llm_id` included, unchanged. The script is deleted
+  only if `llm_id` comes back: check that the per-call LLM is gone from the
+  sweep's list afterwards.
+
+- About 15 minutes later, get-call returns no transcript, recording link or
+  analysis. Note whether `call_status`, `disconnection_reason` and `metadata`
+  are still there: the docs do not list them all.
+
+Then replace the fixtures in `tests/fixtures/retell/` that are written from
+the docs (`call_analyzed.json`, `create_phone_call.json`,
+`create_retell_llm.json`) with these payloads, using made-up names and
+numbers. `get_agent.json` and `get_retell_llm.json` are already live: run 1
+of the no-dial check saved them, scrubbed.

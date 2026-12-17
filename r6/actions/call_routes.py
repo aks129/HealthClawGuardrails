@@ -17,15 +17,23 @@ rebuilt from it.
 The webhook's trust assumption: one signing secret serves every tenant,
 so the signature proves the provider sent the body, not whose call it
 was. The call was placed with {action_id, attempt_id, tenant_id} as
-metadata, and the provider returns that inside the signed body. The
+metadata (the adapter adds llm_id), and the provider returns that inside the signed body. The
 webhook finds the action by that id and its kind, requires the provider's
 ref to equal the ref stored when the call was placed, and from then on
 uses the row's tenant for every record and audit row it writes. The tenant
 in the body is only a cross-check: empty or different from the row's, the
 event is refused with a fixed detail before anything is written.
+
+The call carries the per-call script's id as well, metadata llm_id. For a
+report it has bound and that ends the call, the route asks the provider to
+delete that script before it answers (voice.release: best effort, ids only
+logged, never changes the verdict:
+test_a_failed_release_keeps_the_answer_and_the_verdict). A report it refused
+asks for nothing.
 """
 import json
 import os
+import re
 
 from flask import jsonify, request
 
@@ -39,6 +47,10 @@ from r6.actions.state import transition_action, verdict_state
 from r6.audit import add_audit_event
 
 KIND = 'delegated-call'
+#: What an action id can be. A lone surrogate or a NUL is one no database
+#: driver will look up, so it is refused as unbound before the lookup. The
+#: cap is the id column's width (String(64)): a longer id names no row.
+_ACTION_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 
 
 def _refuse(status, reason):
@@ -66,7 +78,18 @@ def voice_callback(provider):
         event = adapter.parse_event(raw)
     except ValueError:   # the protocol's malformed body; anything else is a bug
         return _refuse(400, 'malformed body')
+    response, bound = _settle(adapter, event)
+    # Only for a report bound to its action by id, kind, tenant and ref,
+    # and only once the call is over: one the route refused asks the
+    # provider for nothing (test_a_non_terminal_report_releases_nothing).
+    if bound and event.terminal:
+        voice.release(adapter, event)
+    return response
 
+
+def _settle(adapter, event):
+    """(response, whether the report was bound to its action). The one
+    place the binding rule lives: the caller releases on the flag alone."""
     # One signing secret serves every tenant, so the signature says the
     # provider sent this, not for whom. A leaked secret therefore lets
     # anyone forge an event for any tenant whose action id and provider ref
@@ -76,11 +99,11 @@ def voice_callback(provider):
     # before anything is written on the row.
     action = (ProposedAction.query.filter_by(
         id=event.metadata_action_id, kind=KIND).first()
-        if event.metadata_action_id else None)
+        if _ACTION_ID.fullmatch(event.metadata_action_id) else None)
     if action is None or not event.provider_ref:
-        return _refuse(404, 'unbound')
+        return _refuse(404, 'unbound'), False
     if event.metadata_tenant_id != action.tenant_id:
-        return _refuse(404, 'tenant mismatch')
+        return _refuse(404, 'tenant mismatch'), False
     # Bound. Read once: each commit below expires the row, and reading it
     # again would take whatever tenant it has by then.
     action_id, tenant_id = action.id, action.tenant_id
@@ -92,14 +115,15 @@ def voice_callback(provider):
                         agent_id='voice:%s' % adapter.name, outcome='failure',
                         detail='voice webhook deferred: ref not stored')
         db.session.commit()
-        return _error(409, 'Not ready')
+        return _error(409, 'Not ready'), False
     if action.external_ref != event.provider_ref:
-        return _refuse(404, 'unbound')
+        return _refuse(404, 'unbound'), False
     if not event.terminal:
         # Deliberately unaudited: a verified, bound, non-terminal event
         # (ringing, in progress) changes nothing, so it writes no row. The
         # terminal event that follows is the one audited.
-        return jsonify({'ok': True, 'note': 'non-terminal event ignored'}), 200
+        return (jsonify({'ok': True, 'note': 'non-terminal event ignored'}),
+                200), True
 
     # The record first: it is looked up under the action's lock, so a repeat
     # stores nothing. The unique action_id is the backstop, and it raises.
@@ -113,7 +137,7 @@ def voice_callback(provider):
         outcome_summary=(code if state == 'failed'
                          else json.dumps({'code': code})))
     if moved:
-        return jsonify({'ok': True, 'advanced': True}), 200
+        return (jsonify({'ok': True, 'advanced': True}), 200), True
     # The action had already left executing: a repeat, or reconcile got
     # there first. The record is kept; the state is not moved, and the
     # answer and the trail say so. A retry could not change that, so this
@@ -127,11 +151,12 @@ def voice_callback(provider):
         CallRecord.query.filter_by(
             action_id=action_id, tenant_id=tenant_id).delete()
         db.session.commit()
-        return _refuse(404, 'unbound')
+        return _refuse(404, 'unbound'), False
     status = settled.status
     add_audit_event('update', resource_type='ProposedAction',
                     resource_id=action_id, tenant_id=tenant_id,
                     agent_id='voice:%s' % adapter.name, outcome='failure',
                     detail='voice webhook not advanced; status=%s' % status)
     db.session.commit()
-    return jsonify({'ok': True, 'advanced': False, 'status': status}), 200
+    return (jsonify({'ok': True, 'advanced': False, 'status': status}),
+            200), True

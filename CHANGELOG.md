@@ -7,6 +7,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Delegated calls: a Retell AI voice adapter (`VOICE_PROVIDER=retell`), off
+  while `VOICE_PROVIDER` is unset. Runbook:
+  docs/runbooks/retell-voice-agent.md. Each call's script, held at Retell in
+  a per-call LLM, is deleted once a bound report or reconcile shows the
+  call is over (#1259); the runbook lists what can leave one behind, and
+  the sweep that finds it. Privacy policy
+  section 5 lists what a call sends to Retell and what it keeps; section 4
+  says how long we keep call transcripts. scripts/retell_preflight_check.py
+  checks preflight against the real API without placing a call.
 - Privacy policy: section 5 lists the two public provider directories a
   search can be sent to, the NPPES NPI Registry and AINPI, and what is sent.
 - Engine: the run queue's routes (`/command-center/api/runs`) and tables,

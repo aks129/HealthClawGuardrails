@@ -15,13 +15,13 @@ calls each rail's register() function directly (not via import), swallowing
 the duplicate-kind ValueError. Tests should do `_clear(); register_all()`
 to reach a known-good registry state rather than relying on import order.
 
-No rail dials a phone. 'phone-call' and 'insurance-call' took a free-text
-script to any number; their rail is gone, so neither kind has an executor
-and a confirmed one fails loud at confirm (provider_not_configured) with no
-provider request. The kinds stay proposable only because the gate's own
-tests use them as fixtures. The plan is for calls to return as a structured
-plan to a saved contact. 'delegated-call' is that kind; its rail registers
-only when VOICE_PROVIDER names a provider (see delegated_call.py).
+One rail can place a phone call: 'delegated-call', a sealed plan to a saved
+contact. It registers only when VOICE_PROVIDER is set, and it is unset by
+default (see delegated_call.py). 'phone-call' and 'insurance-call' took a
+free-text script to any number; their rail is gone, so neither kind has an
+executor and a confirmed one fails loud at confirm (provider_not_configured)
+with no provider request. Those kinds stay proposable only because the
+gate's own tests use them as fixtures.
 
 Scope note: 'form-fill' (Task 3) is registered, but its execute() is a
 skeleton: it fails loud without PUBLIC_BASE_URL and otherwise returns an
