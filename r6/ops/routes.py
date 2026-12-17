@@ -240,7 +240,11 @@ def reap():
             ProposedAction.status == 'awaiting_confirmation',
             ProposedAction.expires_at <= now).all())
 
-    for action, handler in sweep:
+    # The ids now: each commit expires every row, and reading the id of one
+    # that was purged mid-sweep raises. Such a row is an expected race with
+    # a purge, not a bug, though it is logged below with its traceback
+    # (ObjectDeletedError): its handler raises on the deleted row.
+    for action_id, action, handler in [(a.id, a, h) for a, h in sweep]:
         # Per-action containment: one bad row (provider API down, malformed
         # payload, ...) must never abort the rest of the sweep.
         try:
@@ -249,7 +253,7 @@ def reap():
                 transitions.append(outcome)
         except Exception:   # noqa: BLE001 — contain, log, keep sweeping
             logger.exception('reaper: action %s raised during sweep; '
-                             'skipping', action.id)
+                             'skipping', action_id)
             db.session.rollback()
 
     return jsonify({'swept': len(transitions),

@@ -250,6 +250,8 @@ def _register_blueprints(flask_app: Flask) -> None:
     import r6.actions.calls  # noqa: F401
     # And the signed voice webhook.
     import r6.actions.call_routes  # noqa: F401
+    # And the outcome read of a finished call.
+    import r6.actions.call_outcome  # noqa: F401
 
     flask_app.register_blueprint(actions_blueprint)
     logger.info(

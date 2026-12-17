@@ -4,7 +4,27 @@ Every webhook is signed by the fake adapter, in either of its two shapes.
 
 The mutations each test catches are the table in the description of #1249,
 which added this file. They are not listed again here, so there is one list.
+
+MUTATION, added by #1252, each run against the committed tree, then a
+test that fails under it:
+  route: id charset unchecked
+      -> test_an_action_id_longer_than_its_column_is_unbound
+  route: id charset allows anything
+      -> test_an_action_id_no_database_reads_is_unbound
+  route: ref comparison removed
+      -> test_a_ref_that_is_not_the_stored_one_changes_nothing
+  route: id cap raised past the column
+      -> test_an_action_id_longer_than_its_column_is_unbound
+  route: an unbound report counted as bound
+      -> test_a_report_the_route_will_not_bind_releases_nothing
+  route: a ref not yet stored counted as bound
+      -> test_a_report_the_route_will_not_bind_releases_nothing
+  route: another call's ref counted as bound
+      -> test_a_report_the_route_will_not_bind_releases_nothing
+  route: releases on a non-terminal report
+      -> test_a_non_terminal_report_releases_nothing
 """
+import dataclasses
 import json
 import time
 from datetime import timedelta
@@ -37,16 +57,22 @@ def _provider(monkeypatch, mode='timestamped-hmac'):
 
 @pytest.fixture
 def fake(monkeypatch):
-    return _provider(monkeypatch)
+    """`released` holds (release_ref, call records stored by then), so a
+    test sees both what was released and when."""
+    provider = _provider(monkeypatch)
+    monkeypatch.setattr(provider, 'release', lambda ref: provider.released
+                        .append((ref, CallRecord.query.count())))
+    return provider
 
 
 def _body(action_id, ref='fake_ref_1', terminal=True, disposition='human',
-          tenant=TENANT):
+          tenant=TENANT, release_ref='script_1'):
     """Indented, so its bytes are not what json.dumps of the parsed body
     would give back: verification must run over what was received."""
     return json.dumps({
         'provider_ref': ref, 'action_id': action_id, 'terminal': terminal,
         'tenant_id': tenant,
+        'release_ref': release_ref,
         'disposition': disposition,
         'turns': [['agent', 'Hi, this is an AI assistant. Open at 3pm?'],
                   ['callee', 'Yes, we are open today. ' + SENTINEL]],
@@ -479,3 +505,100 @@ def test_a_mismatched_tenant_is_refused_before_the_deferral(client, fake):
     resp = _post(client, fake, _body(action_id, tenant='voice-tenant-b'))
     assert resp.status_code == 404
     assert not AuditEventRecord.query.filter_by(resource_id=action_id).count()
+
+
+# --- what the provider still holds ----------------------------------------
+
+def test_the_script_is_released_after_the_call_is_recorded(client, fake):
+    action_id = _row(age=timedelta(minutes=1))
+    assert _post(client, fake, _body(action_id)).status_code == 200
+    assert fake.released == [('script_1', 1)]
+
+
+def test_a_non_terminal_report_releases_nothing(client, fake, monkeypatch):
+    """The route's own rule, not the adapter's: even a non-terminal event
+    that names a script is bound but asks for nothing."""
+    real_parse = fake.parse_event
+    monkeypatch.setattr(fake, 'parse_event', lambda raw: dataclasses.replace(
+        real_parse(raw), release_ref='script_1'))
+    action_id = _row(age=timedelta(minutes=1))
+    resp = _post(client, fake, _body(action_id, terminal=False))
+    assert resp.status_code == 200 and fake.released == []
+
+
+def test_a_repeated_report_releases_again(client, fake):
+    """Bound both times, so both ask: the second delete fails at the provider
+    and is logged, which is harmless."""
+    action_id = _row(age=timedelta(minutes=1))
+    _post(client, fake, _body(action_id))
+    assert _post(client, fake, _body(action_id)).status_code == 200
+    assert fake.released == [('script_1', 1)] * 2
+
+
+@pytest.mark.parametrize('case', ['unbound', 'purged', 'ref_not_stored',
+                                  'other_tenant', 'other_ref'])
+def test_a_report_the_route_will_not_bind_releases_nothing(client, fake,
+                                                            case):
+    """Signed, but the cross-checks refused it, so nothing is asked of the
+    provider on its say-so. A purged tenant's report included: the body's
+    tenant decides nothing, so its script is left for the sweep."""
+    action_id = _row(age=timedelta(minutes=1),
+                     ref='' if case == 'ref_not_stored' else 'fake_ref_1')
+    if case == 'purged':
+        ProposedAction.query.filter_by(id=action_id).delete()
+        db.session.commit()
+        _close_tenant()
+    raw = _body('no-such-action' if case == 'unbound' else action_id,
+                tenant='other' if case == 'other_tenant' else TENANT,
+                ref='fake_ref_other' if case == 'other_ref' else 'fake_ref_1')
+    resp = _post(client, fake, raw)
+    assert resp.status_code == (409 if case == 'ref_not_stored' else 404)
+    assert fake.released == []
+
+
+class _NoLookup:
+    """Stands in for ProposedAction in the route: reaching the lookup is
+    the failure."""
+    class query:   # noqa: N801 - the attribute the route reads
+        @staticmethod
+        def filter_by(**kw):
+            raise AssertionError('the action lookup was reached')
+
+
+def test_an_action_id_longer_than_its_column_is_unbound(client, fake,
+                                                        monkeypatch):
+    """The id column is String(64): a longer id is refused before the
+    lookup, so nothing here depends on what a database does with it."""
+    monkeypatch.setattr(call_routes, 'ProposedAction', _NoLookup)
+    resp = _post(client, fake, _body('a' * 65))
+    assert resp.status_code == 404 and fake.released == []
+    assert 'voice webhook rejected: unbound' in _details()
+
+
+def test_an_unsigned_report_releases_nothing(client, fake):
+    action_id = _row(age=timedelta(minutes=1))
+    resp = _post(client, fake, _body(action_id), headers={})
+    assert resp.status_code == 401 and fake.released == []
+
+
+def test_a_failed_release_keeps_the_answer_and_the_verdict(client, fake,
+                                                         monkeypatch):
+    def broken(ref):
+        raise RuntimeError('provider down')
+
+    monkeypatch.setattr(fake, 'release', broken)
+    action_id = _row(age=timedelta(minutes=1))
+    resp = _post(client, fake, _body(action_id))
+    assert resp.get_json() == {'ok': True, 'advanced': True}
+    db.session.expire_all()
+    assert db.session.get(ProposedAction, action_id).status == 'needs_review'
+
+
+@pytest.mark.parametrize('bad', ['\ud800', '\x00'])
+def test_an_action_id_no_database_reads_is_unbound(client, fake, bad):
+    """A lone surrogate made the lookup raise: a 500 for a client error."""
+    action_id = _row(age=timedelta(minutes=1))
+    resp = _post(client, fake, _body(action_id + bad))
+    assert resp.status_code == 404
+    assert 'voice webhook rejected: unbound' in _details()
+    _unchanged(action_id)

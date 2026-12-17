@@ -8,12 +8,16 @@ raw bytes and headers, and reads a call back for reconcile. Which adapter
 runs is VOICE_PROVIDER, looked up in ADAPTERS; a name not in the map is no
 provider, and the rail fails loud.
 
-The only adapter here is `fake`, which places no call. Its preflight
-refuses in production, so it can never stand in for a real call there.
+Two adapters: `retell` (voice/retell.py), the one real provider, and
+`fake`, which places no call. The fake's preflight refuses in production,
+so it can never stand in for a real call there.
 """
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Mapping, Optional, Protocol, runtime_checkable
+
+logger = logging.getLogger(__name__)
 
 #: disposition -> (end state, the fixed code ProposedAction.outcome_summary
 #: may carry). A call that connected to anything (a person, voicemail or a
@@ -49,6 +53,11 @@ class CallEvent:
     metadata_action_id: str
     terminal: bool
     disposition: str
+    #: What the provider holds for this one call and nothing else, such as a
+    #: stored copy of the script. Set only once the call is over. It is
+    #: deleted once the webhook binds the report to its action, or reconcile
+    #: names it; a report the route refuses deletes nothing.
+    release_ref: str = ''
     turns: tuple = ()          # ((role, text), ...); role is agent | callee
     extracted: dict = field(default_factory=dict)
     started_at: Optional[datetime] = None   # naive UTC
@@ -87,7 +96,11 @@ class VoiceProvider(Protocol):
         DELEGATED_CALLS_TENANTS; nothing here checks that.
         The adapter attaches it to the call and the provider must return
         it, unchanged, inside the signed webhook body; parse_event reads it
-        back into metadata_action_id and metadata_tenant_id."""
+        back into metadata_action_id and metadata_tenant_id. An adapter may
+        add its own keys, to find what it must release.
+
+        The sealed opening line tells the callee the call is recorded and
+        transcribed. An adapter that does otherwise needs another line."""
         ...
 
     def verify_webhook(self, headers: Mapping[str, str],
@@ -98,14 +111,38 @@ class VoiceProvider(Protocol):
 
     def fetch_call(self, provider_ref: str) -> Optional[CallEvent]: ...
 
+    def release(self, release_ref: str) -> None: ...
+    # deletes exactly what CallEvent.release_ref names; safe to repeat
+    # (test_a_repeated_report_releases_again, test_a_failed_release_logs_the_id_only)
+
+
+def release(adapter, event):
+    """Delete what the provider still holds for a finished call. Best
+    effort, after the call is recorded: a failure is logged without its text
+    and never changes what the call is reported as
+    (test_voice_release_never_changes_the_verdict,
+    test_a_failed_release_keeps_the_answer_and_the_verdict)."""
+    if not event.release_ref:
+        return
+    try:
+        adapter.release(event.release_ref)
+    except Exception as exc:  # noqa: BLE001 - the verdict is already stored
+        logger.error('voice release failed: provider=%s (%s)', adapter.name,
+                     type(exc).__name__)
+
 
 def _fake():
     from r6.actions.voice.fake import FakeVoiceProvider
     return FakeVoiceProvider()
 
 
+def _retell():
+    from r6.actions.voice.retell import RetellVoiceProvider
+    return RetellVoiceProvider()
+
+
 #: name -> factory. Closed: VOICE_PROVIDER names one of these or nothing.
-ADAPTERS = {'fake': _fake}
+ADAPTERS = {'fake': _fake, 'retell': _retell}
 
 
 def get_adapter(name):
