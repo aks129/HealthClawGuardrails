@@ -41,7 +41,7 @@ class FakeVoiceProvider:
         self.placed = []      # one dict of place_call kwargs per call
         self.calls = {}       # provider_ref -> CallEvent, for fetch_call
         self.fetched = []
-        self.released = []    # (release_ref, call records then stored)
+        self.released = []    # each release_ref it was asked to release
         self.transport_error = None   # set to outcome_unknown to raise
         self.next_ref = None          # set to override the ref it returns
 
@@ -131,9 +131,8 @@ class FakeVoiceProvider:
 
     def release(self, release_ref):
         """Nothing to delete: it stores nothing for a call. It notes what it
-        was asked to release, and when, so a test can see both."""
-        from r6.actions.call_records import CallRecord
-        self.released.append((release_ref, CallRecord.query.count()))
+        was asked to release, so a test can see it."""
+        self.released.append(release_ref)
 
     def fetch_call(self, provider_ref):
         self.fetched.append(provider_ref)

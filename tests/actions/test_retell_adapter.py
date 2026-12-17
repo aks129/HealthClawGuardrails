@@ -220,6 +220,18 @@ under it (one in another file is named with it):
       -> test_no_llm_id_warning_while_there_is_nothing_to_release
   no-llm_id warning logs any call id
       -> test_a_call_id_that_is_not_an_id_is_not_logged
+  preflight: empty handbook config is off
+      -> test_preflight_refuses_with_one_reason_per_branch
+  preflight: a non-integer version reads the latest
+      -> test_preflight_refuses_with_one_reason_per_branch
+  refusal log dropped: sealed text has a variable
+      -> test_each_refusal_logs_why
+  refusal log dropped: no recording notice
+      -> test_each_refusal_logs_why
+  refusal log dropped: Retell refused the call
+      -> test_each_refusal_logs_why
+  fetch: empty-string answers count as said
+      -> test_reconcile_after_deletion_goes_to_a_person
 """
 import copy
 import hashlib
@@ -397,8 +409,11 @@ def _set(http, path, **changes):
     (AGENT, 'opt_in_signed_url', None, OPEN_LINKS),
     (AGENT, 'opt_in_signed_url', False, OPEN_LINKS),
     (AGENT, 'opt_in_signed_url', 'true', OPEN_LINKS),
-    # An empty entry turns a handbook on, with Retell's own prompt.
+    # "An empty object enables the Retell-provided prompt": an empty entry,
+    # and, read the other way, an empty config.
     (AGENT, 'handbook_config', {'conversational': {}}, REWRITES),
+    (AGENT, 'handbook_config', {}, REWRITES),
+    (AGENT, 'handbook_config', False, REWRITES),
     (AGENT, 'handbook_config', 'on', REWRITES),
     (AGENT, 'enable_expressive_mode', True, REWRITES),
     (AGENT, 'enable_colloquial_model', True, REWRITES),
@@ -408,6 +423,11 @@ def _set(http, path, **changes):
      {'type': 'conversation-flow', 'llm_id': 'llm_stored'}, NO_LLM),
     (AGENT, 'response_engine', 'absent', NO_LLM),
     (AGENT, 'response_engine', 'retell-llm', NO_LLM),
+    # A version that is not an integer: no guessing which LLM runs.
+    (AGENT, 'response_engine', {'type': 'retell-llm', 'llm_id': 'llm_stored',
+                                'version': '0'}, NO_LLM),
+    (AGENT, 'response_engine', {'type': 'retell-llm', 'llm_id': 'llm_stored',
+                                'version': True}, NO_LLM),
     (LLM, 'knowledge_base_ids', ['knowledge_base_1'],
      'the agent LLM has a knowledge base attached'),
     (LLM, 'mcps', [{'name': 'mcp', 'url': BASE}], LLM_EXTRA),
@@ -731,6 +751,30 @@ def test_a_refused_call_is_classified(http, status, unknown):
     # can be using it, and stays while one might be.
     assert [s['path'] for s in http.sent[2:]] == (
         [] if unknown else ['/delete-retell-llm/llm_percall'])
+
+
+@pytest.mark.parametrize('case,line', [
+    ('variable', 'retell call not sent: sealed text has a variable: '
+                 'attempt=attempt-1'),
+    ('no notice', 'retell call not sent: no recording notice: '
+                  'attempt=attempt-1'),
+    *[(status, 'retell call refused: attempt=attempt-1 HTTP %d' % status)
+      for status in (400, 401, 402, 422, 429)]])
+def test_each_refusal_logs_why(http, caplog, case, line):
+    """A revoked key, no credit and a lost recording notice all end as a
+    provider error; the log says which, by attempt id and status only."""
+    sealed = _sealed()
+    if case == 'variable':
+        sealed['agent_prompt'] += ' {{contact_memory}}'
+    elif case == 'no notice':
+        sealed['first_message'] = 'Hi, this is an AI assistant.'
+    else:
+        http.routes[('POST', '/v2/create-phone-call')] = (
+            case, {'message': 'Sunny 412-555-0177'})
+    with pytest.raises(_ProviderTransportError):
+        retell.RetellVoiceProvider().place_call(**sealed)
+    assert caplog.messages == [line]
+    assert 'Sunny' not in caplog.text
 
 
 @pytest.mark.parametrize('error', [
@@ -1072,6 +1116,11 @@ DELETED = {
     'reason_gone': (_without('disconnection_reason'), True),
     'content_gone': (_without('call_analysis', 'transcript',
                               'transcript_object'), False),
+    'empty_string_answers_no_words': (lambda call: dict(
+        _without('transcript', 'transcript_object')(call),
+        call_analysis={'in_voicemail': False, 'custom_analysis_data': {
+            k: '' for k in call['call_analysis']['custom_analysis_data']}}),
+        False),
     'empty_answers_no_words': (lambda call: dict(
         _without('transcript', 'transcript_object')(call),
         call_analysis={'in_voicemail': None,
@@ -1240,7 +1289,7 @@ def test_only_a_finished_call_names_what_to_release():
         assert parse(json.dumps(body).encode()).release_ref == ''
 
 
-NO_LLM = 'retell call over with no llm_id in its metadata'
+NO_LLM_ID_WARNING = 'retell call over with no llm_id in its metadata'
 
 
 @pytest.mark.parametrize('metadata', [
@@ -1254,11 +1303,11 @@ def test_a_finished_call_with_no_llm_id_is_logged(http, caplog, metadata):
     body['call']['metadata'] = metadata
     body['call']['transcript_object'][0]['content'] = 'Sunny 412-555-0177'
     retell.RetellVoiceProvider().parse_event(json.dumps(body).encode())
-    assert caplog.messages == [NO_LLM + ': call_id=call_fixture']
+    assert caplog.messages == [NO_LLM_ID_WARNING + ': call_id=call_fixture']
     caplog.clear()
     http.routes[('GET', '/v2/get-call/call_fixture')] = (200, body['call'])
     retell.RetellVoiceProvider().fetch_call('call_fixture')
-    assert caplog.messages == [NO_LLM + ': call_id=call_fixture']
+    assert caplog.messages == [NO_LLM_ID_WARNING + ': call_id=call_fixture']
     assert 'Sunny' not in caplog.text
 
 
@@ -1266,7 +1315,7 @@ def test_a_call_id_that_is_not_an_id_is_not_logged(caplog):
     body = _fixture('call_analyzed.json')
     body['call'].update(metadata={}, call_id='Sunny 412-555-0177')
     retell.RetellVoiceProvider().parse_event(json.dumps(body).encode())
-    assert caplog.messages == [NO_LLM + ': call_id=(not an id)']
+    assert caplog.messages == [NO_LLM_ID_WARNING + ': call_id=(not an id)']
 
 
 def test_no_llm_id_warning_while_there_is_nothing_to_release(http, caplog):
@@ -1283,7 +1332,7 @@ def test_no_llm_id_warning_while_there_is_nothing_to_release(http, caplog):
     http.routes[('GET', '/v2/get-call/call_fixture')] = (
         status, dict(call, call_status='ongoing', metadata={}))
     retell.RetellVoiceProvider().fetch_call('call_fixture')
-    assert NO_LLM not in caplog.text
+    assert NO_LLM_ID_WARNING not in caplog.text
 
 
 def test_a_ref_cannot_change_the_path_it_is_read_from(http):

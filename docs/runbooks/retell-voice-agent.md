@@ -102,6 +102,8 @@ to delete an LLM an agent still uses, but no run has seen that refusal.
 - no signed `call_analyzed` ever arrives (every retry lost or refused as
   unverified), and reconcile cannot name the LLM because the action has no
   stored ref or get-call no longer returns `metadata`;
+- reconcile found the call not yet over, or got a body it could not read:
+  the action goes to a person with nothing released, and no report follows;
 - the delete request failed, or the agent could not be read just before it;
 - the report of a finished call carried no `llm_id` in its metadata
   (`retell call over with no llm_id in its metadata: call_id=...`, a
@@ -131,22 +133,32 @@ page by page until Retell says there is no more
 ```sh
 key=; total=0
 while :; do
-  if [ -n "$key" ]; then next="pagination_key=$key"; else next='sort_order=descending'; fi
-  page=$(curl -sS -G 'https://api.retellai.com/v2/list-retell-llms' \
-    --data-urlencode 'limit=1000' --data-urlencode "$next" \
-    -H "Authorization: Bearer $RETELL_API_KEY") || { echo 'sweep: request failed'; break; }
-  echo "$page" | jq -e '.items | type == "array"' >/dev/null \
-    || { echo 'sweep: unexpected answer, list incomplete'; break; }
+  set -- --data-urlencode 'limit=1000' --data-urlencode 'sort_order=descending'
+  [ -n "$key" ] && set -- "$@" --data-urlencode "pagination_key=$key"
+  page=$(curl -sS -G 'https://api.retellai.com/v2/list-retell-llms' "$@" \
+    -H "Authorization: Bearer $RETELL_API_KEY") \
+    || { echo "sweep: $total LLMs so far; request failed, list incomplete"; break; }
+  echo "$page" | jq -e '.items | type == "array"' >/dev/null 2>&1 \
+    || { echo "sweep: $total LLMs so far; unexpected answer, list incomplete"; break; }
   echo "$page" | jq -r '.items[] | "\(.llm_id) \(.last_modification_timestamp)"'
   total=$((total + $(echo "$page" | jq '.items | length')))
-  [ "$(echo "$page" | jq -r '.has_more')" = true ] || { echo "sweep: $total LLMs, every page read"; break; }
+  more=$(echo "$page" | jq -r 'if .has_more == true then "yes" elif .has_more == false then "no" else "unknown" end')
+  if [ "$more" = no ]; then
+    if [ "$total" -gt 0 ]; then echo "sweep: $total LLMs, every page read"
+    else echo 'sweep: 0 LLMs, not even the placeholder: wrong key or workspace, list incomplete'; fi
+    break
+  fi
+  [ "$more" = yes ] || { echo "sweep: $total LLMs so far; has_more is neither true nor false, list incomplete"; break; }
   key=$(echo "$page" | jq -r '.pagination_key // empty')
   [ -n "$key" ] || { echo "sweep: $total LLMs so far; has_more with no pagination_key, list incomplete"; break; }
 done
 ```
 
-Only a run that ends with `every page read` has listed everything; any
-other last line means the list is partial.
+Only a run that ends with `every page read` has listed everything: that
+needs an explicit `has_more: false` and at least one LLM, since the
+placeholder is always there. Any other last line, which says
+`list incomplete`, means the list is partial. Every page asks for the same
+`sort_order`, so a `pagination_key` is never applied to another order.
 
 **One Retell workspace per environment.** Every LLM in the list except the
 agent's placeholder (`response_engine.llm_id` in get-agent) is a per-call
@@ -201,8 +213,10 @@ curl -sS -X POST https://api.retellai.com/create-agent \
 
 `contact_memory_config` must be sent: an agent created by API reads contact
 memory unless told not to, and preflight refuses one that does not have both
-set to false. Do not send `handbook_config`: even an empty entry in it adds
-Retell's own prompt text.
+set to false. Do not send `handbook_config`. Retell's schema says "An empty
+object enables the Retell-provided prompt", which reads as an empty entry
+but could mean the whole config, so preflight refuses both an empty entry
+and an empty `handbook_config: {}`; only an absent one passes.
 
 Leave the number with no outbound agent; calls name the agent per call.
 Inbound calls should hear a fixed message that names no one ("This line only
@@ -220,7 +234,8 @@ and its stored LLM (`GET /get-retell-llm/<llm_id>`). It refuses to call if:
 - `data_storage_setting` is anything but `basic_attributes_only`, or
   `opt_in_signed_url` is not `true`; unset is refused for both;
 - the agent's contact memory is not explicitly off, read and update both;
-- the agent has a handbook entry, expressive mode or colloquial mode on, which
+- the agent has a handbook entry (an empty one included), an empty or
+  malformed `handbook_config`, expressive mode or colloquial mode on, which
   add prompt text or rewrite what is said;
 - the agent's webhook URL is not exactly this server's voice callback, or
   its events exclude `call_analyzed`;
@@ -230,7 +245,9 @@ and its stored LLM (`GET /get-retell-llm/<llm_id>`). It refuses to call if:
   `End the call.`, `begin_message` empty, and no `voice_prompt`. A call that
   ever ran on it must only hang up. Preflight reads the LLM version the agent
   runs (`response_engine.version`), since get-retell-llm defaults to the
-  latest;
+  latest. With no version on the engine it reads the latest, which is what
+  Retell would run; a version that is present but not an integer is refused
+  as an unreadable LLM;
 - either response lacks a field Retell's schema says is always returned
   (`agent_id`, `version`, `last_modification_timestamp`; for the LLM,
   `llm_id` and `last_modification_timestamp`).

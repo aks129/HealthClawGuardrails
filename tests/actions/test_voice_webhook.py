@@ -57,7 +57,12 @@ def _provider(monkeypatch, mode='timestamped-hmac'):
 
 @pytest.fixture
 def fake(monkeypatch):
-    return _provider(monkeypatch)
+    """`released` holds (release_ref, call records stored by then), so a
+    test sees both what was released and when."""
+    provider = _provider(monkeypatch)
+    monkeypatch.setattr(provider, 'release', lambda ref: provider.released
+                        .append((ref, CallRecord.query.count())))
+    return provider
 
 
 def _body(action_id, ref='fake_ref_1', terminal=True, disposition='human',

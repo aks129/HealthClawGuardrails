@@ -173,12 +173,17 @@ def analysis_fields(outcome_schema):
 
 def _rewrites(agent):
     """Whether the agent adds provider prompt text to a call or rewrites
-    what it says. An empty handbook entry is on: it uses Retell's prompt."""
-    books = agent.get('handbook_config') or {}
+    what it says. VoiceHandbookConfig says "An empty object enables the
+    Retell-provided prompt" and "omit a handbook to disable it". That
+    reads as an empty entry, but could be the whole config, so both an
+    empty entry and an empty config count as on. Absent is off."""
+    books = agent.get('handbook_config')
     return (agent.get('enable_expressive_mode')
             or agent.get('enable_colloquial_model')
-            or not isinstance(books, dict)
-            or any(v is not None and v is not False for v in books.values()))
+            or (books is not None
+                and (not isinstance(books, dict) or not books
+                     or any(v is not None and v is not False
+                            for v in books.values()))))
 
 
 class RetellVoiceProvider:
@@ -227,12 +232,15 @@ class RetellVoiceProvider:
             engine = engine if isinstance(engine, dict) else {}
             # The version the agent runs: get-retell-llm defaults to the
             # latest, which a pinned agent may not run.
+            # Missing, it reads the latest, as get-retell-llm does; present
+            # but not an integer, the LLM counts as unreadable.
             version = engine.get('version')
             llm = (self._get('/get-retell-llm/%s' % _part(engine['llm_id']),
                              **({'version': version}
                                 if type(version) is int else {}))
                    if engine.get('type') == 'retell-llm'
-                   and engine.get('llm_id') else None)
+                   and engine.get('llm_id')
+                   and (version is None or type(version) is int) else None)
         except _ProviderTransportError:
             return ['the agent could not be read']
         if agent is None or not _AGENT_ALWAYS <= set(agent):
@@ -294,10 +302,16 @@ class RetellVoiceProvider:
         # Retell fills {{name}} in prompts and messages from variables it
         # holds itself (contact memory among them). Sealed text never
         # carries one.
+        # Each refusal is logged with the attempt id only, so a refused
+        # call says why (test_each_refusal_logs_why).
         if any('{{' in text for text in
                (first_message, agent_prompt, voicemail_message)):
+            logger.warning('retell call not sent: sealed text has a '
+                           'variable: attempt=%s', idempotency_key)
             raise _refuse()
         if RECORDING_NOTICE not in first_message:
+            logger.warning('retell call not sent: no recording notice: '
+                           'attempt=%s', idempotency_key)
             raise _refuse()
         analysis = analysis_fields(outcome_schema)
 
@@ -353,6 +367,8 @@ class RetellVoiceProvider:
         except _ProviderTransportError:
             raise _ProviderTransportError(outcome_unknown=True) from None
         if resp.status_code in _REFUSALS:
+            logger.error('retell call refused: attempt=%s HTTP %s',
+                         idempotency_key, resp.status_code)
             self._delete(llm_id)   # just made: not the agent's own
             raise _refuse()
         if resp.status_code not in (200, 201):
@@ -460,8 +476,10 @@ class RetellVoiceProvider:
         # reason that proves nothing was ever said. Without either, the
         # content is not there yet or is already deleted, and an empty
         # record would read as a silent call.
+        # An empty string is what the analysis asks for when nothing was
+        # said, so it is not content.
         said = bool(call.get('transcript_object')) or any(
-            v is not None for v in _answers(call).values())
+            v is not None and v != '' for v in _answers(call).values())
         unconnected = verdict(_disposition(call))[0] == 'failed'
         return _event(call, terminal=over and (said or unconnected),
                       over=over)

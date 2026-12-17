@@ -17,12 +17,17 @@ rebuilt from it.
 The webhook's trust assumption: one signing secret serves every tenant,
 so the signature proves the provider sent the body, not whose call it
 was. The call was placed with {action_id, attempt_id, tenant_id} as
-metadata, and the provider returns that inside the signed body. The
+metadata (the adapter adds llm_id), and the provider returns that inside the signed body. The
 webhook finds the action by that id and its kind, requires the provider's
 ref to equal the ref stored when the call was placed, and from then on
 uses the row's tenant for every record and audit row it writes. The tenant
 in the body is only a cross-check: empty or different from the row's, the
 event is refused with a fixed detail before anything is written.
+
+The call carries the per-call script's id as well, metadata llm_id. For a
+report it has bound and that ends the call, the route asks the provider to
+delete that script before it answers (voice.release: best effort, ids only
+logged, never changes the verdict). A report it refused asks for nothing.
 """
 import json
 import os
