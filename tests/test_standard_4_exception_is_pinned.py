@@ -24,6 +24,10 @@ The second exception, signed provider webhooks, is pinned the same way at
 the end of this file: its heading, conditions 1 to 5 and no others, each
 condition's phrases, the test condition 2 names, standard 6's note, and the
 pointers in the development guide and CONTRIBUTING.md.
+
+The third exception, operator caller settings, is pinned word for word:
+its heading and opening sentence, conditions (a) to (e) and no others, the
+full text of each, and standard 6's note.
 """
 
 from __future__ import annotations
@@ -365,9 +369,88 @@ def test_the_development_guide_points_at_the_webhook_exception():
 
 
 def test_contributing_points_at_the_webhook_exception():
-    """MUTATION: restore CONTRIBUTING.md's "One written exception" -> red."""
+    """MUTATION: restore CONTRIBUTING.md's "One written exception", or
+    "Two written exceptions" -> red."""
     text = CONTRIBUTING.read_text(encoding="utf-8")
     start = text.index("- **Writes require a step-up token.**")
     bullet = _fold(text[start:text.index("\n- **", start + 1)])
-    assert "Two written exceptions to step-up" in bullet
+    assert "Three written exceptions to step-up" in bullet
     assert "for signed provider webhooks" in bullet
+
+
+# ---------------------------------------------------------------------------
+# The third exception: operator caller settings
+# ---------------------------------------------------------------------------
+
+SETTINGS_HEADING = "**Third exception: operator caller settings.**"
+# The owner's text, each condition in full: none of it may be reworded.
+SETTINGS_CONDITIONS = [
+    ("a", "it is reached only with the internal secret, and every tenant "
+          "token is refused;"),
+    ("b", "the page that calls it is owner-only, needs a sign-in and is "
+          "protected against forged requests, and the PR names the test "
+          "that proves it;"),
+    ("c", "the settings hold no health information and approve nothing; a "
+          "change applies only to calls set up afterwards, and the approval "
+          "card shows the exact words before anyone approves;"),
+    ("d", "the AI-and-recording disclosure always comes first and cannot be "
+          "edited;"),
+    ("e", "every save and every refusal is logged without the submitted "
+          "text."),
+]
+
+
+def _settings_exception() -> str:
+    block = _standard_4()
+    start = block.index(SETTINGS_HEADING)
+    return _fold(block[start:])
+
+
+def test_the_settings_exception_is_inside_standard_4():
+    """MUTATION: delete or reword the bold heading -> red."""
+    assert SETTINGS_HEADING in _standard_4()
+    assert ("Saving the caller settings may change the deployment-wide "
+            "greeting and voicemail without a step-up token and without a "
+            "tenant, only if all of these hold:") in _settings_exception()
+
+
+def test_the_settings_exception_has_exactly_five_conditions():
+    """MUTATION: add a condition (f), or delete condition (c) -> red."""
+    found = re.findall(r"\(([a-z])\) ", _settings_exception())
+    assert found == LABELS
+
+
+@pytest.mark.parametrize("label, text", SETTINGS_CONDITIONS)
+def test_each_settings_condition_is_word_for_word(label, text):
+    """MUTATION, for example: (a) drop "and every tenant token is refused";
+    (c) "approve nothing" -> "approve little"; (d) drop "cannot be edited"
+    -> red."""
+    assert "(%s) %s" % (label, text) in _settings_exception()
+
+
+def test_standard_6_carries_the_settings_note():
+    """MUTATION: delete standard 6's caller-settings note -> red."""
+    block = _fold(_item(6))
+    assert "**Exception: operator caller settings.**" in block
+    assert ("The `caller_settings` row is deployment-wide and has no tenant "
+            "column, under standard 4's third exception.") in block
+
+
+def test_the_development_guide_points_at_the_settings_exception():
+    """MUTATION: delete the third exception's bullet from
+    docs/development.md, or drop its pointer to standard 4 -> red."""
+    guide = DEVELOPMENT.read_text(encoding="utf-8")
+    start = guide.index("- A third written exception")
+    bullet = _fold(guide[start:guide.index("\n- **", start)])
+    assert "for the operator's caller settings" in bullet
+    assert "`.github/REVIEW_STANDARDS.md` standard 4" in bullet
+
+
+def test_contributing_points_at_the_settings_exception():
+    """MUTATION: drop "for the operator's caller settings" from
+    CONTRIBUTING.md's step-up bullet -> red."""
+    text = CONTRIBUTING.read_text(encoding="utf-8")
+    start = text.index("- **Writes require a step-up token.**")
+    bullet = _fold(text[start:text.index("\n- **", start + 1)])
+    assert "for the operator's caller settings" in bullet
+    assert "REVIEW_STANDARDS.md" in bullet

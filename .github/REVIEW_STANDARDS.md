@@ -135,6 +135,21 @@ review bot reads THIS file, so keep it current.)
    The PR also says what a leaked signing secret would allow, since one
    secret may serve every tenant. A reviewer checks the five against the
    diff and the tests the PR names; none is checked mechanically.
+
+   **Third exception: operator caller settings.** Saving the caller
+   settings may change the deployment-wide greeting and voicemail without
+   a step-up token and without a tenant, only if all of these hold:
+   (a) it is reached only with the internal secret, and every tenant token
+   is refused;
+   (b) the page that calls it is owner-only, needs a sign-in and is
+   protected against forged requests, and the PR names the test that
+   proves it;
+   (c) the settings hold no health information and approve nothing; a
+   change applies only to calls set up afterwards, and the approval card
+   shows the exact words before anyone approves;
+   (d) the AI-and-recording disclosure always comes first and cannot be
+   edited;
+   (e) every save and every refusal is logged without the submitted text.
 5. **`validate_step_up_token` returns `(bool, str)` — always destructure.**
    Coercing the tuple to a boolean is a silent auth bypass.
 6. **Tenant isolation:** every `R6Resource` (and sibling-table) query filters
@@ -144,6 +159,9 @@ review bot reads THIS file, so keep it current.)
    action row, and use a tenant in the signed body only as a cross-check.
    The lookup is by signed id and kind. After binding, the row's tenant is
    used for every record and audit row written.
+   **Exception: operator caller settings.** The `caller_settings` row is
+   deployment-wide and has no tenant column, under standard 4's third
+   exception.
 7. **Redaction on external read paths** — responses leaving the guardrail
    boundary use `apply_redaction` / `apply_patient_controlled_redaction`.
 8. **Clinical outputs carry disclaimers** and are decision support, never

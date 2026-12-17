@@ -102,6 +102,11 @@ Flask/DB), report builders, and a `register_*_routes` function wired in
   signed report on an action may move it to `needs_review` or `failed`
   without step-up or `X-Tenant-Id`, taking the tenant from the stored
   action, under the five conditions in standard 4 (and standard 6's note).
+- A third written exception, for the operator's caller settings: a save of
+  the deployment-wide greeting and voicemail may take the internal secret
+  alone, without step-up or a tenant, under the five conditions in
+  `.github/REVIEW_STANDARDS.md` standard 4 (and standard 6's note). The
+  disclosure and the voicemail prefix are not settings.
 - **`X-Human-Confirmed` is not a human gate.** Direct clinical FHIR writes
   answer HTTP 428 until the header is present, but the caller sets it about
   itself, so an agent that already holds a write token passes it. It is a

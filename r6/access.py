@@ -1025,8 +1025,10 @@ def audit(
     sanitizer that silently drops PHI is worse than a reviewer who sees the
     string. Composition of the detail line stays where the facts are.
 
-    ``tenant`` is None only for a refusal no tenant can be named for
-    (audit_unattributed_refusal, through _bounded_refusal_audit). The row
+    ``tenant`` is None only for an event no tenant can be named for: a
+    refusal (audit_unattributed_refusal, through _bounded_refusal_audit),
+    or a save of the deployment-wide caller settings
+    (r6/actions/caller_settings.py), which belong to no tenant. The row
     then has no tenant: the column is nullable, and the tenant-scoped audit
     reads (search and export filter by tenant_id) never return it. Every
     other caller passes the tenant whose data the event is about.

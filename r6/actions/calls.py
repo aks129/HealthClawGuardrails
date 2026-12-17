@@ -16,7 +16,17 @@ Checked here, before anything is staged:
 - the office's local time is inside the calling window;
 - the person has attested the name to use and a callback number;
 - no identity fact comes from the assistant;
-- the red-flag screen passes over every value the agent would speak.
+- the stored caller settings pass their rules and the red-flag screen (a
+  row that does not refuses every proposal with 503 calls_not_enabled and
+  the reason caller_settings_invalid: the operator's text, not the
+  caller's);
+- the red-flag screen passes over every value the caller supplied or the
+  person saved: the contact label, the stated values and the profile
+  disclosures other than numbers. A hit there is emergency_indicated.
+
+Nothing checks the operator's texts for health content beyond the red-flag
+screen, here and when they are saved. The approval card, which shows the
+opening line and voicemail verbatim, is the last control.
 
 Every refusal after the write grant leaves one AuditEvent with outcome
 'failure' and a fixed reason. These rows have no refusal budget of their
@@ -67,7 +77,7 @@ from flask import jsonify, request
 
 from models import db
 from r6.access import Scope, require_grant, require_open_tenant
-from r6.actions import errors
+from r6.actions import caller_settings, errors
 from r6.actions.contacts import DelegationContact
 from r6.actions.facts import FACT_RULES, DelegationFact
 from r6.actions.models import ProposedAction, _utcnow
@@ -321,11 +331,26 @@ def propose_call():
                         'The person has not saved the name to use on calls '
                         'and a callback number.', errors.PAYLOAD_INVALID,
                         errors=missing)
+    settings = caller_settings.current()
+    failing = caller_settings.failing_fields(settings)
+    if failing:
+        # The operator's stored text, not anything this caller sent: its
+        # rules and the red-flag screen. Nothing checks it for health
+        # content beyond that screen; the approval card is the last
+        # control. Names only in the log, never the text.
+        logger.error('stored caller settings fail the render check: %s',
+                     ','.join(failing))
+        return _refused(tenant, 'caller_settings_invalid', 503,
+                        'Calls cannot be prepared until the caller '
+                        'settings are fixed.', errors.CALLS_NOT_ENABLED)
     try:
         script = render_call_script(
             playbook, contact_label=contact.label,
             callee_kind=contact.callee_kind,
-            facts={k: f.value for k, f in facts.items()}, stated=stated)
+            facts={k: f.value for k, f in facts.items()}, stated=stated,
+            # Read here and nowhere later: the words are sealed with the
+            # plan, so a settings change never reaches a proposed call.
+            **settings)
     except RenderError:
         # The message names caller-supplied keys; it stays off the wire.
         return _refused(tenant, 'not_renderable', 422,
@@ -335,6 +360,9 @@ def propose_call():
     # The red-flag floor, over every value the agent would speak. Numbers
     # are left out: they passed a digits-only rule, and '911' inside one is
     # not an emergency.
+    # The operator's greeting and voicemail are not here: the stored-settings
+    # check above screened them, so a hit in them is the operator's, not an
+    # emergency in this caller's request.
     spoken = [contact.label] + list(stated.values()) + [
         d.value for d in script.disclosures
         if not _is_number(playbook, d.slot)]

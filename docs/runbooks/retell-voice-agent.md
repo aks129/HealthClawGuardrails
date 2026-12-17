@@ -52,7 +52,8 @@ the script until it is deleted.
    The first message must say the call is recorded, or nothing is sent.
 2. It then calls `POST /v2/create-phone-call` with the configured agent
    (`override_agent_id`) and the new LLM as its response engine, the call's
-   time limit, the fixed voicemail message and the extraction fields. The
+   time limit, the sealed voicemail message (the fixed AI prefix, then the
+   operator's saved text or the default) and the extraction fields. The
    action, attempt and tenant ids, and the LLM's id, travel as `metadata`.
    No dynamic variables are sent.
 3. Retell reports `call_analyzed` to the agent's webhook URL. The engine
@@ -348,9 +349,10 @@ The docs do not settle these. Check each on a call to a number you control:
 
 - With `start_speaker: user`, the agent waits for the callee to speak, then
   says the first message word for word. The message must say the call is
-  recorded and transcribed.
-- Voicemail gets the fixed message and nothing else. Ring out to voicemail
-  and listen to what was left.
+  recorded and transcribed. The greeting after that disclosure is the
+  operator's caller setting when one is saved, as shown on the approval card.
+- Voicemail gets the plan's voicemail message, as shown on the approval card,
+  and nothing else. Ring out to voicemail and listen to what was left.
 - The call ran the per-call LLM, not the placeholder. The call object does not
   name the LLM, so judge by what was said: the placeholder only hangs up, so
   the agent must ask the sealed question.
