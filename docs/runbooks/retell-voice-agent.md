@@ -237,6 +237,21 @@ report reaches this server, `data_storage_setting`
 Read the number back: `inbound_agents` holds one entry and `outbound_agents`
 is still unset.
 
+Read back on 2026-12-21, against the API as it was that day: the number's
+`inbound_agents` held one entry, the new agent; `outbound_agents` was unset;
+the agent had no `webhook_url` and `webhook_events` was `[]`. Not verified:
+whether `[]` means no events at all, or falls back to an account-level
+webhook. If the account has one, check it before relying on this.
+
+Nothing checks this line on its own. Preflight reads the outbound agent, not
+the number, so a callback line with no inbound agent goes unnoticed (#1275).
+Read the number back after any change to it.
+
+Deploy order: set `DELEGATED_CALLS_SERVICE_NAME` and
+`DELEGATED_CALLS_SERVICE_CALLBACK` before, or with, the release that ships a
+service-identified playbook. Until both are set and valid, every call with
+that playbook is refused as `service_identity_unset` (503).
+
 ## What preflight refuses
 
 Before every call the adapter reads the agent (`GET /get-agent/<id>?version=latest`)
