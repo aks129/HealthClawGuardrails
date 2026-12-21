@@ -83,8 +83,9 @@ Until `VALID_KINDS` is derived from the registry, add the new kind to
 
 One kind is the exception: `/r6/actions/propose` refuses `delegated-call`.
 Only `POST /r6/actions/calls/propose` builds one, from a playbook, a saved
-contact and the person's attested details, so no caller supplies the
-script.
+contact and either the person's attested details or, for a playbook with
+`"identifies": "service"`, the operator's service name and calling line, so
+no caller supplies the script.
 
 ## Confirm-To-Execute Lifecycle
 

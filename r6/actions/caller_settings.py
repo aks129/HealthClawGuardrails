@@ -5,6 +5,11 @@ the fixed disclosure, and the voicemail text left after the fixed voicemail
 prefix. No row means the shipped texts, so nothing changes until someone
 saves.
 
+The greeting applies only to person-identified playbooks. A playbook with
+"identifies": "service" (office-info is one) opens with a fixed line that
+names the operator's service, so a saved greeting changes nothing it says.
+The voicemail applies to both.
+
 The disclosure (the AI assistant line and the recording notice), the
 voicemail prefix (the AI assistant line) and the call rules are not
 settings. They are shown read-only, from the code constants in
@@ -336,7 +341,9 @@ def read_caller_settings():
 @admin_blueprint.route('/caller-settings/preview', methods=['POST'])
 def preview_caller_settings():
     """The opening line and voicemail these settings would give, with
-    synthetic sample values. Stores nothing."""
+    synthetic sample values. Stores nothing. The opening is the one a
+    person-identified call speaks; a service-identified call ignores the
+    greeting."""
     refusal = _gate()
     if refusal is not None:
         return refusal

@@ -295,7 +295,9 @@ def _service_line(service, first_message, agent_prompt):
             and isinstance(agent_prompt, str)):
         return None
     m = re.fullmatch(r'\+1([0-9]{3})([0-9]{3})([0-9]{4})', callback)
-    if (m is None or ('calling from %s' % name) not in first_message
+    if (m is None
+            or ('calling from %s with a quick question.' % name)
+            not in first_message
             or ('"%s"' % '-'.join(m.groups())) not in agent_prompt):
         return None
     return {'name': name, 'number': _grouped(callback)}

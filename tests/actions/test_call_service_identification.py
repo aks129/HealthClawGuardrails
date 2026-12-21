@@ -23,6 +23,7 @@ from r6.actions.playbooks import (PLAYBOOK_DIR, PlaybookError, load_all,
 from r6.actions.playbooks.render import (CALL_RULES, DISCLOSURE,
                                          VOICEMAIL_MESSAGE, RenderError,
                                          render_call_script)
+from r6.actions.rails import delegated_call
 from r6.actions.registry import ExecutionResult
 from r6.actions.review import _call_card, _service_line
 from r6.models import AuditEventRecord
@@ -331,6 +332,8 @@ def test_an_approved_call_places_the_service_words(client, app, tenant_id,
     sealed = json.dumps(placed)
     for value in (SENTINEL_NAME, SENTINEL_CALLBACK, '412-555-0123'):
         assert value not in sealed
+    # The stub accepts anything; the real rail must accept this plan too.
+    assert delegated_call.DelegatedCallExecutor().validate(placed) == []
 
 
 # --- The card reads the sealed words ----------------------------------------
@@ -351,6 +354,8 @@ def test_the_card_line_comes_from_the_sealed_words():
     (dict(SERVICE, callback='+14125550198'), OPENING, PROMPT),
     (dict(SERVICE, name='Another Service'), OPENING, PROMPT),
     (dict(SERVICE, name=''), OPENING, PROMPT),
+    # A prefix of the spoken name is not the spoken name.
+    (dict(SERVICE, name='Example Call'), OPENING, PROMPT),
     (dict(SERVICE, name='   '), OPENING, PROMPT),
     (None, OPENING, PROMPT),
     ({'name': SERVICE_NAME}, OPENING, PROMPT),
