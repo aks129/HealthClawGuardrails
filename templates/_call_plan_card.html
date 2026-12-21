@@ -43,6 +43,10 @@
       The caller names {{ call.service.name }} and gives
       {{ call.service.number }} as the number to call back.
     </p>
+    {% elif call.service_unconfirmed %}
+    <p id="service-unconfirmed">This plan says the caller names a service,
+      but its words do not show which. Read the instructions below before
+      approving.</p>
     {% endif %}
 
     <p class="fw-bold mb-2">What the assistant may agree to</p>

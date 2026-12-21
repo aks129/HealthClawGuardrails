@@ -8,6 +8,7 @@ person approves, so these tests pin them whole.
 """
 import html
 import json
+import types
 from datetime import datetime, timezone
 
 import pytest
@@ -23,7 +24,7 @@ from r6.actions.playbooks.render import (CALL_RULES, DISCLOSURE,
                                          VOICEMAIL_MESSAGE, RenderError,
                                          render_call_script)
 from r6.actions.registry import ExecutionResult
-from r6.actions.review import _service_line
+from r6.actions.review import _call_card, _service_line
 from r6.models import AuditEventRecord
 from tests.actions.conftest import SERVICE_CALLBACK, SERVICE_NAME
 from tests.approval_helpers import approval_headers
@@ -349,6 +350,8 @@ def test_the_card_line_comes_from_the_sealed_words():
     (SERVICE, OPENING, PROMPT.replace('0199', '0198')),
     (dict(SERVICE, callback='+14125550198'), OPENING, PROMPT),
     (dict(SERVICE, name='Another Service'), OPENING, PROMPT),
+    (dict(SERVICE, name=''), OPENING, PROMPT),
+    (dict(SERVICE, name='   '), OPENING, PROMPT),
     (None, OPENING, PROMPT),
     ({'name': SERVICE_NAME}, OPENING, PROMPT),
     (dict(SERVICE, callback='4125550199'), OPENING, PROMPT),
@@ -358,3 +361,35 @@ def test_the_card_line_comes_from_the_sealed_words():
 def test_a_card_line_the_words_do_not_bear_out_is_not_shown(service, first,
                                                             prompt):
     assert _service_line(service, first, prompt) is None
+
+
+def test_the_card_says_when_the_words_do_not_show_the_service(
+        client, app, tenant_id, auth_headers):
+    """A plan with a service its words do not bear out: the card says so
+    instead of staying silent about who the caller names."""
+    resp = _propose(client, auth_headers, _seed(app, tenant_id, True))
+    action_id = resp.get_json()['id']
+    resp = client.post('/r6/actions/%s/commit' % action_id,
+                       headers=auth_headers)
+    assert resp.status_code == 202, resp.get_data(as_text=True)
+    with app.app_context():
+        row = db.session.get(ProposedAction, action_id)
+        row.payload_json = json.dumps(dict(
+            row.payload, first_message=OPENING.replace(
+                'Example Call Service', 'Another Service')))
+        db.session.commit()
+    resp = client.get('/r6/actions/%s/review' % action_id,
+                      headers=dict(auth_headers,
+                                   **{'X-Internal-Secret': SECRET}))
+    assert resp.status_code == 200
+    page = resp.get_data(as_text=True)
+    assert 'id="service-unconfirmed"' in page
+    assert 'id="service-identification"' not in page
+
+
+def test_a_person_plan_shows_no_service_line_or_warning(app):
+    plan = {'first_message': OPENING, 'agent_prompt': PROMPT}
+    with app.app_context():
+        card = _call_card(types.SimpleNamespace(payload=plan,
+                                                expires_at=None))
+    assert card['service'] is None and card['service_unconfirmed'] is False

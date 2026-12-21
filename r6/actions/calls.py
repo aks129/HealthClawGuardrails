@@ -374,8 +374,8 @@ def propose_call():
     else:
         facts = {f.key: f for f in DelegationFact.query.filter_by(
             tenant_id=tenant.id).all()}
-    missing = [k for k in PREAMBLE_FACTS
-               if service is None and k not in facts]
+    missing = ([k for k in PREAMBLE_FACTS if k not in facts]
+               if playbook.identifies == 'person' else [])
     if missing:
         return _refused(tenant, 'facts_missing', 422,
                         'The person has not saved the name to use on calls '

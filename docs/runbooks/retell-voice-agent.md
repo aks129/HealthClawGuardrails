@@ -68,8 +68,10 @@ minutes is refused here; reconcile then asks for the call.
 
 ## Deleting the per-call LLM
 
-The per-call LLM holds the script, with the person's preferred name and
-callback number. The adapter deletes it (`DELETE /delete-retell-llm/<id>`):
+The per-call LLM holds the script. On a person-identified call that
+includes the person's preferred name and callback number; a
+service-identified call holds the service's name and calling line instead.
+The adapter deletes it (`DELETE /delete-retell-llm/<id>`):
 
 - at once, when Retell answers the call request with a refusal (400, 401, 402,
   422 or 429), since no call can be using it;
@@ -228,8 +230,8 @@ Give the number an inbound agent that plays one fixed message naming no one
 and hangs up. A simple-question call gives this line as the number to call
 back (`DELEGATED_CALLS_SERVICE_CALLBACK`), so it must answer. Make a separate
 LLM and agent for it: `start_speaker` `agent`, the message as
-`begin_message`, only the `end_call` tool, `webhook_events: []` so no call
-report reaches this server, `data_storage_setting`
+`begin_message`, only the `end_call` tool, `webhook_events: []`, meant so that no
+call report reaches this server (see the caveat below), `data_storage_setting`
 `basic_attributes_only`, contact memory off, `end_call_after_silence_ms`
 10000 and `max_call_duration_ms` 60000. Then attach it with
 `PATCH /update-phone-number/<number>` and
