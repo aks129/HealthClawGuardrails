@@ -24,8 +24,11 @@ tree, bytecode purged, each replacement asserted to apply once):
   card line matches a name prefix      -> ..._the_words_do_not_bear_out_is_not_shown
   card warning never shown             -> ..._when_the_words_do_not_show_the_service
   rail refuses a service plan          -> ..._approved_call_places_the_service_words
-Two more, on the person path, are in test_delegated_call_builder.py's run:
+Two more, on the person path, are in test_delegated_call_builder.py's list:
 a wrong party given a number, and a person plan sealing a service key.
+The sealed-at-propose pin in ..._approved_call_places_the_service_words has
+no mutation to report: nothing reads the service settings after propose, so
+breaking it would mean adding code, not removing it.
 
 office-info ships this way. The opening and closing below are the owner-
 approved words (2026-12-21); a change to them is a change to what the
@@ -357,7 +360,7 @@ def test_an_approved_call_places_the_service_words(client, app, tenant_id,
     monkeypatch.setenv('DELEGATED_CALLS_SERVICE_CALLBACK', '+14125550188')
     resp = client.post('/r6/actions/%s/confirm' % action_id, json={},
                        headers=approval_headers(app, auth_headers, action_id))
-    assert resp.status_code in (200, 202), resp.get_data(as_text=True)
+    assert resp.status_code == 200, resp.get_data(as_text=True)
     assert len(stub.placed) == 1
     placed = stub.placed[0]
     assert placed['first_message'] == OPENING

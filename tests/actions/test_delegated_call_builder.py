@@ -42,6 +42,8 @@ both ..._no_executor_is_registered_for_the_kind and
   put each quote before its field            -> ..._every_playbook_has_one_outcome_list
   render's own field list, engine fields dropped -> test_call_playbooks
                                                 ..._add_the_engine_owned_ones
+  wrong party given a number (person path)   -> ..._builds_and_seals_the_plan
+  person plan seals a service key            -> ..._builds_and_seals_the_plan
 
 The two time-zone mutations above read the window in the server's zone and
 in UTC. On a host whose zone is UTC they are the same mutation.
