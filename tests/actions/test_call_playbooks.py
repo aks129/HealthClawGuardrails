@@ -62,6 +62,7 @@ def test_every_shipped_playbook_loads_and_office_info_is_one():
     books = load_all()
     assert 'office-info' in books
     book = books['office-info']
+    # Version 2: office-info gained "identifies" (service identification).
     assert book.version == 2
     assert book.identifies == 'service'
     assert set(book.slots) == {'topic'}

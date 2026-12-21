@@ -2,7 +2,10 @@
 
 The assistant passes a playbook id, a saved contact id and enum choices. The
 engine builds the plan from the person's saved contact and attested facts,
-renders the script once and seals it. Synthetic data only.
+renders the script once and seals it. Synthetic data only. These tests run
+against a person-identified copy of office-info, which ships
+service-identified (tests/call_playbook_helpers.py); the service path is in
+test_call_service_identification.py.
 
 MUTATIONS, each caught by the test named beside it:
   remove the /propose refusal for the kind   -> ..._generic_propose_refuses_the_kind
@@ -127,6 +130,7 @@ def test_builds_and_seals_the_plan(client, app, tenant_id, auth_headers):
         detail = ' '.join(r.detail or '' for r in AuditEventRecord.query
                           .filter_by(tenant_id=tenant_id).all())
     assert plan['contact']['phone_e164'] == NUMBER
+    # Version 2: office-info gained "identifies" (service identification).
     assert plan['playbook'] == {'id': 'office-info', 'version': 2}
     assert [d['slot'] for d in plan['disclosures']] == [
         'preferred_name', 'callback_phone', 'topic']

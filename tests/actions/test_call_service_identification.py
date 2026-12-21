@@ -2,6 +2,31 @@
 operator's service and gives its calling line, and names no one and gives
 none of the person's details.
 
+MUTATIONS, each caught by the tests named beside it (run against a committed
+tree, bytecode purged, each replacement asserted to apply once):
+  loader allows commitments            -> ..._a_service_call_agrees_to_nothing
+  loader allows any slot               -> ..._takes_only_stated_enum_slots
+  loader default flips to service      -> ..._without_the_key_names_the_person
+  loader skips the identifies check    -> ..._an_unknown_identifies_is_refused
+  render skips the service name rule   -> ..._missing_or_bad_service_is_not_renderable
+  render skips the callback rule       -> ..._missing_or_bad_service_is_not_renderable
+  service call drops saved voicemail   -> ..._saved_voicemail_applies_to_a_service_call
+  service call speaks saved greeting   -> ..._opening_is_the_approved_line,
+                                          ..._greeting_setting_does_not_apply
+  closing says the person              -> ..._names_the_service_and_gives_its_number_twice
+  wrong party gets no number           -> ..._names_the_service_and_gives_its_number_twice
+  propose demands facts                -> ..._a_call_stages_whatever_the_person_saved
+  propose skips the service check      -> ..._without_a_valid_service_nothing_stages
+  service path reads the facts         -> ..._the_service_path_never_queries_facts
+  service name not red-flag screened   -> ..._red_flag_service_name_is_the_operators_to_fix
+  card drops the service line          -> ..._the_card_says_who_the_caller_names
+  card line taken on faith             -> ..._the_words_do_not_bear_out_is_not_shown
+  card line matches a name prefix      -> ..._the_words_do_not_bear_out_is_not_shown
+  card warning never shown             -> ..._when_the_words_do_not_show_the_service
+  rail refuses a service plan          -> ..._approved_call_places_the_service_words
+Two more, on the person path, are in test_delegated_call_builder.py's run:
+a wrong party given a number, and a person plan sealing a service key.
+
 office-info ships this way. The opening and closing below are the owner-
 approved words (2026-12-21); a change to them is a change to what the
 person approves, so these tests pin them whole.
@@ -326,6 +351,10 @@ def test_an_approved_call_places_the_service_words(client, app, tenant_id,
     resp = client.post('/r6/actions/%s/commit' % action_id,
                        headers=auth_headers)
     assert resp.status_code == 202, resp.get_data(as_text=True)
+    # The words are sealed at propose: a setting changed before the Approve
+    # does not reach this call.
+    monkeypatch.setenv('DELEGATED_CALLS_SERVICE_NAME', 'Changed Service')
+    monkeypatch.setenv('DELEGATED_CALLS_SERVICE_CALLBACK', '+14125550188')
     resp = client.post('/r6/actions/%s/confirm' % action_id, json={},
                        headers=approval_headers(app, auth_headers, action_id))
     assert resp.status_code in (200, 202), resp.get_data(as_text=True)
