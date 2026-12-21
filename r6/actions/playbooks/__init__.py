@@ -49,8 +49,15 @@ IDENTITY_WORDS = frozenset((
 IDENTITY_FRAGMENTS = ('birth', 'bday', 'dob', 'name', 'mrn', 'ssn',
                       'medicare', 'medicaid', 'member', 'subscriber',
                       'insur', 'payer', 'policy', 'account')
-#: Facts every call carries, whatever the playbook. Not slots.
+#: Facts every person-identified call carries, whatever the playbook. Not
+#: slots, and no playbook may declare one.
 PREAMBLE_FACTS = ('preferred_name', 'callback_phone')
+#: Who a call says is calling. 'person' (the default) names the person and
+#: gives their callback number from PREAMBLE_FACTS. 'service' names the
+#: operator's service and gives its calling line instead, and says nothing
+#: about the person: such a playbook may hold only enum slots the assistant
+#: states (a choice from the playbook's own list) and no commitments.
+IDENTIFIES = ('person', 'service')
 CALLEE_KINDS = ('clinic', 'dentist', 'pharmacy', 'other')
 OUTCOME_TYPES = ('enum', 'datetime', 'bool')
 #: Outcome fields the engine appends to every call: name -> (type, enum
@@ -111,6 +118,7 @@ class Playbook:
     request_template: str
     outcome: Mapping[str, str]  # field -> type, in declared order
     outcome_values: Mapping[str, tuple[str, ...]]  # enum field -> values
+    identifies: str = 'person'
 
 
 def _fail(where, why):
@@ -275,7 +283,7 @@ def parse_playbook(raw, expected_id):
     """Validate one decoded playbook against the closed schema."""
     _keys(raw, expected_id, ('id', 'version', 'title', 'callee_kinds',
                              'slots', 'commitments', 'request_template',
-                             'outcome'), ('require_any',))
+                             'outcome'), ('require_any', 'identifies'))
     if not isinstance(raw['id'], str) or not _ID.fullmatch(raw['id']):
         _fail('id', 'must match %s' % _ID.pattern)
     if raw['id'] != expected_id:
@@ -301,6 +309,19 @@ def parse_playbook(raw, expected_id):
         commitments.append(Commitment(_name(c['id'], where),
                                       _text(c['label'], where, 60),
                                       _text(c['rule'], where, 200)))
+    identifies = raw.get('identifies', 'person')
+    if identifies not in IDENTIFIES:
+        _fail('identifies', 'must be one of %s' % ','.join(IDENTIFIES))
+    if identifies == 'service':
+        # Nothing about the person: no profile or record value, no stated
+        # value of its own, and nothing agreed in their name.
+        for slot in slots.values():
+            if slot.type != 'enum' or slot.sources != ('stated',):
+                _fail('slots.%s' % slot.name, 'a service-identified call '
+                      'takes only enum slots the assistant states')
+        if commitments:
+            _fail('commitments', 'a service-identified call agrees to '
+                  'nothing')
     template = raw['request_template']
     for name in placeholders(template):
         # A placeholder must always have a value to fill it.
@@ -309,7 +330,8 @@ def parse_playbook(raw, expected_id):
                   '{%s} is not a declared, required slot' % name)
     return Playbook(raw['id'], version, _text(raw['title'], 'title', 80),
                     kinds, MappingProxyType(slots), tuple(groups),
-                    tuple(commitments), template, *_outcome(raw['outcome']))
+                    tuple(commitments), template, *_outcome(raw['outcome']),
+                    identifies=identifies)
 
 
 def _no_duplicates(pairs):

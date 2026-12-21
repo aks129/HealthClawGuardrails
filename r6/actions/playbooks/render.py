@@ -140,6 +140,11 @@ if not OPENING.endswith(' ' + DEFAULT_GREETING_BODY):
     raise RuntimeError('OPENING must end with the default greeting')
 #: The AI disclosure and the recording notice. Always first; fixed.
 DISCLOSURE = OPENING[:-len(DEFAULT_GREETING_BODY) - 1]
+#: The greeting of a service-identified call (a playbook with "identifies":
+#: "service"). Fixed, not a caller setting: the setting must name the
+#: person, and this call names no one but the operator's service.
+SERVICE_GREETING = ("I'm calling from {service} with a quick question. "
+                    'Am I speaking with {label}?')
 #: The voicemail as shipped after its prefix, and the one used while
 #: nothing is saved.
 DEFAULT_VOICEMAIL_BODY = 'Sorry we missed you. Goodbye.'
@@ -276,6 +281,13 @@ def opening_line(greeting_body, *, name, label):
     return DISCLOSURE + ' ' + _fill(greeting, {'name': name, 'label': label})
 
 
+def service_identity(name, callback):
+    """(name, callback spoken in groups) for the operator's service, or
+    RenderError. The name is held to the contact-label rule, so it cannot
+    carry a phone number or a brace; the callback to the callback rule."""
+    return _check(name, _is_label, 'service_name'), _phone(callback)
+
+
 class RenderError(ValueError):
     """An input the script cannot be built from. Nothing is rendered."""
 
@@ -389,7 +401,9 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
                        stated: Mapping[str, str] | None = None,
                        record: Mapping[str, str] | None = None,
                        greeting_body: str = DEFAULT_GREETING_BODY,
-                       voicemail_message: str = DEFAULT_VOICEMAIL_BODY
+                       voicemail_message: str = DEFAULT_VOICEMAIL_BODY,
+                       service_name: str | None = None,
+                       service_callback: str | None = None
                        ) -> CallScript:
     """The script for one call.
 
@@ -402,20 +416,41 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
     the builder at propose only; the defaults are the shipped texts.
     voicemail_message is the text after VOICEMAIL_PREFIX; the script's
     voicemail_message is the whole line.
+
+    A service-identified playbook reads no fact and ignores greeting_body:
+    the call names service_name and gives service_callback, the
+    operator's, and says nothing about the person.
     """
     stated, record = stated or {}, record or {}
     if callee_kind not in playbook.callee_kinds:
         raise RenderError('%s does not call a %s' % (playbook.id, callee_kind))
     label = _check(contact_label, _is_label, 'contact_label')
-    name = _check(facts.get('preferred_name'), _is_name, 'preferred_name')
-    callback = _phone(facts.get('callback_phone'))
-    slots = _slot_values(playbook, facts, stated, record)
-    disclosures = [Disclosure('preferred_name', 'Name used on the call', name,
-                              'profile'),
-                   Disclosure('callback_phone', 'Callback number', callback,
-                              'profile')] + [d for d, _ in slots]
-
-    first = opening_line(greeting_body, name=name, label=label)
+    if playbook.identifies == 'service':
+        service, callback = service_identity(service_name, service_callback)
+        # No fact is passed on, so none can reach the script.
+        slots = _slot_values(playbook, {}, stated, record)
+        disclosures = [d for d, _ in slots]
+        first = DISCLOSURE + ' ' + _fill(SERVICE_GREETING,
+                                         {'service': service, 'label': label})
+        caller = '- Calling from: "%s"' % service
+        wrong_party = ('apologize, give the callback number below, say '
+                       'goodbye and end the call.')
+        closing = ('Say that they can reach the service named in the call '
+                   'details at the callback number below.')
+    else:
+        name = _check(facts.get('preferred_name'), _is_name,
+                      'preferred_name')
+        callback = _phone(facts.get('callback_phone'))
+        slots = _slot_values(playbook, facts, stated, record)
+        disclosures = [Disclosure('preferred_name', 'Name used on the call',
+                                  name, 'profile'),
+                       Disclosure('callback_phone', 'Callback number',
+                                  callback, 'profile')] + [d for d, _ in slots]
+        first = opening_line(greeting_body, name=name, label=label)
+        caller = '- Calling for: "%s"' % name
+        wrong_party = 'apologize, say goodbye and end the call.'
+        closing = ('Say that the person named in the call details can be '
+                   'reached at the callback number below.')
     voicemail = voicemail_line(voicemail_message)
     request = _fill(playbook.request_template,
                     {d.slot: spoken for d, spoken in slots})
@@ -427,17 +462,15 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
         or 'Nothing. Only ask and listen.'
     prompt = '\n\n'.join((
         CALL_RULES,
-        '%s\n- Business: "%s"\n- Calling for: "%s"'
-        % (DETAILS_HEADER, label, name),
+        '%s\n- Business: "%s"\n%s' % (DETAILS_HEADER, label, caller),
         'Step 1, verify. Wait for the answer to the opening line. Go on only '
         'if a person confirms this is the business in the call details. If '
-        'not, apologize, say goodbye and end the call.',
+        'not, ' + wrong_party,
         'Step 2, only after step 1. Ask: ' + request,
         'Facts you may share, only after step 1:\n' + facts_block,
         'You may agree to:\n' + agree,
-        'Step 3, closing. Say that the person named in the call details can '
-        'be reached at the callback number below. Then thank them, say '
-        'goodbye and end the call.\n- Callback number: "%s"' % callback,
+        'Step 3, closing. ' + closing + ' Then thank them, say goodbye and '
+        'end the call.\n- Callback number: "%s"' % callback,
     ))
     return CallScript(
         playbook.id, playbook.version, first, prompt,

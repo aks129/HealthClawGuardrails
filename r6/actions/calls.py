@@ -83,7 +83,8 @@ from r6.actions.facts import FACT_RULES, DelegationFact
 from r6.actions.models import ProposedAction, _utcnow
 from r6.actions.playbooks import (IDENTITY_TYPES, PREAMBLE_FACTS, load_all,
                                   outcome_field_names, outcome_schema)
-from r6.actions.playbooks.render import RenderError, render_call_script
+from r6.actions.playbooks.render import (RenderError, render_call_script,
+                                         service_identity)
 from r6.actions.routes import (_emergency_refusal_or_none, _error,
                                _tenant_or_none, actions_blueprint,
                                cap_from_env)
@@ -216,6 +217,19 @@ def _parsed_body():
     return body, None
 
 
+def _service_or_none():
+    """(name, callback) the operator set for service-identified calls, as
+    stored, or None when either is unset or fails the render rule. Read at
+    propose only: the words are sealed with the plan."""
+    name = os.environ.get('DELEGATED_CALLS_SERVICE_NAME', '').strip()
+    callback = os.environ.get('DELEGATED_CALLS_SERVICE_CALLBACK', '').strip()
+    try:
+        service_identity(name, callback)
+    except RenderError:
+        return None
+    return name, callback
+
+
 def _identity_from_assistant(playbook, stated):
     """The stated keys that name an identity fact. Only the person's own
     attestation supplies those, never the assistant."""
@@ -229,7 +243,7 @@ def _is_number(playbook, slot):
         slot in playbook.slots and playbook.slots[slot].type == 'phone')
 
 
-def _plan(playbook, contact, facts, script):
+def _plan(playbook, contact, facts, script, service=None):
     schema = outcome_schema(playbook)
     disclosures = []
     for d in script.disclosures:
@@ -241,7 +255,7 @@ def _plan(playbook, contact, facts, script):
             item['value'] = facts[d.slot].value
             item['attested_at'] = facts[d.slot].attested_at.isoformat()
         disclosures.append(item)
-    return {
+    plan = {
         'plan_version': PLAN_VERSION,
         'playbook': {'id': playbook.id, 'version': playbook.version},
         'contact': {'id': contact.id, 'label': contact.label,
@@ -263,6 +277,12 @@ def _plan(playbook, contact, facts, script):
         'voicemail_message': script.voicemail_message,
         'limits': {'max_duration_s': MAX_DURATION_S},
     }
+    if service:
+        # Who the call says is calling, when it is not the person: the
+        # card shows it. Operator values, never the person's. Absent on a
+        # person-identified plan, so those plans are unchanged.
+        plan['service'] = {'name': service[0], 'callback': service[1]}
+    return plan
 
 
 @actions_blueprint.route('/calls/propose', methods=['POST'])
@@ -323,9 +343,25 @@ def propose_call():
                         _hours_message(opens), errors.OUTSIDE_CALLING_HOURS,
                         next_window=opens.isoformat())
 
-    facts = {f.key: f for f in
-             DelegationFact.query.filter_by(tenant_id=tenant.id).all()}
-    missing = [k for k in PREAMBLE_FACTS if k not in facts]
+    service = None
+    if playbook.identifies == 'service':
+        # Names the operator's service, never the person: their facts are
+        # not read at all.
+        facts = {}
+        service = _service_or_none()
+        if service is None:
+            logger.error('service-identified call refused: '
+                         'DELEGATED_CALLS_SERVICE_NAME or '
+                         'DELEGATED_CALLS_SERVICE_CALLBACK unset or invalid')
+            return _refused(tenant, 'service_identity_unset', 503,
+                            'Calls cannot be prepared until the service '
+                            'name and callback number are set.',
+                            errors.CALLS_NOT_ENABLED)
+    else:
+        facts = {f.key: f for f in DelegationFact.query.filter_by(
+            tenant_id=tenant.id).all()}
+    missing = [k for k in PREAMBLE_FACTS
+               if service is None and k not in facts]
     if missing:
         return _refused(tenant, 'facts_missing', 422,
                         'The person has not saved the name to use on calls '
@@ -348,6 +384,8 @@ def propose_call():
             playbook, contact_label=contact.label,
             callee_kind=contact.callee_kind,
             facts={k: f.value for k, f in facts.items()}, stated=stated,
+            service_name=service and service[0],
+            service_callback=service and service[1],
             # Read here and nowhere later: the words are sealed with the
             # plan, so a settings change never reaches a proposed call.
             **settings)
@@ -371,7 +409,8 @@ def propose_call():
         return refusal
 
     action = ProposedAction(tenant_id=tenant.id, kind=KIND,
-                            payload=_plan(playbook, contact, facts, script))
+                            payload=_plan(playbook, contact, facts, script,
+                                          service))
     db.session.add(action)
     db.session.flush()
     add_audit_event(

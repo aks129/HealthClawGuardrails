@@ -70,6 +70,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from models import db
+from tests.call_playbook_helpers import person_office_info
 from r6.actions import errors, models as action_models, voice
 from r6.actions.call_records import CallRecord, record_terminal_event
 from r6.actions.models import ProposedAction, _utcnow
@@ -90,7 +91,7 @@ PHONE = '+14125550177'
 def _sealed_payload():
     """A payload in the sealed shape, built from the real renderer."""
     script = render_call_script(
-        load_all()['office-info'], contact_label='Northside Family Practice',
+        person_office_info(), contact_label='Northside Family Practice',
         callee_kind='clinic',
         facts={'preferred_name': 'Sunny', 'callback_phone': '+14125550100'},
         stated={'topic': 'hours'})

@@ -279,6 +279,16 @@ def _will_not(agent_prompt):
             if all(rule in prompt for rule in rules)]
 
 
+def _service_line(service):
+    """{'name', 'number'} for the card, or None."""
+    if not isinstance(service, dict):
+        return None
+    name, callback = service.get('name'), service.get('callback')
+    if not isinstance(name, str) or not isinstance(callback, str):
+        return None
+    return {'name': name, 'number': _grouped(callback)}
+
+
 def _call_card(action):
     """The call plan as the person approves it: who is called, what is said
     about them, what may be agreed, and every word sent to the voice agent."""
@@ -292,6 +302,9 @@ def _call_card(action):
         'number': _grouped(contact.get('phone_e164')),
         'callee_kind': contact.get('callee_kind'),
         'disclosures': disclosures,
+        # Set only on a service-identified plan: the operator's service
+        # and calling line, which the call names instead of the person.
+        'service': _service_line(plan.get('service')),
         'name_in_opening': _name_in_opening(disclosures,
                                             plan.get('first_message')),
         'will_not': _will_not(plan.get('agent_prompt')),

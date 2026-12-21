@@ -112,7 +112,6 @@ from r6.actions import caller_settings as cs
 from r6.actions.contacts import DelegationContact
 from r6.actions.facts import DelegationFact
 from r6.actions.models import ProposedAction
-from r6.actions.playbooks import load_all
 from r6.actions.playbooks.render import (CALL_RULES, DEFAULT_GREETING_BODY,
                                          DEFAULT_VOICEMAIL_BODY, DISCLOSURE,
                                          OPENING, VOICEMAIL_MESSAGE,
@@ -120,6 +119,8 @@ from r6.actions.playbooks.render import (CALL_RULES, DEFAULT_GREETING_BODY,
                                          opening_line, render_call_script)
 from r6.models import AuditEventRecord
 from r6.stepup import generate_step_up_token
+from tests.call_playbook_helpers import (person_office_info,
+                                         playbooks_with_person_office_info)
 
 SECRET = 'caller-settings-test-secret'
 URL = '/r6/admin/caller-settings'
@@ -136,6 +137,10 @@ TUESDAY = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)
 @pytest.fixture(autouse=True)
 def _secret(monkeypatch):
     monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', SECRET)
+    # office-info ships service-identified; these tests cover the
+    # person-identified path (tests/call_playbook_helpers.py).
+    monkeypatch.setattr(calls, 'PLAYBOOKS',
+                        playbooks_with_person_office_info())
 
 
 H = {'X-Internal-Secret': SECRET}
@@ -180,8 +185,8 @@ def test_the_defaults_render_byte_identical_to_the_constants():
                   facts={'preferred_name': NAME,
                          'callback_phone': '+14125550177'},
                   stated={'topic': 'hours'})
-    shipped = render_call_script(load_all()['office-info'], **kwargs)
-    explicit = render_call_script(load_all()['office-info'],
+    shipped = render_call_script(person_office_info(), **kwargs)
+    explicit = render_call_script(person_office_info(),
                                   greeting_body=DEFAULT_GREETING_BODY,
                                   voicemail_message=DEFAULT_VOICEMAIL_BODY,
                                   **kwargs)
@@ -483,7 +488,7 @@ def test_substitution_is_literal():
 def test_render_refuses_a_bad_setting_handed_in(kwargs):
     with pytest.raises(RenderError):
         render_call_script(
-            load_all()['office-info'], contact_label=LABEL,
+            person_office_info(), contact_label=LABEL,
             callee_kind='pharmacy',
             facts={'preferred_name': NAME, 'callback_phone': '+14125550177'},
             stated={'topic': 'hours'}, **kwargs)

@@ -11,8 +11,9 @@ import json
 
 import pytest
 
-from r6.actions.playbooks import PlaybookError, load_all, load_playbook
+from r6.actions.playbooks import PlaybookError, load_playbook
 from r6.actions.playbooks.render import RenderError, render_call_script
+from tests.call_playbook_helpers import person_office_info
 
 NAME = 'Sunny'
 PHONE = '+14125550177'
@@ -21,7 +22,8 @@ FACTS = {'preferred_name': NAME, 'callback_phone': PHONE}
 
 
 def _office_info():
-    return load_all()['office-info']
+    # The person-identified path: see tests/call_playbook_helpers.py.
+    return person_office_info()
 
 
 def _render(playbook=None, **over):

@@ -67,6 +67,7 @@ from r6.actions.playbooks import (COMMON_OUTCOME_FIELDS, PLAYBOOK_DIR,
 from r6.models import AuditEventRecord
 from r6.stepup import generate_step_up_token
 from tests.approval_helpers import approval_headers
+from tests.call_playbook_helpers import playbooks_with_person_office_info
 
 NAME = 'Sentinelle'
 CALLBACK = '+14125550177'
@@ -84,6 +85,10 @@ def _enabled(monkeypatch, tenant_id):
     monkeypatch.setenv('DELEGATED_CALLS_TENANTS', tenant_id)
     monkeypatch.delenv('DELEGATED_CALLS_NUMBERS', raising=False)
     monkeypatch.setattr(calls, '_now', lambda: TUESDAY)
+    # office-info ships service-identified; these tests cover the
+    # person-identified path (tests/call_playbook_helpers.py).
+    monkeypatch.setattr(calls, 'PLAYBOOKS',
+                        playbooks_with_person_office_info())
 
 
 def _seed(app, tenant_id, tz='America/New_York', status='active',
@@ -122,12 +127,12 @@ def test_builds_and_seals_the_plan(client, app, tenant_id, auth_headers):
         detail = ' '.join(r.detail or '' for r in AuditEventRecord.query
                           .filter_by(tenant_id=tenant_id).all())
     assert plan['contact']['phone_e164'] == NUMBER
-    assert plan['playbook'] == {'id': 'office-info', 'version': 1}
+    assert plan['playbook'] == {'id': 'office-info', 'version': 2}
     assert [d['slot'] for d in plan['disclosures']] == [
         'preferred_name', 'callback_phone', 'topic']
     assert NAME in plan['first_message'] and LABEL in plan['agent_prompt']
     assert plan['limits'] == {'max_duration_s': 600}
-    assert 'playbook=office-info@1' in detail
+    assert 'playbook=office-info@2' in detail
     for value in (NAME, LABEL, NUMBER, '412-555-0177'):
         assert value not in detail
 
@@ -255,6 +260,7 @@ def test_outside_the_office_window_names_the_next(client, app, tenant_id,
 
 def _with_member_id_slot(tmp_path):
     raw = json.loads((PLAYBOOK_DIR / 'office-info.json').read_text())
+    raw['identifies'] = 'person'
     raw['slots']['member_id'] = {'type': 'member_id', 'sources': ['profile'],
                                  'label': 'Member ID', 'required': False}
     (tmp_path / 'office-info.json').write_text(json.dumps(raw))
