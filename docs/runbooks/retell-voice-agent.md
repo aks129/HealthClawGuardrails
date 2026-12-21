@@ -251,8 +251,9 @@ Read the number back after any change to it.
 
 Deploy order: set `DELEGATED_CALLS_SERVICE_NAME` and
 `DELEGATED_CALLS_SERVICE_CALLBACK` before, or with, the release that ships a
-service-identified playbook. Until both are set and valid, every call with
-that playbook is refused as `service_identity_unset` (503).
+service-identified playbook. Until both are set and valid, propose answers
+every call with that playbook 503 `calls_not_enabled`, audited as
+`service_identity_unset`.
 
 ## What preflight refuses
 
@@ -376,8 +377,11 @@ The docs do not settle these. Check each on a call to a number you control:
 
 - With `start_speaker: user`, the agent waits for the callee to speak, then
   says the first message word for word. The message must say the call is
-  recorded and transcribed. The greeting after that disclosure is the
-  operator's caller setting when one is saved, as shown on the approval card.
+  recorded and transcribed. On a person-identified call, the greeting after
+  that disclosure is the operator's caller setting when one is saved. A
+  service-identified call (office-info) says the fixed service line instead:
+  "I'm calling from {service} with a quick question." Either way it is shown
+  on the approval card.
 - Voicemail gets the plan's voicemail message, as shown on the approval card,
   and nothing else. Ring out to voicemail and listen to what was left.
 - The call ran the per-call LLM, not the placeholder. The call object does not

@@ -153,6 +153,11 @@ def test_the_voicemail_is_unchanged():
     assert _render().voicemail_message == VOICEMAIL_MESSAGE
 
 
+def test_the_saved_voicemail_applies_to_a_service_call():
+    assert _render(voicemail_message='Custom body.').voicemail_message \
+        .endswith(' Custom body.')
+
+
 @pytest.mark.parametrize('kwargs', [
     {'service_name': None},
     {'service_name': ''},
@@ -392,7 +397,7 @@ def test_the_card_says_when_the_words_do_not_show_the_service(
     assert 'id="service-identification"' not in page
 
 
-def test_a_person_plan_shows_no_service_line_or_warning(app):
+def test_a_plan_without_a_service_shows_no_line_or_warning(app):
     plan = {'first_message': OPENING, 'agent_prompt': PROMPT}
     with app.app_context():
         card = _call_card(types.SimpleNamespace(payload=plan,

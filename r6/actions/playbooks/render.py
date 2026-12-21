@@ -425,7 +425,7 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
 
     A service-identified playbook reads no fact and ignores greeting_body:
     the call names service_name and gives service_callback, the
-    operator's, and says nothing about the person.
+    operator's, and names no one and gives none of the person's details.
     """
     stated, record = stated or {}, record or {}
     if callee_kind not in playbook.callee_kinds:

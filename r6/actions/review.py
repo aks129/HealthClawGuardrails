@@ -600,8 +600,9 @@ def review_form(action_id):
         return _error(404, 'Unknown action')
     if action.kind == 'delegated-call' and not internal_secret_presented():
         # The card shows the number called and, on a person-identified
-        # call, the person's name and callback number. The write token above is the proposing agent's too; only
-        # the login-gated approval relay holds the secret. That relay is the
+        # call, the person's name and callback number. The write token above
+        # is the proposing agent's too; only the login-gated approval relay
+        # holds the secret. That relay is the
         # out-of-repo approval surface, which must send X-Internal-Secret
         # on this GET for this kind. Without it this fails closed (401): an
         # approval page for a call breaks rather than leaks.

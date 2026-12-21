@@ -196,7 +196,8 @@ def _slot(name, raw):
     where = 'slots.%s' % name
     _name(name, where)
     if name in PREAMBLE_FACTS:
-        _fail(where, 'shadows a fact every call already carries')
+        _fail(where, 'shadows a fact a person-identified call already '
+              'carries')
     _keys(raw, where, ('type', 'sources', 'label', 'required'), ('choices',))
     kind = raw['type']
     if kind not in SLOT_TYPES:

@@ -425,8 +425,10 @@ class RetellVoiceProvider:
         return PlacedCall(provider_ref=ref)
 
     def release(self, release_ref):
-        """Delete a per-call LLM: it holds the person's name and callback
-        number. Called only when no call is using it, because Retell's docs
+        """Delete a per-call LLM: it holds the script. On a
+        person-identified call that includes the person's name and callback
+        number; on a service-identified call, the service's name and calling
+        line. Called only when no call is using it, because Retell's docs
         do not say whether a live call needs it. Safe to repeat.
 
         The id comes from the call's metadata, which nothing stored here
