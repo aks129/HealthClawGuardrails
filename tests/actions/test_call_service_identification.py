@@ -1,6 +1,6 @@
 """Service-identified calls: a playbook with "identifies": "service" names the
-operator's service and gives its calling line, and says nothing about the
-person.
+operator's service and gives its calling line, and names no one and gives
+none of the person's details.
 
 office-info ships this way. The opening and closing below are the owner-
 approved words (2026-12-21); a change to them is a change to what the

@@ -5,8 +5,9 @@ script out. It reads no record, stores nothing and places no call. The
 builder that calls it renders once, when the call is proposed, and seals the
 result, so the bytes the person approves are the bytes the voice agent gets.
 
-Three texts are the same for every playbook, and no playbook key can reach
-them (the schema is closed):
+Three texts no playbook's own content can reach (the schema is closed). The
+opening line has two fixed forms, chosen by the playbook's "identifies" key;
+the other two are the same for every playbook:
 - the opening line. Its first sentence, the disclosure, is a constant: it
   says it is an AI assistant and that the call is recorded and transcribed
   before it says anything else. The greeting after it names the person by
@@ -32,7 +33,8 @@ Checked is not screened: a stated Rx number is any 4 to 20 letters, digits
 and hyphens, and the builder's red-flag screen covers what that allows.
 
 An operator may replace two texts deployment-wide (the caller settings):
-the greeting that follows the disclosure, and the voicemail text that
+the greeting that follows the disclosure (person-identified calls only; a
+service-identified call speaks SERVICE_GREETING), and the voicemail text that
 follows the voicemail prefix. Never the disclosure, which comes first in
 every opening line, never the voicemail prefix, which says it is an AI
 assistant first in every voicemail, and never the call rules. The builder
@@ -291,7 +293,8 @@ def service_identity(name, callback):
     """(name, callback spoken in groups) for the operator's service, or
     RenderError. The name is held to the contact-label rule, so it cannot
     carry a phone number or a brace; the callback to the callback rule."""
-    return _check(name, _is_label, 'service_name'), _phone(callback)
+    return (_check(name, _is_label, 'service_name'),
+            _phone(callback, 'service_callback'))
 
 
 class RenderError(ValueError):
@@ -322,13 +325,13 @@ def _is_n11(three):
     return three[1:] == '11'
 
 
-def _phone(value):
+def _phone(value, field='callback_phone'):
     """A callable NANP number, spoken in groups. Refuses what the
     saved-contacts store refuses: N11 as area code or exchange, 900, 976."""
     m = _NANP.fullmatch(value) if isinstance(value, str) else None
     if (not m or _is_n11(m.group(1)) or _is_n11(m.group(2))
             or m.group(1) == '900' or m.group(2) == '976'):
-        raise RenderError('callback_phone is not a callable business number')
+        raise RenderError('%s is not a callable business number' % field)
     return '-'.join(m.groups())
 
 
@@ -460,8 +463,9 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
     voicemail = voicemail_line(voicemail_message)
     request = _fill(playbook.request_template,
                     {d.slot: spoken for d, spoken in slots})
-    # The callback number is not a fact to offer: it is given once, in the
-    # closing.
+    # The callback number is not a fact to offer: it is placed once, in the
+    # closing. A service-identified call's Step 1 also tells the agent to
+    # give it to a wrong party.
     facts_block = '\n'.join('- %s: %s' % (d.label, spoken)
                             for d, spoken in slots) or 'None.'
     agree = '\n'.join('- %s' % c.rule for c in playbook.commitments) \

@@ -54,8 +54,8 @@ IDENTITY_FRAGMENTS = ('birth', 'bday', 'dob', 'name', 'mrn', 'ssn',
 PREAMBLE_FACTS = ('preferred_name', 'callback_phone')
 #: Who a call says is calling. 'person' (the default) names the person and
 #: gives their callback number from PREAMBLE_FACTS. 'service' names the
-#: operator's service and gives its calling line instead, and says nothing
-#: about the person: such a playbook may hold only enum slots the assistant
+#: operator's service and gives its calling line instead, and names no one
+#: and gives none of the person's details: such a playbook may hold only enum slots the assistant
 #: states (a choice from the playbook's own list) and no commitments.
 IDENTIFIES = ('person', 'service')
 CALLEE_KINDS = ('clinic', 'dentist', 'pharmacy', 'other')
@@ -314,8 +314,8 @@ def parse_playbook(raw, expected_id):
     if identifies not in IDENTIFIES:
         _fail('identifies', 'must be one of %s' % ','.join(IDENTIFIES))
     if identifies == 'service':
-        # Nothing about the person: no profile or record value, no stated
-        # value of its own, and nothing agreed in their name.
+        # None of the person's details: no profile or record value, no
+        # stated value of its own, and nothing agreed in their name.
         for slot in slots.values():
             if slot.type != 'enum' or slot.sources != ('stated',):
                 _fail('slots.%s' % slot.name, 'a service-identified call '
