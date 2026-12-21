@@ -223,9 +223,19 @@ any `handbook_config` at all, empty or not; only an absent or null one
 passes.
 
 Leave the number with no outbound agent; calls name the agent per call.
-Inbound calls should hear a fixed message that names no one ("This line only
-places calls. Please contact your customer directly."). How to set that up
-on a Retell number with no agent is not yet checked against Retell's docs.
+
+Give the number an inbound agent that plays one fixed message naming no one
+and hangs up. A simple-question call gives this line as the number to call
+back (`DELEGATED_CALLS_SERVICE_CALLBACK`), so it must answer. Make a separate
+LLM and agent for it: `start_speaker` `agent`, the message as
+`begin_message`, only the `end_call` tool, `webhook_events: []` so no call
+report reaches this server, `data_storage_setting`
+`basic_attributes_only`, contact memory off, `end_call_after_silence_ms`
+10000 and `max_call_duration_ms` 60000. Then attach it with
+`PATCH /update-phone-number/<number>` and
+`{"inbound_agents": [{"agent_id": "<id>", "agent_version": 0, "weight": 1}]}`.
+Read the number back: `inbound_agents` holds one entry and `outbound_agents`
+is still unset.
 
 ## What preflight refuses
 

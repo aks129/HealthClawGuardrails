@@ -10,15 +10,21 @@ them (the schema is closed):
 - the opening line. Its first sentence, the disclosure, is a constant: it
   says it is an AI assistant and that the call is recorded and transcribed
   before it says anything else. The greeting after it names the person by
-  the name they asked to be called, then asks who answered;
+  the name they asked to be called, then asks who answered. On a
+  service-identified playbook ("identifies": "service") it names the
+  operator's service instead, from SERVICE_GREETING, and the call reads no
+  fact of the person's: the service's calling line is the callback number,
+  given to a wrong party too, since it names no one;
 - the call rules, a constant, which hold every fact back until the business
   and a person are confirmed;
 - the voicemail message.
 
-The business label, the person's name and the callback number reach the
-prompt only as quoted data, never inside an instruction or a line the agent
-is told to say. The label and name are in the call details block; the
-callback number is in the closing, after verification, and nowhere else.
+The business label, the person's name (or the service's) and the callback
+number reach the prompt only as quoted data, never inside an instruction
+or a line the agent is told to say. The label and name are in the call
+details block. The person's callback number is in the closing, after
+verification, and nowhere else; the service's is also given to a wrong
+party.
 
 Values are checked, never coerced. Every value is substituted once, as
 literal text, so a value that looks like a placeholder stays literal.
