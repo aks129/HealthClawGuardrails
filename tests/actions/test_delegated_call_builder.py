@@ -135,6 +135,16 @@ def test_builds_and_seals_the_plan(client, app, tenant_id, auth_headers):
     assert 'playbook=office-info@2' in detail
     for value in (NAME, LABEL, NUMBER, '412-555-0177'):
         assert value not in detail
+    # A person-identified call names the person and seals no service.
+    assert 'service' not in plan
+    prompt = plan['agent_prompt']
+    assert '- Calling for: "%s"' % NAME in prompt
+    assert ('If not, apologize, say goodbye and end the call.\n\n'
+            'Step 2,') in prompt
+    assert ('Step 3, closing. Say that the person named in the call details '
+            'can be reached at the callback number below. Then thank them, '
+            'say goodbye and end the call.\n'
+            '- Callback number: "412-555-0177"') in prompt
 
 
 def test_the_plan_seals_a_typed_outcome_schema(client, app, tenant_id,

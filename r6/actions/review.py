@@ -279,12 +279,21 @@ def _will_not(agent_prompt):
             if all(rule in prompt for rule in rules)]
 
 
-def _service_line(service):
-    """{'name', 'number'} for the card, or None."""
+def _service_line(service, first_message, agent_prompt):
+    """{'name', 'number'} for the card, or None. Read from the sealed
+    words, like _name_in_opening, so the card never states it on faith:
+    shown only when the opening names the service and the prompt holds
+    its callback in the spoken form the renderer gives it."""
     if not isinstance(service, dict):
         return None
     name, callback = service.get('name'), service.get('callback')
-    if not isinstance(name, str) or not isinstance(callback, str):
+    if not (isinstance(name, str) and isinstance(callback, str)
+            and isinstance(first_message, str)
+            and isinstance(agent_prompt, str)):
+        return None
+    m = re.fullmatch(r'\+1([0-9]{3})([0-9]{3})([0-9]{4})', callback)
+    if (m is None or ('calling from %s' % name) not in first_message
+            or ('"%s"' % '-'.join(m.groups())) not in agent_prompt):
         return None
     return {'name': name, 'number': _grouped(callback)}
 
@@ -304,7 +313,9 @@ def _call_card(action):
         'disclosures': disclosures,
         # Set only on a service-identified plan: the operator's service
         # and calling line, which the call names instead of the person.
-        'service': _service_line(plan.get('service')),
+        'service': _service_line(plan.get('service'),
+                                 plan.get('first_message'),
+                                 plan.get('agent_prompt')),
         'name_in_opening': _name_in_opening(disclosures,
                                             plan.get('first_message')),
         'will_not': _will_not(plan.get('agent_prompt')),

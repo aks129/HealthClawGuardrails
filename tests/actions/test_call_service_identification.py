@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 import pytest
 
 from models import db
-from r6.actions import calls
+from r6.actions import calls, registry
 from r6.actions.contacts import DelegationContact
 from r6.actions.facts import DelegationFact
 from r6.actions.models import ProposedAction
@@ -22,8 +22,11 @@ from r6.actions.playbooks import (PLAYBOOK_DIR, PlaybookError, load_all,
 from r6.actions.playbooks.render import (CALL_RULES, DISCLOSURE,
                                          VOICEMAIL_MESSAGE, RenderError,
                                          render_call_script)
+from r6.actions.registry import ExecutionResult
+from r6.actions.review import _service_line
 from r6.models import AuditEventRecord
 from tests.actions.conftest import SERVICE_CALLBACK, SERVICE_NAME
+from tests.approval_helpers import approval_headers
 
 LABEL = 'Corner Sentinel Pharmacy'
 NUMBER = '+14125550142'
@@ -249,3 +252,109 @@ def test_the_card_says_who_the_caller_names(client, app, tenant_id,
     assert '<td>Name used on the call</td>' not in page
     assert SENTINEL_NAME not in page
     assert OPENING in page
+
+
+class _NoFacts:
+    """Stands in for DelegationFact: any read of the person's facts fails."""
+
+    @property
+    def query(self):
+        raise AssertionError('a service-identified call read the facts')
+
+
+def test_the_service_path_never_queries_facts(client, app, tenant_id,
+                                              auth_headers, monkeypatch):
+    contact_id = _seed(app, tenant_id, True)
+    monkeypatch.setattr(calls, 'DelegationFact', _NoFacts())
+    resp = _propose(client, auth_headers, contact_id)
+    assert resp.status_code == 201, resp.get_data(as_text=True)
+
+
+@pytest.mark.parametrize('name', ['Overdose Help Line',
+                                  'Example OVERDOSE Service'])
+def test_a_red_flag_service_name_is_the_operators_to_fix(
+        client, app, tenant_id, auth_headers, monkeypatch, name):
+    """Like the stored caller settings: the operator's text, so a hit is a
+    setting to fix (503), never an emergency in the person's request."""
+    monkeypatch.setenv('DELEGATED_CALLS_SERVICE_NAME', name)
+    resp = _propose(client, auth_headers, _seed(app, tenant_id, True))
+    assert resp.status_code == 503
+    assert resp.get_json()['error_code'] == 'calls_not_enabled'
+    with app.app_context():
+        details = [r.detail or '' for r in AuditEventRecord.query
+                   .filter_by(tenant_id=tenant_id).all()]
+    assert any('reason=service_identity_unset' in d for d in details)
+    assert not any('emergency_indicated' in d for d in details)
+
+
+# --- Approve and place --------------------------------------------------------
+
+class _StubCalls:
+    """Stands in for the voice rail and keeps what it was asked to place."""
+    kind = 'delegated-call'
+    required_env = ()
+
+    def __init__(self):
+        self.placed = []
+
+    def validate(self, payload):
+        return []
+
+    def execute(self, action):
+        self.placed.append(dict(action.payload))
+        return ExecutionResult(status='needs_review',
+                               outcome={'code': 'answered'})
+
+    def reconcile(self, action):
+        return ExecutionResult(status='completed')
+
+
+def test_an_approved_call_places_the_service_words(client, app, tenant_id,
+                                                   auth_headers, monkeypatch):
+    stub = _StubCalls()
+    monkeypatch.setitem(registry._REGISTRY, 'delegated-call', stub)
+    resp = _propose(client, auth_headers, _seed(app, tenant_id, True))
+    assert resp.status_code == 201, resp.get_data(as_text=True)
+    action_id = resp.get_json()['id']
+    resp = client.post('/r6/actions/%s/commit' % action_id,
+                       headers=auth_headers)
+    assert resp.status_code == 202, resp.get_data(as_text=True)
+    resp = client.post('/r6/actions/%s/confirm' % action_id, json={},
+                       headers=approval_headers(app, auth_headers, action_id))
+    assert resp.status_code in (200, 202), resp.get_data(as_text=True)
+    assert len(stub.placed) == 1
+    placed = stub.placed[0]
+    assert placed['first_message'] == OPENING
+    assert '- Calling from: "Example Call Service"' in placed['agent_prompt']
+    assert '"412-555-0199"' in placed['agent_prompt']
+    sealed = json.dumps(placed)
+    for value in (SENTINEL_NAME, SENTINEL_CALLBACK, '412-555-0123'):
+        assert value not in sealed
+
+
+# --- The card reads the sealed words ----------------------------------------
+
+SERVICE = {'name': SERVICE_NAME, 'callback': SERVICE_CALLBACK}
+PROMPT = '- Callback number: "412-555-0199"'
+
+
+def test_the_card_line_comes_from_the_sealed_words():
+    assert _service_line(SERVICE, OPENING, PROMPT) == {
+        'name': SERVICE_NAME, 'number': '+1 412 555 0199'}
+
+
+@pytest.mark.parametrize('service,first,prompt', [
+    (SERVICE, OPENING.replace('Example Call Service', 'Another Service'),
+     PROMPT),
+    (SERVICE, OPENING, PROMPT.replace('0199', '0198')),
+    (dict(SERVICE, callback='+14125550198'), OPENING, PROMPT),
+    (dict(SERVICE, name='Another Service'), OPENING, PROMPT),
+    (None, OPENING, PROMPT),
+    ({'name': SERVICE_NAME}, OPENING, PROMPT),
+    (dict(SERVICE, callback='4125550199'), OPENING, PROMPT),
+    (SERVICE, None, PROMPT),
+    (SERVICE, OPENING, None),
+])
+def test_a_card_line_the_words_do_not_bear_out_is_not_shown(service, first,
+                                                            prompt):
+    assert _service_line(service, first, prompt) is None
