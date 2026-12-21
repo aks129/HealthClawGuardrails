@@ -289,8 +289,7 @@ def _service_line(service, first_message, agent_prompt):
     if not isinstance(service, dict):
         return None
     name, callback = service.get('name'), service.get('callback')
-    if not (isinstance(name, str) and name.strip()
-            and isinstance(callback, str)
+    if not (isinstance(name, str) and isinstance(callback, str)
             and isinstance(first_message, str)
             and isinstance(agent_prompt, str)):
         return None
