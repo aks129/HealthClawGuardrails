@@ -294,7 +294,7 @@ def test_a_red_flag_service_name_is_the_operators_to_fix(
     assert not any('emergency_indicated' in d for d in details)
 
 
-# --- Approve and place --------------------------------------------------------
+# --- Approve and place ------------------------------------------------------
 
 class _StubCalls:
     """Stands in for the voice rail and keeps what it was asked to place."""

@@ -5,8 +5,9 @@ A playbook is strict JSON in this directory, one file per playbook, named by
 its id. It is data, never code: change control is code review, and nothing
 authors or extends a playbook at runtime. The schema is closed at every
 level, so an unknown key is a refusal rather than an ignored extra. That is
-what keeps the opening line, the call rules and the voicemail text out of
-reach of any one playbook: there is no key that could carry them.
+what keeps the words of the opening line, the call rules and the voicemail
+text out of reach of any one playbook: there is no key that could carry
+them. One key, "identifies", chooses between the two fixed openings.
 
 Every slot is a disclosure. If a value reaches the voice agent, it is a
 declared slot and the approval card lists it.
@@ -54,9 +55,10 @@ IDENTITY_FRAGMENTS = ('birth', 'bday', 'dob', 'name', 'mrn', 'ssn',
 PREAMBLE_FACTS = ('preferred_name', 'callback_phone')
 #: Who a call says is calling. 'person' (the default) names the person and
 #: gives their callback number from PREAMBLE_FACTS. 'service' names the
-#: operator's service and gives its calling line instead, and names no one
-#: and gives none of the person's details: such a playbook may hold only enum slots the assistant
-#: states (a choice from the playbook's own list) and no commitments.
+#: operator's service and gives its calling line instead; it names no one
+#: else and gives none of the person's details. Such a playbook may hold
+#: only enum slots the assistant states (a choice from the playbook's own
+#: list) and no commitments.
 IDENTIFIES = ('person', 'service')
 CALLEE_KINDS = ('clinic', 'dentist', 'pharmacy', 'other')
 OUTCOME_TYPES = ('enum', 'datetime', 'bool')
