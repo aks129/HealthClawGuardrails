@@ -5,20 +5,27 @@ script out. It reads no record, stores nothing and places no call. The
 builder that calls it renders once, when the call is proposed, and seals the
 result, so the bytes the person approves are the bytes the voice agent gets.
 
-Three texts are the same for every playbook, and no playbook key can reach
-them (the schema is closed):
+Three texts no playbook's own content can reach (the schema is closed). The
+opening line has two fixed forms, chosen by the playbook's "identifies" key;
+the other two are the same for every playbook:
 - the opening line. Its first sentence, the disclosure, is a constant: it
   says it is an AI assistant and that the call is recorded and transcribed
   before it says anything else. The greeting after it names the person by
-  the name they asked to be called, then asks who answered;
+  the name they asked to be called, then asks who answered. On a
+  service-identified playbook ("identifies": "service") it names the
+  operator's service instead, from SERVICE_GREETING, and the call reads no
+  fact of the person's: the service's calling line is the callback number,
+  given to a wrong party too, since it names no one;
 - the call rules, a constant, which hold every fact back until the business
   and a person are confirmed;
 - the voicemail message.
 
-The business label, the person's name and the callback number reach the
-prompt only as quoted data, never inside an instruction or a line the agent
-is told to say. The label and name are in the call details block; the
-callback number is in the closing, after verification, and nowhere else.
+The business label, the person's name (or the service's) and the callback
+number reach the prompt only as quoted data, never inside an instruction
+or a line the agent is told to say. The label and name are in the call
+details block. The person's callback number is in the closing, after
+verification, and nowhere else; the service's is also given to a wrong
+party.
 
 Values are checked, never coerced. Every value is substituted once, as
 literal text, so a value that looks like a placeholder stays literal.
@@ -26,7 +33,8 @@ Checked is not screened: a stated Rx number is any 4 to 20 letters, digits
 and hyphens, and the builder's red-flag screen covers what that allows.
 
 An operator may replace two texts deployment-wide (the caller settings):
-the greeting that follows the disclosure, and the voicemail text that
+the greeting that follows the disclosure (person-identified calls only; a
+service-identified call speaks SERVICE_GREETING), and the voicemail text that
 follows the voicemail prefix. Never the disclosure, which comes first in
 every opening line, never the voicemail prefix, which says it is an AI
 assistant first in every voicemail, and never the call rules. The builder
@@ -140,6 +148,11 @@ if not OPENING.endswith(' ' + DEFAULT_GREETING_BODY):
     raise RuntimeError('OPENING must end with the default greeting')
 #: The AI disclosure and the recording notice. Always first; fixed.
 DISCLOSURE = OPENING[:-len(DEFAULT_GREETING_BODY) - 1]
+#: The greeting of a service-identified call (a playbook with "identifies":
+#: "service"). Fixed, not a caller setting: the setting must name the
+#: person, and this call names no one but the operator's service.
+SERVICE_GREETING = ("I'm calling from {service} with a quick question. "
+                    'Am I speaking with {label}?')
 #: The voicemail as shipped after its prefix, and the one used while
 #: nothing is saved.
 DEFAULT_VOICEMAIL_BODY = 'Sorry we missed you. Goodbye.'
@@ -276,6 +289,14 @@ def opening_line(greeting_body, *, name, label):
     return DISCLOSURE + ' ' + _fill(greeting, {'name': name, 'label': label})
 
 
+def service_identity(name, callback):
+    """(name, callback spoken in groups) for the operator's service, or
+    RenderError. The name is held to the contact-label rule, so it cannot
+    carry a phone number or a brace; the callback to the callback rule."""
+    return (_check(name, _is_label, 'service_name'),
+            _phone(callback, 'service_callback'))
+
+
 class RenderError(ValueError):
     """An input the script cannot be built from. Nothing is rendered."""
 
@@ -304,13 +325,13 @@ def _is_n11(three):
     return three[1:] == '11'
 
 
-def _phone(value):
+def _phone(value, field='callback_phone'):
     """A callable NANP number, spoken in groups. Refuses what the
     saved-contacts store refuses: N11 as area code or exchange, 900, 976."""
     m = _NANP.fullmatch(value) if isinstance(value, str) else None
     if (not m or _is_n11(m.group(1)) or _is_n11(m.group(2))
             or m.group(1) == '900' or m.group(2) == '976'):
-        raise RenderError('callback_phone is not a callable business number')
+        raise RenderError('%s is not a callable business number' % field)
     return '-'.join(m.groups())
 
 
@@ -389,7 +410,9 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
                        stated: Mapping[str, str] | None = None,
                        record: Mapping[str, str] | None = None,
                        greeting_body: str = DEFAULT_GREETING_BODY,
-                       voicemail_message: str = DEFAULT_VOICEMAIL_BODY
+                       voicemail_message: str = DEFAULT_VOICEMAIL_BODY,
+                       service_name: str | None = None,
+                       service_callback: str | None = None
                        ) -> CallScript:
     """The script for one call.
 
@@ -402,42 +425,62 @@ def render_call_script(playbook: Playbook, *, contact_label: str,
     the builder at propose only; the defaults are the shipped texts.
     voicemail_message is the text after VOICEMAIL_PREFIX; the script's
     voicemail_message is the whole line.
+
+    A service-identified playbook reads no fact and ignores greeting_body:
+    the call names service_name and gives service_callback, the
+    operator's, and names no one and gives none of the person's details.
     """
     stated, record = stated or {}, record or {}
     if callee_kind not in playbook.callee_kinds:
         raise RenderError('%s does not call a %s' % (playbook.id, callee_kind))
     label = _check(contact_label, _is_label, 'contact_label')
-    name = _check(facts.get('preferred_name'), _is_name, 'preferred_name')
-    callback = _phone(facts.get('callback_phone'))
-    slots = _slot_values(playbook, facts, stated, record)
-    disclosures = [Disclosure('preferred_name', 'Name used on the call', name,
-                              'profile'),
-                   Disclosure('callback_phone', 'Callback number', callback,
-                              'profile')] + [d for d, _ in slots]
-
-    first = opening_line(greeting_body, name=name, label=label)
+    if playbook.identifies == 'service':
+        service, callback = service_identity(service_name, service_callback)
+        # No fact is passed on, so none can reach the script.
+        slots = _slot_values(playbook, {}, stated, record)
+        disclosures = [d for d, _ in slots]
+        first = DISCLOSURE + ' ' + _fill(SERVICE_GREETING,
+                                         {'service': service, 'label': label})
+        caller = '- Calling from: "%s"' % service
+        wrong_party = ('apologize, give the callback number below, say '
+                       'goodbye and end the call.')
+        closing = ('Say that they can reach the service named in the call '
+                   'details at the callback number below.')
+    else:
+        name = _check(facts.get('preferred_name'), _is_name,
+                      'preferred_name')
+        callback = _phone(facts.get('callback_phone'))
+        slots = _slot_values(playbook, facts, stated, record)
+        disclosures = [Disclosure('preferred_name', 'Name used on the call',
+                                  name, 'profile'),
+                       Disclosure('callback_phone', 'Callback number',
+                                  callback, 'profile')] + [d for d, _ in slots]
+        first = opening_line(greeting_body, name=name, label=label)
+        caller = '- Calling for: "%s"' % name
+        wrong_party = 'apologize, say goodbye and end the call.'
+        closing = ('Say that the person named in the call details can be '
+                   'reached at the callback number below.')
     voicemail = voicemail_line(voicemail_message)
     request = _fill(playbook.request_template,
                     {d.slot: spoken for d, spoken in slots})
-    # The callback number is not a fact to offer: it is given once, in the
-    # closing.
+    # The callback number is not a fact to offer: it is placed once, in the
+    # closing. A service-identified call's Step 1 also tells the agent to
+    # give it to a wrong party.
     facts_block = '\n'.join('- %s: %s' % (d.label, spoken)
                             for d, spoken in slots) or 'None.'
     agree = '\n'.join('- %s' % c.rule for c in playbook.commitments) \
         or 'Nothing. Only ask and listen.'
     prompt = '\n\n'.join((
         CALL_RULES,
-        '%s\n- Business: "%s"\n- Calling for: "%s"'
-        % (DETAILS_HEADER, label, name),
+        '%s\n- Business: "%s"\n%s' % (DETAILS_HEADER, label, caller),
         'Step 1, verify. Wait for the answer to the opening line. Go on only '
         'if a person confirms this is the business in the call details. If '
-        'not, apologize, say goodbye and end the call.',
+        'not, ' + wrong_party,
         'Step 2, only after step 1. Ask: ' + request,
         'Facts you may share, only after step 1:\n' + facts_block,
         'You may agree to:\n' + agree,
-        'Step 3, closing. Say that the person named in the call details can '
-        'be reached at the callback number below. Then thank them, say '
-        'goodbye and end the call.\n- Callback number: "%s"' % callback,
+        'Step 3, closing. ' + closing + ' Then thank them, say goodbye and '
+        'end the call.\n- Callback number: "%s"' % callback,
     ))
     return CallScript(
         playbook.id, playbook.version, first, prompt,

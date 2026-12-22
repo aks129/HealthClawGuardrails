@@ -73,13 +73,14 @@ from models import db
 from r6.actions import errors, models as action_models, voice
 from r6.actions.call_records import CallRecord, record_terminal_event
 from r6.actions.models import ProposedAction, _utcnow
-from r6.actions.playbooks import load_all, outcome_schema
+from r6.actions.playbooks import outcome_schema
 from r6.actions.playbooks.render import render_call_script
 from r6.actions.rails import delegated_call, register_all
 from r6.actions.registry import _REGISTRY, get_executor
 from r6.actions.voice import CallEvent
 from r6.actions.voice.fake import FakeVoiceProvider
 from r6.fasten.models import TenantClosure
+from tests.call_playbook_helpers import person_office_info
 
 TENANT = 'test-tenant'
 OPS_SECRET = 'delegated-call-ops-secret'
@@ -90,7 +91,7 @@ PHONE = '+14125550177'
 def _sealed_payload():
     """A payload in the sealed shape, built from the real renderer."""
     script = render_call_script(
-        load_all()['office-info'], contact_label='Northside Family Practice',
+        person_office_info(), contact_label='Northside Family Practice',
         callee_kind='clinic',
         facts={'preferred_name': 'Sunny', 'callback_phone': '+14125550100'},
         stated={'topic': 'hours'})
@@ -105,7 +106,7 @@ def _sealed_payload():
                          'source': d.source} for d in script.disclosures],
         'commitments': [],
         'outcome_fields': list(script.outcome_fields),
-        'outcome_schema': outcome_schema(load_all()['office-info']),
+        'outcome_schema': outcome_schema(person_office_info()),
         'first_message': script.first_message,
         'agent_prompt': script.agent_prompt,
         'voicemail_message': script.voicemail_message,

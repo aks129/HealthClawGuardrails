@@ -174,8 +174,10 @@ class ProposedAction(db.Model):
         return d
 
     def _call_view(self):
-        """A call plan holds the person's name, callback number and the
-        number called, which an agent's tenant token must not read. It gets
+        """A call plan holds the number called and, on a person-identified
+        call, the person's name and callback number (a service-identified
+        call holds the service's name and calling line instead), which an
+        agent's tenant token must not read. It gets
         the summary, each disclosure's slot name and source, and the fixed
         outcome code; the values and the script stay on the approval page."""
         d = self.summary()

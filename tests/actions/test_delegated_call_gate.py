@@ -66,6 +66,7 @@ from r6.actions.registry import ExecutionResult
 from r6.actions.state import IllegalTransition, transition_action
 from r6.models import AuditEventRecord
 from tests.approval_helpers import approval_headers
+from tests.call_playbook_helpers import playbooks_with_person_office_info
 
 NAME = 'Sentinelle'
 CALLBACK = '+14125550177'
@@ -115,6 +116,10 @@ def _enabled(monkeypatch, tenant_id):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', SECRET)
     _clock(monkeypatch, TUESDAY)
+    # office-info ships service-identified; these tests cover the
+    # person-identified path (tests/call_playbook_helpers.py).
+    monkeypatch.setattr(calls, 'PLAYBOOKS',
+                        playbooks_with_person_office_info())
 
 
 def _clock(monkeypatch, at):

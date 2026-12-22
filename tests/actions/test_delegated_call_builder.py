@@ -2,7 +2,10 @@
 
 The assistant passes a playbook id, a saved contact id and enum choices. The
 engine builds the plan from the person's saved contact and attested facts,
-renders the script once and seals it. Synthetic data only.
+renders the script once and seals it. Synthetic data only. These tests run
+against a person-identified copy of office-info, which ships
+service-identified (tests/call_playbook_helpers.py); the service path is in
+test_call_service_identification.py.
 
 MUTATIONS, each caught by the test named beside it:
   remove the /propose refusal for the kind   -> ..._generic_propose_refuses_the_kind
@@ -39,6 +42,8 @@ both ..._no_executor_is_registered_for_the_kind and
   put each quote before its field            -> ..._every_playbook_has_one_outcome_list
   render's own field list, engine fields dropped -> test_call_playbooks
                                                 ..._add_the_engine_owned_ones
+  wrong party given a number (person path)   -> ..._builds_and_seals_the_plan
+  person plan seals a service key            -> ..._builds_and_seals_the_plan
 
 The two time-zone mutations above read the window in the server's zone and
 in UTC. On a host whose zone is UTC they are the same mutation.
@@ -67,6 +72,7 @@ from r6.actions.playbooks import (COMMON_OUTCOME_FIELDS, PLAYBOOK_DIR,
 from r6.models import AuditEventRecord
 from r6.stepup import generate_step_up_token
 from tests.approval_helpers import approval_headers
+from tests.call_playbook_helpers import playbooks_with_person_office_info
 
 NAME = 'Sentinelle'
 CALLBACK = '+14125550177'
@@ -84,6 +90,10 @@ def _enabled(monkeypatch, tenant_id):
     monkeypatch.setenv('DELEGATED_CALLS_TENANTS', tenant_id)
     monkeypatch.delenv('DELEGATED_CALLS_NUMBERS', raising=False)
     monkeypatch.setattr(calls, '_now', lambda: TUESDAY)
+    # office-info ships service-identified; these tests cover the
+    # person-identified path (tests/call_playbook_helpers.py).
+    monkeypatch.setattr(calls, 'PLAYBOOKS',
+                        playbooks_with_person_office_info())
 
 
 def _seed(app, tenant_id, tz='America/New_York', status='active',
@@ -122,14 +132,25 @@ def test_builds_and_seals_the_plan(client, app, tenant_id, auth_headers):
         detail = ' '.join(r.detail or '' for r in AuditEventRecord.query
                           .filter_by(tenant_id=tenant_id).all())
     assert plan['contact']['phone_e164'] == NUMBER
-    assert plan['playbook'] == {'id': 'office-info', 'version': 1}
+    # Version 2: office-info gained "identifies" (service identification).
+    assert plan['playbook'] == {'id': 'office-info', 'version': 2}
     assert [d['slot'] for d in plan['disclosures']] == [
         'preferred_name', 'callback_phone', 'topic']
     assert NAME in plan['first_message'] and LABEL in plan['agent_prompt']
     assert plan['limits'] == {'max_duration_s': 600}
-    assert 'playbook=office-info@1' in detail
+    assert 'playbook=office-info@2' in detail
     for value in (NAME, LABEL, NUMBER, '412-555-0177'):
         assert value not in detail
+    # A person-identified call names the person and seals no service.
+    assert 'service' not in plan
+    prompt = plan['agent_prompt']
+    assert '- Calling for: "%s"' % NAME in prompt
+    assert ('If not, apologize, say goodbye and end the call.\n\n'
+            'Step 2,') in prompt
+    assert ('Step 3, closing. Say that the person named in the call details '
+            'can be reached at the callback number below. Then thank them, '
+            'say goodbye and end the call.\n'
+            '- Callback number: "412-555-0177"') in prompt
 
 
 def test_the_plan_seals_a_typed_outcome_schema(client, app, tenant_id,
@@ -255,6 +276,7 @@ def test_outside_the_office_window_names_the_next(client, app, tenant_id,
 
 def _with_member_id_slot(tmp_path):
     raw = json.loads((PLAYBOOK_DIR / 'office-info.json').read_text())
+    raw['identifies'] = 'person'
     raw['slots']['member_id'] = {'type': 'member_id', 'sources': ['profile'],
                                  'label': 'Member ID', 'required': False}
     (tmp_path / 'office-info.json').write_text(json.dumps(raw))

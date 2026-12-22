@@ -16,6 +16,7 @@ import pytest
 from r6.actions.playbooks import PlaybookError, load_all, load_playbook
 from r6.actions.playbooks.render import (OPENING, VOICEMAIL_MESSAGE,
                                          RenderError, render_call_script)
+from tests.call_playbook_helpers import person_office_info
 
 CANARY = 'Sentinel Q Sample'
 NAME = 'Sunny'
@@ -31,7 +32,8 @@ AI_FIRST = ('Hi, this is an AI assistant, and this call is being recorded and '
 
 
 def _office_info():
-    return load_all()['office-info']
+    # The person-identified path: see tests/call_playbook_helpers.py.
+    return person_office_info()
 
 
 def _render(playbook=None, **over):

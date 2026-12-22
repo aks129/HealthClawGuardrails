@@ -12,6 +12,7 @@ import pytest
 
 from r6.actions.playbooks import PlaybookError, load_all, load_playbook
 from r6.actions.playbooks.render import RenderError, render_call_script
+from tests.call_playbook_helpers import person_office_info
 
 NAME = 'Sunny'
 LEGAL = 'Sentinel Q Sample'
@@ -23,7 +24,8 @@ FACTS = {'preferred_name': NAME, 'legal_name': LEGAL, 'date_of_birth': DOB,
 
 
 def _office_info():
-    return load_all()['office-info']
+    # The person-identified path: see tests/call_playbook_helpers.py.
+    return person_office_info()
 
 
 def _render(playbook=None, **over):
@@ -60,7 +62,9 @@ def test_every_shipped_playbook_loads_and_office_info_is_one():
     books = load_all()
     assert 'office-info' in books
     book = books['office-info']
-    assert book.version == 1
+    # Version 2: office-info gained "identifies" (service identification).
+    assert book.version == 2
+    assert book.identifies == 'service'
     assert set(book.slots) == {'topic'}
     assert book.commitments == ()
 

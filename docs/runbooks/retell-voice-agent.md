@@ -68,8 +68,10 @@ minutes is refused here; reconcile then asks for the call.
 
 ## Deleting the per-call LLM
 
-The per-call LLM holds the script, with the person's preferred name and
-callback number. The adapter deletes it (`DELETE /delete-retell-llm/<id>`):
+The per-call LLM holds the script. On a person-identified call that
+includes the person's preferred name and callback number; a
+service-identified call holds the service's name and calling line instead.
+The adapter deletes it (`DELETE /delete-retell-llm/<id>`):
 
 - at once, when Retell answers the call request with a refusal (400, 401, 402,
   422 or 429), since no call can be using it;
@@ -223,9 +225,35 @@ any `handbook_config` at all, empty or not; only an absent or null one
 passes.
 
 Leave the number with no outbound agent; calls name the agent per call.
-Inbound calls should hear a fixed message that names no one ("This line only
-places calls. Please contact your customer directly."). How to set that up
-on a Retell number with no agent is not yet checked against Retell's docs.
+
+Give the number an inbound agent that plays one fixed message naming no one
+and hangs up. A simple-question call gives this line as the number to call
+back (`DELEGATED_CALLS_SERVICE_CALLBACK`), so it must answer. Make a separate
+LLM and agent for it: `start_speaker` `agent`, the message as
+`begin_message`, only the `end_call` tool, `webhook_events: []`, meant so that no
+call report reaches this server (see the caveat below), `data_storage_setting`
+`basic_attributes_only`, contact memory off, `end_call_after_silence_ms`
+10000 and `max_call_duration_ms` 60000. Then attach it with
+`PATCH /update-phone-number/<number>` and
+`{"inbound_agents": [{"agent_id": "<id>", "agent_version": 0, "weight": 1}]}`.
+Read the number back: `inbound_agents` holds one entry and `outbound_agents`
+is still unset.
+
+Read back on 2026-12-21, against the API as it was that day: the number's
+`inbound_agents` held one entry, the new agent; `outbound_agents` was unset;
+the agent had no `webhook_url` and `webhook_events` was `[]`. Not verified:
+whether `[]` means no events at all, or falls back to an account-level
+webhook. If the account has one, check it before relying on this.
+
+Nothing checks this line on its own. Preflight reads the outbound agent, not
+the number, so a callback line with no inbound agent goes unnoticed (#1275).
+Read the number back after any change to it.
+
+Deploy order: set `DELEGATED_CALLS_SERVICE_NAME` and
+`DELEGATED_CALLS_SERVICE_CALLBACK` before, or with, the release that ships a
+service-identified playbook. Until both are set and valid, propose answers
+every call with that playbook 503 `calls_not_enabled`, audited as
+`service_identity_unset`.
 
 ## What preflight refuses
 
@@ -349,8 +377,11 @@ The docs do not settle these. Check each on a call to a number you control:
 
 - With `start_speaker: user`, the agent waits for the callee to speak, then
   says the first message word for word. The message must say the call is
-  recorded and transcribed. The greeting after that disclosure is the
-  operator's caller setting when one is saved, as shown on the approval card.
+  recorded and transcribed. On a person-identified call, the greeting after
+  that disclosure is the operator's caller setting when one is saved. A
+  service-identified call (office-info) says the fixed service line instead:
+  "I'm calling from {service} with a quick question." Either way it is shown
+  on the approval card.
 - Voicemail gets the plan's voicemail message, as shown on the approval card,
   and nothing else. Ring out to voicemail and listen to what was left.
 - The call ran the per-call LLM, not the placeholder. The call object does not

@@ -279,6 +279,29 @@ def _will_not(agent_prompt):
             if all(rule in prompt for rule in rules)]
 
 
+def _service_line(service, first_message, agent_prompt):
+    """{'name', 'number'} for the card, or None. Read from the sealed
+    words, like _name_in_opening, so the card never states it on faith:
+    shown only when the opening names the service and the prompt holds
+    its callback in the spoken form the renderer gives it. A positive claim
+    only: None is not a finding, and the card says so separately when the
+    plan has a service its words do not bear out."""
+    if not isinstance(service, dict):
+        return None
+    name, callback = service.get('name'), service.get('callback')
+    if not (isinstance(name, str) and isinstance(callback, str)
+            and isinstance(first_message, str)
+            and isinstance(agent_prompt, str)):
+        return None
+    m = re.fullmatch(r'\+1([0-9]{3})([0-9]{3})([0-9]{4})', callback)
+    if (m is None
+            or ('calling from %s with a quick question.' % name)
+            not in first_message
+            or ('"%s"' % '-'.join(m.groups())) not in agent_prompt):
+        return None
+    return {'name': name, 'number': _grouped(callback)}
+
+
 def _call_card(action):
     """The call plan as the person approves it: who is called, what is said
     about them, what may be agreed, and every word sent to the voice agent."""
@@ -286,12 +309,20 @@ def _call_card(action):
     contact = plan.get('contact') or {}
     disclosures = [d for d in plan.get('disclosures') or []
                    if isinstance(d, dict)]
+    service = _service_line(plan.get('service'), plan.get('first_message'),
+                            plan.get('agent_prompt'))
     return {
         'label': contact.get('label'),
         'phone_e164': contact.get('phone_e164'),
         'number': _grouped(contact.get('phone_e164')),
         'callee_kind': contact.get('callee_kind'),
         'disclosures': disclosures,
+        # Set only on a service-identified plan: the operator's service
+        # and calling line, which the call names instead of the person.
+        'service': service,
+        # A plan that has a service but whose words do not show it: the
+        # card says so rather than staying silent about who is named.
+        'service_unconfirmed': 'service' in plan and service is None,
         'name_in_opening': _name_in_opening(disclosures,
                                             plan.get('first_message')),
         'will_not': _will_not(plan.get('agent_prompt')),
@@ -568,9 +599,10 @@ def review_form(action_id):
     if action is None:
         return _error(404, 'Unknown action')
     if action.kind == 'delegated-call' and not internal_secret_presented():
-        # The card shows the person's name, callback number and the number
-        # called. The write token above is the proposing agent's too; only
-        # the login-gated approval relay holds the secret. That relay is the
+        # The card shows the number called and, on a person-identified
+        # call, the person's name and callback number. The write token above
+        # is the proposing agent's too; only the login-gated approval relay
+        # holds the secret. That relay is the
         # out-of-repo approval surface, which must send X-Internal-Secret
         # on this GET for this kind. Without it this fails closed (401): an
         # approval page for a call breaks rather than leaks.

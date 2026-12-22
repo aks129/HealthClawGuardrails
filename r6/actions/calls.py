@@ -3,8 +3,10 @@ The delegated-call builder: the only way a `delegated-call` is staged.
 
 The assistant passes references and choices, never text to speak: a
 playbook id, a saved contact's id, and enum values for the playbook's
-`stated` slots. The engine builds the call plan from those, the person's
-attested facts and the saved contact, renders the script once, at
+`stated` slots. The engine builds the call plan from those, the saved
+contact and either the person's attested facts or, for a
+service-identified playbook ("identifies": "service"), the operator's
+service name and calling line; it renders the script once, at
 propose, and stores it in the payload. The confirmation seal then fixes
 those bytes: a later playbook edit or deploy does not change a stored
 plan. Values from the person's saved details are stored verbatim.
@@ -14,7 +16,10 @@ Checked here, before anything is staged:
 - the contact is the tenant's own and active;
 - its number is on DELEGATED_CALLS_NUMBERS, when that is set;
 - the office's local time is inside the calling window;
-- the person has attested the name to use and a callback number;
+- for a person-identified playbook, the person has attested the name to
+  use and a callback number; for a service-identified one, the service
+  name and callback are set and valid (503 calls_not_enabled, reason
+  service_identity_unset, when not);
 - no identity fact comes from the assistant;
 - the stored caller settings pass their rules and the red-flag screen (a
   row that does not refuses every proposal with 503 calls_not_enabled and
@@ -35,7 +40,8 @@ most one row per request, and its requests are bounded only by the
 blueprint's request rate limit (rate_limit_middleware). A refusal of the
 grant itself is audited by the kernel, under the kernel's budget.
 
-The payload holds the person's details and the number.
+The payload holds the number and, on a person-identified call, the
+person's details; a service-identified call holds the service's instead.
 ProposedAction.to_dict() gives a tenant token the summary, the slot names
 and their sources, nothing more. Pinned for this route's answer, the
 status GET, and the commit and confirm answers. The review page shows the
@@ -54,9 +60,11 @@ registers only when VOICE_PROVIDER is set. Unset, no executor exists and an
 approved plan ends `failed` with provider_not_configured at confirm
 (tests/actions/test_delegated_call_builder.py pins both).
 
-Deployment settings, both listed in README.md and .env.example:
+Deployment settings, all listed in README.md and .env.example:
 DELEGATED_CALLS_TENANTS fails closed when unset; DELEGATED_CALLS_NUMBERS,
-when unset, adds no number check beyond the saved-contact rules.
+when unset, adds no number check beyond the saved-contact rules;
+DELEGATED_CALLS_SERVICE_NAME and DELEGATED_CALLS_SERVICE_CALLBACK fail
+closed for service-identified calls when either is unset or invalid.
 
 Confirm runs refuse_at_confirm() after its claim and before any provider
 request. A plan is a snapshot, so it re-checks what may have moved since:
@@ -83,10 +91,12 @@ from r6.actions.facts import FACT_RULES, DelegationFact
 from r6.actions.models import ProposedAction, _utcnow
 from r6.actions.playbooks import (IDENTITY_TYPES, PREAMBLE_FACTS, load_all,
                                   outcome_field_names, outcome_schema)
-from r6.actions.playbooks.render import RenderError, render_call_script
+from r6.actions.playbooks.render import (RenderError, render_call_script,
+                                         service_identity)
 from r6.actions.routes import (_emergency_refusal_or_none, _error,
                                _tenant_or_none, actions_blueprint,
                                cap_from_env)
+from r6.actions.safety import screen_text
 from r6.actions.state import transition_action
 from r6.audit import add_audit_event
 from r6.body_guard import json_body_within_depth
@@ -216,6 +226,24 @@ def _parsed_body():
     return body, None
 
 
+def _service_or_none():
+    """(name, callback) the operator set for service-identified calls, as
+    stored, or None when either is unset, fails the render rule, or the
+    name hits the red-flag screen. The name is the operator's text, like the
+    stored caller settings, so a hit is a setting to fix (503), not an
+    emergency in this caller's request. Read at propose only: the words are
+    sealed with the plan."""
+    name = os.environ.get('DELEGATED_CALLS_SERVICE_NAME', '').strip()
+    callback = os.environ.get('DELEGATED_CALLS_SERVICE_CALLBACK', '').strip()
+    try:
+        service_identity(name, callback)
+    except RenderError:
+        return None
+    if screen_text(name) is not None:
+        return None
+    return name, callback
+
+
 def _identity_from_assistant(playbook, stated):
     """The stated keys that name an identity fact. Only the person's own
     attestation supplies those, never the assistant."""
@@ -229,7 +257,7 @@ def _is_number(playbook, slot):
         slot in playbook.slots and playbook.slots[slot].type == 'phone')
 
 
-def _plan(playbook, contact, facts, script):
+def _plan(playbook, contact, facts, script, service=None):
     schema = outcome_schema(playbook)
     disclosures = []
     for d in script.disclosures:
@@ -241,7 +269,7 @@ def _plan(playbook, contact, facts, script):
             item['value'] = facts[d.slot].value
             item['attested_at'] = facts[d.slot].attested_at.isoformat()
         disclosures.append(item)
-    return {
+    plan = {
         'plan_version': PLAN_VERSION,
         'playbook': {'id': playbook.id, 'version': playbook.version},
         'contact': {'id': contact.id, 'label': contact.label,
@@ -263,6 +291,12 @@ def _plan(playbook, contact, facts, script):
         'voicemail_message': script.voicemail_message,
         'limits': {'max_duration_s': MAX_DURATION_S},
     }
+    if service:
+        # Who the call says is calling, when it is not the person: the
+        # card shows it. Operator values, never the person's. Absent on a
+        # person-identified plan, so those plans are unchanged.
+        plan['service'] = {'name': service[0], 'callback': service[1]}
+    return plan
 
 
 @actions_blueprint.route('/calls/propose', methods=['POST'])
@@ -323,9 +357,25 @@ def propose_call():
                         _hours_message(opens), errors.OUTSIDE_CALLING_HOURS,
                         next_window=opens.isoformat())
 
-    facts = {f.key: f for f in
-             DelegationFact.query.filter_by(tenant_id=tenant.id).all()}
-    missing = [k for k in PREAMBLE_FACTS if k not in facts]
+    service = None
+    if playbook.identifies == 'service':
+        # Names the operator's service, never the person: their facts are
+        # not queried (pinned by test_the_service_path_never_queries_facts).
+        facts = {}
+        service = _service_or_none()
+        if service is None:
+            logger.error('service-identified call refused: '
+                         'DELEGATED_CALLS_SERVICE_NAME or '
+                         'DELEGATED_CALLS_SERVICE_CALLBACK unset or invalid')
+            return _refused(tenant, 'service_identity_unset', 503,
+                            'Calls cannot be prepared until the service '
+                            'name and callback number are set.',
+                            errors.CALLS_NOT_ENABLED)
+    else:
+        facts = {f.key: f for f in DelegationFact.query.filter_by(
+            tenant_id=tenant.id).all()}
+    missing = ([k for k in PREAMBLE_FACTS if k not in facts]
+               if playbook.identifies == 'person' else [])
     if missing:
         return _refused(tenant, 'facts_missing', 422,
                         'The person has not saved the name to use on calls '
@@ -348,6 +398,8 @@ def propose_call():
             playbook, contact_label=contact.label,
             callee_kind=contact.callee_kind,
             facts={k: f.value for k, f in facts.items()}, stated=stated,
+            service_name=service and service[0],
+            service_callback=service and service[1],
             # Read here and nowhere later: the words are sealed with the
             # plan, so a settings change never reaches a proposed call.
             **settings)
@@ -360,9 +412,9 @@ def propose_call():
     # The red-flag floor, over every value the agent would speak. Numbers
     # are left out: they passed a digits-only rule, and '911' inside one is
     # not an emergency.
-    # The operator's greeting and voicemail are not here: the stored-settings
-    # check above screened them, so a hit in them is the operator's, not an
-    # emergency in this caller's request.
+    # The operator's greeting, voicemail and service name are not here: the
+    # stored-settings check and _service_or_none screened them, so a hit in
+    # them is the operator's, not an emergency in this caller's request.
     spoken = [contact.label] + list(stated.values()) + [
         d.value for d in script.disclosures
         if not _is_number(playbook, d.slot)]
@@ -371,7 +423,8 @@ def propose_call():
         return refusal
 
     action = ProposedAction(tenant_id=tenant.id, kind=KIND,
-                            payload=_plan(playbook, contact, facts, script))
+                            payload=_plan(playbook, contact, facts, script,
+                                          service))
     db.session.add(action)
     db.session.flush()
     add_audit_event(
