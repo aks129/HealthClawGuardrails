@@ -6,7 +6,8 @@ import types
 import pytest
 
 from r6.actions.playbooks import load_all, parse_playbook
-from r6.actions.playbooks.render import (CALL_RULES, MENU_RULE,
+from r6.actions.playbooks.render import (CALL_RULES, MENU_NOTICE_EXCEPTION,
+                                         MENU_RULE,
                                          SERVICE_CALL_RULES,
                                          allows_keypad,
                                          render_call_script)
@@ -53,11 +54,28 @@ def test_only_the_call_that_names_no_one_may_use_a_menu():
         assert value not in service.first_message + service.agent_prompt
 
 
-def test_the_two_rule_sets_differ_only_in_rule_two():
+def test_the_two_rule_sets_differ_only_in_rules_two_and_six():
     """MUTATION: SERVICE_CALL_RULES = CALL_RULES -> red."""
     ours, theirs = CALL_RULES.split('\n'), SERVICE_CALL_RULES.split('\n')
     assert len(ours) == len(theirs)
-    assert [a[:2] for a, b in zip(ours, theirs) if a != b] == ['2.']
+    assert [a[:2] for a, b in zip(ours, theirs) if a != b] == [
+        '2.', '6.']
+
+
+def test_only_a_recorded_menu_notice_is_excepted_from_rule_six():
+    """The rule itself stays whole on both calls, and only the call that may
+    use a menu has the exception. MUTATION: put it in CALL_RULES, or replace
+    the rule with it -> red."""
+    rule = ('6. If anyone mentions an emergency or urgent symptoms, say the '
+            'person will contact them directly, and end the call.')
+    six = {name: [line for line in _script(name).agent_prompt.split('\n')
+                  if line.startswith('6.')] for name in ('person', 'service')}
+    assert six['person'] == [rule]
+    assert six['service'] == [rule + MENU_NOTICE_EXCEPTION]
+    for words in ('the recorded notice a phone menu plays to every caller',
+                  'If a person mentions an emergency, or you cannot tell '
+                  'whether it is a recording, there is no exception.'):
+        assert words in MENU_NOTICE_EXCEPTION
 
 
 @pytest.mark.parametrize('words', [
@@ -128,6 +146,9 @@ def test_the_card_says_when_keys_may_be_pressed(app, identifies, shown):
         page = render_template('_call_plan_card.html', kind_label='Call',
                                call=_call_card(action))
     assert ('id="menu-keys"' in page) is shown
+    assert ("past a menu's recorded emergency" in page) is shown
+    # The rule still backs this line on both.
+    assert 'Stay on if anyone mentions an emergency.' in page
     # Both rule sets still back this line.
     assert ('Say anything about you to voicemail, a machine or a phone menu.'
             in page)

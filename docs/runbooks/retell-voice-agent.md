@@ -108,8 +108,10 @@ On the first supervised call that meets a menu, count the tones you hear and
 check that `keys_reported` is true, `keys_unread` is false,
 `tool_calls_unrecognised` is 0 **and `keys_pressed`
 equals that count**. Check too that it gets past a recorded emergency notice
-("if this is an emergency, hang up and dial 911"): call rule 6 ends the call when
-an emergency is mentioned, and may end it there.
+("if this is an emergency, hang up and dial 911"). Call rule 6 ends the call when
+an emergency is mentioned; on a service-identified call it excepts that notice
+(`MENU_NOTICE_EXCEPTION`), and only an instruction makes the model tell the two
+apart.
 
 On that same call, check that:
 
