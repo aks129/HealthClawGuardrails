@@ -69,7 +69,9 @@ def test_the_page_lists_the_key_count_a_call_leaves(client):
     """MUTATION: drop either sentence from privacy.html -> red."""
     page = ' '.join(client.get('/privacy').get_data(as_text=True).split())
     assert ('We also keep how many keys the assistant pressed in a phone '
-            'menu, and whether it may have keyed in more than a menu choice, '
-            'but never which keys.') in page
-    assert 'nothing that was said, and the same count of keys.' in page
-    assert 'how many keys the assistant pressed;' in page
+            'menu, and whether it may have keyed in more than a menu '
+            'choice. We do not note which keys, though a menu that reads them '
+            'back is in the transcript.') in page
+    assert 'nothing that was said, and the same two notes about keys.' in page
+    assert ('how many keys the assistant pressed and whether that looked like '
+            'more than a menu choice;') in page

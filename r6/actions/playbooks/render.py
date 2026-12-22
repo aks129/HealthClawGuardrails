@@ -87,7 +87,8 @@ _HANG_UP = ' End the call.'
 #: one. Navigation only, by instruction: it is told never to enter data. The
 #: adapter gives a call its keypad only when the sealed prompt opens with
 #: the rules that hold this text (allows_keypad;
-#: test_the_keypad_goes_only_to_a_prompt_with_the_menu_rule). The limits in
+#: test_the_keypad_goes_only_to_a_prompt_with_the_menu_rule,
+#: test_the_menu_rule_quoted_later_in_a_prompt_gives_no_keypad). The limits in
 #: it are instructions, not enforced; the call's time limit is.
 MENU_RULE = (
     ' At voicemail or an answering machine, end the call. At a phone menu, '

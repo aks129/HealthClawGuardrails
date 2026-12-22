@@ -16,7 +16,8 @@
       </p>
       <p class="legal__meta">
         Changes on December 22, 2026: section 4 now says that a call which meets a phone menu leaves a count of the
-        keys the assistant pressed, never which keys, and that the count stays in our activity log.
+        keys the assistant pressed and a note of whether it looked like more than a menu choice, not which keys, and
+        that both stay in our activity log.
       </p>
       <p class="legal__meta">
         Changes on December 21, 2026: section 5 now says that a simple question to an office, such as its
@@ -155,9 +156,9 @@
         When calling is turned on and you approve a call, HealthClaw keeps what came back from it in your private
         space: the transcript, the answers drawn from it, when the call started and ended, and how it ended. We also
         keep how many keys the assistant pressed in a phone menu, and whether it may have keyed in more than a menu
-        choice, but never which keys. We do not keep the recording. These stay until that space is deleted, and deleting it deletes them. If a call is
+        choice. We do not note which keys, though a menu that reads them back is in the transcript. We do not keep the recording. These stay until that space is deleted, and deleting it deletes them. If a call is
         still running when you delete the space, we do not keep what is said on it. Our activity log also notes each
-        call: how it ended and how long it lasted, with nothing that was said, and the same count of keys. Like the rest of that
+        call: how it ended and how long it lasted, with nothing that was said, and the same two notes about keys. Like the rest of that
         log, the note stays after you delete.
       </p>
       <h3>Self-Hosted Deployments</h3>
@@ -197,7 +198,8 @@
       </p>
       <ul>
         <li>our log of when your records were looked at or shared, including the deletion itself, and of how each
-            phone call ended, how long it lasted and how many keys the assistant pressed;</li>
+            phone call ended, how long it lasted, how many keys the assistant pressed and whether that looked like more than a menu
+            choice;</li>
         <li>a note that each deleted space was closed, with only its id and the time;</li>
         <li>records of the permissions you gave apps through the connector: which app, what it could do, and
             when; they hold no health data and expire after 31 days;</li>

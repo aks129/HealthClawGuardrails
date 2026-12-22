@@ -84,7 +84,7 @@ row say:
 | Flag | Meaning |
 |---|---|
 | `keys_reported` | `False`: Retell's report had no readable `transcript_with_tool_calls`. Nothing is known about keys. |
-| `tool_calls_seen` | How many tool calls of any kind the report listed. 0 with `keys_pressed` 0: there was nothing to recognise a press in. |
+| `tool_calls_seen` | How many tool calls of any kind the report listed. Ending the call is one. 0 on a call the agent ended suggests the report's shape differs from what this code reads. |
 | `keys_pressed` | How many keys were recognised in the report. Never which. |
 | `long_key_run` | `LONG_KEY_RUN` (`r6/actions/voice/__init__.py`) or more keys with nothing said between them: it may have entered data. |
 | `keys_unread` | At least one press whose keys could not be read. Each counts as one key, its least, so `long_key_run` false then proves nothing. |
@@ -102,6 +102,21 @@ check that `keys_reported` is true, `keys_unread` is false **and `keys_pressed`
 equals that count**. Check too that it gets past a recorded emergency notice
 ("if this is an emergency, hang up and dial 911"): call rule 6 ends the call when
 an emergency is mentioned, and may end it there.
+
+On that same call, check that:
+
+- the person who comes on after the menu hears, before anything else, that this
+  is an AI assistant and that the call is recorded and transcribed. The first
+  message may have played to the menu, and only an instruction (`MENU_RULE`)
+  repeats it;
+- it gets past a menu that offers a transfer or takes only speech. Rules 1 and 8
+  could be read as ending the call there.
+
+`keys_pressed` never says which keys, but a menu that reads an entry back ("you
+entered...") puts them in the kept transcript.
+
+Before a release that adds the `ivr_option` check, read the live agent: if that
+option is set, preflight refuses every call.
 
 Checked without a call on 2026-12-22: `POST /create-retell-llm` accepted the keypad
 tool as the adapter sends it (201, `delay_ms` 1500 read back). The answer also
