@@ -19,16 +19,17 @@ from typing import NamedTuple
 MAX_DAYS = 30
 
 
-class Exemption(NamedTuple):
+class AuditException(NamedTuple):
     advisory: str
     package: str
     approved: datetime.date
     last_day: datetime.date  # inclusive, UTC
     reason: str
+    approval: str  # link to the owner's approval
 
 
 EXCEPTIONS = (
-    Exemption(
+    AuditException(
         advisory='CVE-2026-137940',
         package='pillow',
         approved=datetime.date(2026, 12, 22),
@@ -36,20 +37,24 @@ EXCEPTIONS = (
         reason='ImageMath can crash on a crafted image. Pillow comes in only '
                'through reportlab, and nothing here calls ImageMath. The fix '
                'is merged upstream and due in Pillow 13.1.0 on 2027-01-02. '
-               'Remove this entry when the lockfile moves to 13.1.0.'),
+               'Remove this entry when the lockfile moves to 13.1.0.',
+        approval='https://github.com/aks129/HealthClawGuardrails/pull/1280#issuecomment-7964330009'),
 )
 
 
-def live(today: datetime.date) -> list[Exemption]:
-    return [e for e in EXCEPTIONS if e.approved <= today <= e.last_day]
+def live(today: datetime.date) -> list[AuditException]:
+    return [e for e in EXCEPTIONS
+            if e.approved <= today <= e.last_day
+            and (e.last_day - e.approved).days <= MAX_DAYS]
 
 
 def main() -> int:
     today = datetime.datetime.now(datetime.timezone.utc).date()
     entries = live(today)
-    for e in entries:
-        print(f'::warning::audit exception: {e.advisory} ({e.package}) '
-              f'until {e.last_day}', file=sys.stderr)
+    for e in EXCEPTIONS:
+        state = f'applies until {e.last_day}' if e in entries else 'does not apply today'
+        print(f'::warning::audit exception for {e.advisory} ({e.package}) '
+              f'{state}', file=sys.stderr)
     print(' '.join(f'--ignore-vuln {e.advisory}' for e in entries))
     return 0
 

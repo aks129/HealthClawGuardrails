@@ -389,7 +389,9 @@ jobs:
         # Through scripts/audit_with_retry.py (#589): a registry outage is
         # retried with backoff and, if it persists, fails with its own exit
         # code and a message naming the outage; a finding is never retried
-        # and keeps pip-audit's exit code. Nothing is suppressed.
+        # and keeps pip-audit's exit code. The wrapper
+        # suppresses nothing; the only suppression is the expiring list in
+        # scripts/audit_exceptions.py, which the step's warnings name.
         run: uv run python scripts/audit_with_retry.py -- uv run --with pip-audit==2.9.0 pip-audit --strict --format json --output audit.json $(uv run python scripts/audit_exceptions.py)
 
       - name: The audit examined the project, not an empty interpreter
