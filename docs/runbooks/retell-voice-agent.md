@@ -45,9 +45,10 @@ the script until it is deleted.
 1. Retell cannot take a whole prompt in the call request. Its per-call
    override reaches the first message, not the prompt. So the adapter
    creates one Retell LLM per call (`POST /create-retell-llm`) holding the
-   sealed prompt and first message verbatim, with only `end_call`, no
-   knowledge base, and `start_speaker: user`. There is no keypad tool: the
-   sealed rules end the call at a phone menu. Its id is logged at INFO
+   sealed prompt and first message verbatim, with `end_call`, no knowledge
+   base, and `start_speaker: user`. It also gets the keypad (`press_digit`)
+   when the sealed prompt holds the menu rule, which only a
+   service-identified call has (see "Phone menus"). Its id is logged at INFO
    (`retell LLM created: llm_id=... attempt=...`) before the call goes out.
    The first message must say the call is recorded, or nothing is sent.
 2. It then calls `POST /v2/create-phone-call` with the configured agent
@@ -65,6 +66,33 @@ Retell retries a webhook that gets no 2xx within 10 seconds, up to 3 times
 retried like any other refusal. The docs do not give the interval, or say
 whether a retry is signed afresh. One sent with the first timestamp after 5
 minutes is refused here; reconcile then asks for the call.
+
+## Phone menus
+
+A service-identified call may press keys to get through a phone menu to a
+person. It enters no data. A person-identified call ends at a menu, because
+its opening line says a name. The rule is `MENU_RULE` in
+`r6/actions/playbooks/render.py`.
+
+Retell's keypad tool has no list of allowed keys, so which keys are pressed is
+an instruction, not a control. What is enforced: the call holds no detail of
+the person's to enter, the keypad is absent without the rule, and the time
+limit ends the call. After the call, `call_records.flags_json` and the audit
+row say:
+
+| Flag | Meaning |
+|---|---|
+| `keys_reported` | `False`: Retell's report had no readable `transcript_with_tool_calls`. Nothing is known about keys. |
+| `keys_pressed` | How many keys. Never which. |
+| `long_key_run` | 3 or more keys with nothing said between them: it may have entered data. Read the call. |
+| `keys_unread` | A press whose keys could not be read; it counts as one. |
+
+**Not verified on a real call** (OpenAPI revision 2026-12-21-6967f3e does not
+say): the name of the field inside `arguments` that holds the digits, and
+whether the `call_analyzed` body carries `transcript_with_tool_calls`. On the
+first supervised call that meets a menu, check that `keys_reported` is true and
+`keys_unread` is false. The flags show what the agent tried to press, not what
+the line received.
 
 ## Deleting the per-call LLM
 
@@ -271,6 +299,8 @@ and its stored LLM (`GET /get-retell-llm/<llm_id>`). It refuses to call if:
   what is said;
 - the agent's webhook URL is not exactly this server's voice callback, or
   its events exclude `call_analyzed`;
+- the agent has an `ivr_option` ("IVR Hangup" in the dashboard), whose only
+  action is to hang up at a phone menu;
 - the stored LLM has a knowledge base, an MCP server, states, or any tool but
   `end_call`;
 - the stored LLM's text is not the placeholder's: `general_prompt` exactly
@@ -300,8 +330,8 @@ to preflight.
 
 `allow_user_dtmf` is `true` by default, and preflight leaves it alone. It
 lets the person who answers press keys, which reach the model as their
-input, the same as their words. It gives the agent no way to press keys: the
-agent's only tool is `end_call`.
+input, the same as their words. It gives the agent no way to press keys;
+only the per-call LLM's `press_digit` does.
 
 A refused call logs only `preflight_failed`. To see the reasons, run this
 where the settings are set (it reads the agent and LLM, and places nothing):

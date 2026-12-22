@@ -68,7 +68,8 @@ def test_an_implausible_duration_is_not_stored(app, started, ended, stored):
     assert record.duration_s == stored
     assert (record.started_at, record.ended_at) == (started, ended)
     audit = AuditEventRecord.query.filter_by(resource_id=action_id).one()
-    assert audit.detail == 'call ended; disposition=human; duration_s=%s' % (
+    assert audit.detail == ('call ended; disposition=human; '
+                            'duration_s=%s; keys_reported=False') % (
         'unknown' if stored is None else stored)
 
 

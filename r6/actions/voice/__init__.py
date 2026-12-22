@@ -42,6 +42,25 @@ def verdict(disposition):
     return DISPOSITIONS.get(disposition, DISPOSITIONS['unknown'])
 
 
+#: Keys in one stretch that read as entering data, not choosing from a menu.
+LONG_KEY_RUN = 3
+
+
+def keypad_flags(event):
+    """What is kept about the keys the agent pressed: whether the provider
+    reported them, how many, and whether any stretch looks like data entry.
+    Never the keys, which could be a date of birth. A press that could not
+    be read counts as one, and is flagged as unread."""
+    if event.key_runs is None:
+        return {'keys_reported': False}
+    runs = event.key_runs
+    return {'keys_reported': True,
+            'keys_pressed': sum(1 if r is None else len(r) for r in runs),
+            'long_key_run': any(r is not None and len(r) >= LONG_KEY_RUN
+                                for r in runs),
+            'keys_unread': None in runs}
+
+
 @dataclass(frozen=True)
 class PlacedCall:
     provider_ref: str
@@ -66,6 +85,12 @@ class CallEvent:
     #: it. Only a cross-check: the webhook binds on the action id, kind and
     #: ref, and refuses an event whose tenant is not the bound row's.
     metadata_tenant_id: str = ''
+    #: The keys the agent pressed, one entry for each stretch between two
+    #: things the other side said: the keys as text, or None for a stretch
+    #: with a press that could not be read. None in place of the tuple means
+    #: the provider did not say. Never stored: call_records keeps only what
+    #: keypad_flags makes of it.
+    key_runs: Optional[tuple] = None
 
 
 @runtime_checkable

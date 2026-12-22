@@ -398,6 +398,7 @@ REWRITES = ('the agent adds provider prompt text or rewrites what it says '
             '(handbook, expressive or colloquial mode)')
 STORAGE = 'the agent may keep transcripts and recordings'
 OPEN_LINKS = 'the agent does not sign its recording links'
+HANGS_UP = 'the agent hangs up at a phone menu'
 SAYS = 'the agent LLM says more than the placeholder'
 LLM_EXTRA = 'the agent LLM has MCP servers or states'
 LLM_TOOL = 'the agent LLM has a tool beyond end_call'
@@ -468,7 +469,9 @@ def _set(http, path, **changes):
     (LLM, 'begin_message', 'Hello, this is the clinic line.', SAYS),
     (LLM, 'begin_message', 'absent', SAYS),
     (LLM, 'voice_prompt', 'Sound like a nurse.', SAYS),
-    # Keypad tones would walk a phone menu, which the sealed rules end on.
+    (AGENT, 'ivr_option', {'action': {'type': 'hangup'}}, HANGS_UP),
+    (AGENT, 'ivr_option', {}, HANGS_UP),
+    # A call's own LLM may have the keypad; the stored one only hangs up.
     (LLM, 'general_tools', [{'type': 'press_digit', 'name': 'press_digit'}],
      LLM_TOOL),
 ])
@@ -570,7 +573,7 @@ def test_preflight_reads_only_documented_fields(http):
                  'handbook_config', 'contact_memory_config',
                  'pre_session_tools', 'post_session_tools',
                  'data_storage_setting', 'opt_in_signed_url', 'webhook_url',
-                 'webhook_events'):
+                 'webhook_events', 'ivr_option'):
         assert name in _Seen.asked and name in agent_fields, name
     for name in ('general_tools', 'knowledge_base_ids', 'mcps', 'states'):
         assert name in _Seen.asked and name in llm_fields, name
@@ -1137,9 +1140,17 @@ def test_disconnection_reasons_map_to_dispositions(reason, in_voicemail,
     assert event.disposition == disposition
 
 
-@pytest.mark.parametrize('reached', ['voicemail', 'ivr', 'none', None, []])
+def test_a_hangup_on_a_menu_is_ivr_only():
+    body = _fixture('call_analyzed.json')
+    body['call']['call_analysis']['custom_analysis_data']['reached'] = 'ivr'
+    event = retell.RetellVoiceProvider().parse_event(
+        json.dumps(body).encode())
+    assert event.disposition == 'ivr_only'
+
+
+@pytest.mark.parametrize('reached', ['voicemail', 'none', None, []])
 def test_a_hangup_is_human_only_if_the_call_says_a_person_answered(reached):
-    """Who hung up does not show who was there: a phone menu hangs up too."""
+    """Who hung up does not show who was there."""
     body = _fixture('call_analyzed.json')
     body['call']['call_analysis']['custom_analysis_data']['reached'] = reached
     event = retell.RetellVoiceProvider().parse_event(

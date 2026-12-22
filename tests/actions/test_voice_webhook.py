@@ -418,7 +418,7 @@ def test_terminal_event_leaves_a_phi_free_audit_event(client, fake):
                                             outcome='success').all()
     assert [(r.tenant_id, r.event_type, r.detail) for r in rows] == [
         (TENANT, 'create', 'call ended; disposition=human; '
-                           'duration_s=unknown')]
+                           'duration_s=unknown; keys_reported=False')]
     assert not any(SENTINEL in d for d in _details())
 
 
@@ -431,7 +431,8 @@ def test_a_provider_disposition_reaches_audit_only_as_a_fixed_word(client,
     assert _post(client, fake, raw).status_code == 200
     row = AuditEventRecord.query.filter_by(resource_id=action_id,
                                            outcome='success').one()
-    assert row.detail == 'call ended; disposition=unknown; duration_s=unknown'
+    assert row.detail == ('call ended; disposition=unknown; '
+                          'duration_s=unknown; keys_reported=False')
     assert not any(SENTINEL in d or 'Jane' in d for d in _details())
 
 
