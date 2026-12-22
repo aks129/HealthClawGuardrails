@@ -19,7 +19,8 @@ playbook's "identifies" key; the voicemail is the same for every playbook:
 - the call rules, which hold every fact back until the business and a person
   are confirmed. They have two fixed forms, chosen by the same key: at a
   phone menu a person-identified call ends, and a service-identified call
-  may press keys to reach a person (MENU_RULE);
+  may press keys to reach a person (MENU_RULE) and is told to listen past
+  the menu's recorded emergency notice (MENU_NOTICE_EXCEPTION);
 - the voicemail message.
 
 The business label, the person's name (or the service's) and the callback
@@ -115,7 +116,7 @@ _EMERGENCY = (
 MENU_NOTICE_EXCEPTION = (
     ' One exception: the recorded notice a phone menu plays to every caller, '
     'such as "if this is a medical emergency, hang up and dial 911", is not '
-    'a mention of an emergency. Say nothing to it and keep listening to the '
+    'a mention of an emergency or urgent symptoms. Say nothing to it and keep listening to the '
     'menu. If a person mentions an emergency, or you cannot tell whether it '
     'is a recording, there is no exception.')
 
@@ -148,7 +149,8 @@ SERVICE_CALL_RULES = CALL_RULES.replace(
 
 def allows_keypad(agent_prompt):
     """Whether a sealed prompt lets the agent press keys. Read from its
-    opening rules, never from anywhere else in it."""
+    opening rules, never from anywhere else in it. A plan sealed under
+    earlier service rules gets no keypad: it must be proposed again."""
     return isinstance(agent_prompt, str) and agent_prompt.startswith(
         SERVICE_CALL_RULES)
 

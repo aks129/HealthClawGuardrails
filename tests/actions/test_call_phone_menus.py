@@ -73,6 +73,7 @@ def test_only_a_recorded_menu_notice_is_excepted_from_rule_six():
     assert six['person'] == [rule]
     assert six['service'] == [rule + MENU_NOTICE_EXCEPTION]
     for words in ('the recorded notice a phone menu plays to every caller',
+                  'is not a mention of an emergency or urgent symptoms',
                   'If a person mentions an emergency, or you cannot tell '
                   'whether it is a recording, there is no exception.'):
         assert words in MENU_NOTICE_EXCEPTION
@@ -102,9 +103,12 @@ def test_the_keypad_goes_only_to_a_prompt_with_the_menu_rule(
 
 
 def test_the_menu_rule_quoted_later_in_a_prompt_gives_no_keypad():
-    """MUTATION: MENU_RULE in agent_prompt -> red."""
+    """Nor do service rules from before the current ones. MUTATION:
+    MENU_RULE in agent_prompt -> red."""
     assert allows_keypad(SERVICE_CALL_RULES)
-    for prompt in (CALL_RULES + MENU_RULE, CALL_RULES + SERVICE_CALL_RULES,
+    earlier = SERVICE_CALL_RULES.replace(MENU_NOTICE_EXCEPTION, '')
+    assert earlier != SERVICE_CALL_RULES
+    for prompt in (earlier, CALL_RULES + MENU_RULE, CALL_RULES + SERVICE_CALL_RULES,
                    None, ''):
         assert not allows_keypad(prompt)
 
@@ -136,7 +140,8 @@ def test_the_tools_sent_are_the_ones_chosen(monkeypatch):
 @pytest.mark.parametrize('identifies,shown', [
     ('person', False), ('service', True)])
 def test_the_card_says_when_keys_may_be_pressed(app, identifies, shown):
-    """MUTATION: 'menu_keys': True -> red."""
+    """MUTATION: 'menu_keys': True, or drop any sentence asserted here from
+    the card -> red."""
     from flask import render_template
     from r6.actions.review import _call_card
     action = types.SimpleNamespace(expires_at=None, payload={
@@ -147,8 +152,13 @@ def test_the_card_says_when_keys_may_be_pressed(app, identifies, shown):
                                call=_call_card(action))
     assert ('id="menu-keys"' in page) is shown
     assert ("told to keep listening past a menu's recorded" in page) is shown
-    # The rule still backs this line on both.
-    assert 'Stay on if anyone mentions an emergency.' in page
+    for told in ('and to end the call if a person mentions an emergency.',
+                 'it is told to say again that it is an AI assistant and ask '
+                 'whether this is the right business.'):
+        assert (told in ' '.join(page.split())) is shown
+    # The rule still backs this line on both. 'A person', not 'anyone': the
+    # service call listens past a menu's recorded notice.
+    assert 'Stay on if a person mentions an emergency.' in page
     # Both rule sets still back this line.
     assert ('Say anything about you to voicemail, a machine or a phone menu.'
             in page)

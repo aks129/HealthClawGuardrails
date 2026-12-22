@@ -121,7 +121,10 @@ On that same call, check that:
   message may have played to the menu, and only an instruction (`MENU_RULE`)
   repeats it;
 - it gets past a menu that offers a transfer or takes only speech. Rules 1 and 8
-  could be read as ending the call there.
+  could be read as ending the call there;
+- the call ends when a person mentions an emergency. Do this on a separate call
+  to a number you control, after its menu has played the recorded notice, with
+  someone you have asked to say it.
 
 `keys_pressed` never says which keys, but a menu that reads an entry back ("you
 entered...") puts them in the kept transcript.
