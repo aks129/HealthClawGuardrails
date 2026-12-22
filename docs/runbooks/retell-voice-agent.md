@@ -84,7 +84,8 @@ row say:
 | Flag | Meaning |
 |---|---|
 | `keys_reported` | `False`: Retell's report had no readable `transcript_with_tool_calls`. Nothing is known about keys. |
-| `tool_calls_seen` | How many tool calls of any kind the report listed. Ending the call is one. 0 on a call the agent ended suggests the report's shape differs from what this code reads. |
+| `tool_calls_seen` | How many tool calls the report listed, ending the call included. 0 on a call the agent ended suggests the report's shape differs from what this code reads. |
+| `tool_calls_unrecognised` | How many of those were neither ending the call nor a press this code knows. The call has no other tool, so anything above 0 may be a press missing from `keys_pressed`. |
 | `keys_pressed` | How many keys were recognised in the report. Never which. |
 | `long_key_run` | `LONG_KEY_RUN` (`r6/actions/voice/__init__.py`) or more keys with nothing said between them: it may have entered data. |
 | `keys_unread` | At least one press whose keys could not be read. Each counts as one key, its least, so `long_key_run` false then proves nothing. |
@@ -96,9 +97,11 @@ trail.
 say): the name of the field inside `arguments` that holds the digits; whether
 the `call_analyzed` body carries `transcript_with_tool_calls`; and whether a
 keypad press appears there as a `tool_call_invocation` whose `type` or `name`
-is `press_digit`. If that last one is wrong, the flags read as no keys pressed.
+is `press_digit`. If that last one is wrong, presses show up in `tool_calls_unrecognised`, or in
+no flag at all if they are not listed as tool calls.
 On the first supervised call that meets a menu, count the tones you hear and
-check that `keys_reported` is true, `keys_unread` is false **and `keys_pressed`
+check that `keys_reported` is true, `keys_unread` is false,
+`tool_calls_unrecognised` is 0 **and `keys_pressed`
 equals that count**. Check too that it gets past a recorded emergency notice
 ("if this is an emergency, hang up and dial 911"): call rule 6 ends the call when
 an emergency is mentioned, and may end it there.

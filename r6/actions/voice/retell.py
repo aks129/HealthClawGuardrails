@@ -651,12 +651,19 @@ def _key_runs(call):
     return tuple(runs)
 
 
-def _tool_calls_seen(call):
-    """How many tool calls of any kind the report lists. 0 if unreadable."""
+def _tool_calls(call):
+    """(seen, unrecognised): how many tool calls the report lists, and how
+    many of those are neither a press nor ending the call, the only two the
+    call's LLM is given. (0, 0) if unreadable."""
     turns = call.get('transcript_with_tool_calls')
-    return sum(1 for t in (turns if isinstance(turns, list) else ())
-               if isinstance(t, dict)
-               and t.get('role') == 'tool_call_invocation')
+    calls = [t for t in (turns if isinstance(turns, list) else ())
+             if isinstance(t, dict)
+             and t.get('role') == 'tool_call_invocation']
+    known = {KEYPAD_TOOL['type'], CALL_TOOLS[0]['type']}
+    return len(calls), sum(
+        1 for t in calls
+        if not any(t.get(k) == name for k in ('type', 'name')
+                   for name in known))
 
 
 def _event(call, *, terminal, over):
@@ -672,6 +679,7 @@ def _event(call, *, terminal, over):
         # gives call ids both with and without 'call_' as examples.
         logger.warning('retell call over with no llm_id in its metadata: '
                        'call_id=%s', _loggable(call.get('call_id')))
+    seen, unrecognised = _tool_calls(call)
     return CallEvent(
         provider_ref=call.get('call_id') or '',
         metadata_action_id=metadata.get('action_id') or '',
@@ -684,6 +692,7 @@ def _event(call, *, terminal, over):
                     if t.get('role') in _ROLES),
         extracted=dict(_answers(call)),
         key_runs=_key_runs(call),
-        tool_calls_seen=_tool_calls_seen(call),
+        tool_calls_seen=seen,
+        tool_calls_unrecognised=unrecognised,
         started_at=_when(call.get('start_timestamp')),
         ended_at=_when(call.get('end_timestamp')))

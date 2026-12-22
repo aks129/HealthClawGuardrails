@@ -204,22 +204,36 @@ def test_flags_count_keys_and_mark_a_long_run(runs, flags):
     """MUTATION: LONG_KEY_RUN = 4 -> red; count only the presses that were
     read -> red."""
     if runs is not None:
-        flags = dict(flags, tool_calls_seen=5)
+        flags = dict(flags, tool_calls_seen=5, tool_calls_unrecognised=4)
     assert keypad_flags(CallEvent('ref', 'act', True, 'human', key_runs=runs,
-                                  tool_calls_seen=5)) == flags
+                                  tool_calls_seen=5,
+                                  tool_calls_unrecognised=4)) == flags
 
 
-@pytest.mark.parametrize('turns,seen', [
-    ([], 0), ([SAID, SPOKE], 0),
+END = {'role': 'tool_call_invocation', 'type': 'end_call', 'name': 'end_call',
+       'arguments': '{}'}
+
+
+@pytest.mark.parametrize('turns,seen,unrecognised', [
+    ([], 0, 0), ([SAID, SPOKE], 0, 0),
+    # One call each, told apart: the agent ending the call, and a press this
+    # code does not know.
+    ([END], 1, 0), ([{**END, 'type': None}], 1, 0),
+    ([{**END, 'name': None}], 1, 0),
     # A press Retell logged under a name not known here is still a tool call.
-    ([_press('{"digit": "1"}', type='dtmf_tone', name='tone')], 1),
-    ([_digit('1'), SAID, _digit('2')], 2), (None, 0), ([5], 0),
+    ([_press('{"digit": "1"}', type='dtmf_tone', name='tone')], 1, 1),
+    ([_digit('1'), SAID, _digit('2'), END], 3, 0),
+    ([_press('{}', type={}, name=None)], 1, 1),
+    (None, 0, 0), ([5], 0, 0),
 ])
-def test_no_keys_with_and_without_tool_calls_read_differently(turns, seen):
-    """MUTATION: tool_calls_seen always 0, or counting only presses -> red."""
+def test_no_keys_with_and_without_tool_calls_read_differently(
+        turns, seen, unrecognised):
+    """MUTATION: tool_calls_seen always 0, or counting only presses -> red;
+    count end_call, or a known press, as unrecognised -> red."""
     call = {'call_id': 'call_1', 'transcript_with_tool_calls': turns}
     event = retell._event(call, terminal=True, over=False)
     assert event.tool_calls_seen == seen
+    assert event.tool_calls_unrecognised == unrecognised
 
 
 def test_the_record_and_audit_say_how_many_keys_never_which(app):
@@ -245,7 +259,8 @@ def test_the_record_and_audit_say_how_many_keys_never_which(app):
     record_terminal_event(action, event, 'retell')
     record = CallRecord.query.filter_by(action_id='act-menu').one()
     assert json.loads(record.flags_json) == {
-        'keys_reported': True, 'tool_calls_seen': 1, 'keys_pressed': 8, 'long_key_run': True,
+        'keys_reported': True, 'tool_calls_seen': 1,
+        'tool_calls_unrecognised': 0, 'keys_pressed': 8, 'long_key_run': True,
         'keys_unread': False}
     details = [a.detail for a in AuditEventRecord.query.filter_by(
         tenant_id='tenant-menu') if 'call ended' in (a.detail or '')]
