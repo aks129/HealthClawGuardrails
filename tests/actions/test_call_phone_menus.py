@@ -45,6 +45,10 @@ def test_only_the_call_that_names_no_one_may_use_a_menu():
     assert service.agent_prompt.startswith(SERVICE_CALL_RULES)
     assert MENU_RULE in service.agent_prompt
     assert END_AT_MENU not in service.agent_prompt
+    # A menu's answer is not a wrong party, which would end the call.
+    step = 'A phone menu is not an answer: follow rule 2.'
+    assert step in service.agent_prompt
+    assert step not in person.agent_prompt
     for value in (NAME, '0123'):
         assert value not in service.first_message + service.agent_prompt
 
@@ -65,6 +69,7 @@ def test_the_two_rule_sets_differ_only_in_rule_two():
     'transcribed and which service you are calling from',
 ])
 def test_the_menu_rule_keeps_its_limits(words):
+    """MUTATION: drop any one of these from MENU_RULE -> red."""
     assert words in MENU_RULE
 
 
@@ -198,8 +203,23 @@ def test_the_keys_are_read_from_the_report(turns, runs):
 def test_flags_count_keys_and_mark_a_long_run(runs, flags):
     """MUTATION: LONG_KEY_RUN = 4 -> red; count only the presses that were
     read -> red."""
-    assert keypad_flags(CallEvent('ref', 'act', True, 'human',
-                                  key_runs=runs)) == flags
+    if runs is not None:
+        flags = dict(flags, tool_calls_seen=5)
+    assert keypad_flags(CallEvent('ref', 'act', True, 'human', key_runs=runs,
+                                  tool_calls_seen=5)) == flags
+
+
+@pytest.mark.parametrize('turns,seen', [
+    ([], 0), ([SAID, SPOKE], 0),
+    # A press Retell logged under a name not known here is still a tool call.
+    ([_press('{"digit": "1"}', type='dtmf_tone', name='tone')], 1),
+    ([_digit('1'), SAID, _digit('2')], 2), (None, 0), ([5], 0),
+])
+def test_no_keys_with_and_without_tool_calls_read_differently(turns, seen):
+    """MUTATION: tool_calls_seen always 0, or counting only presses -> red."""
+    call = {'call_id': 'call_1', 'transcript_with_tool_calls': turns}
+    event = retell._event(call, terminal=True, over=False)
+    assert event.tool_calls_seen == seen
 
 
 def test_the_record_and_audit_say_how_many_keys_never_which(app):
@@ -225,7 +245,7 @@ def test_the_record_and_audit_say_how_many_keys_never_which(app):
     record_terminal_event(action, event, 'retell')
     record = CallRecord.query.filter_by(action_id='act-menu').one()
     assert json.loads(record.flags_json) == {
-        'keys_reported': True, 'keys_pressed': 8, 'long_key_run': True,
+        'keys_reported': True, 'tool_calls_seen': 1, 'keys_pressed': 8, 'long_key_run': True,
         'keys_unread': False}
     details = [a.detail for a in AuditEventRecord.query.filter_by(
         tenant_id='tenant-menu') if 'call ended' in (a.detail or '')]

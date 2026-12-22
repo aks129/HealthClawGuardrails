@@ -25,8 +25,10 @@ not see also reach the model, both fixed here: the tool descriptions and
 the extraction-field descriptions.
 
 The per-call LLM has end_call, no knowledge base and no MCP server. It also
-has the keypad when, and only when, the approved prompt holds the menu rule
-(test_the_keypad_goes_only_to_a_prompt_with_the_menu_rule). The agent it
+has the keypad when, and only when, the approved prompt opens with the
+service-call rules (render.allows_keypad;
+test_the_keypad_goes_only_to_a_prompt_with_the_menu_rule,
+test_the_menu_rule_quoted_later_in_a_prompt_gives_no_keypad). The agent it
 runs under is the operator's, so preflight reads it, and its stored LLM, and refuses to run if a tool, knowledge base,
 MCP server, contact memory, handbook config or rewriting mode is attached, if
 it is set to hang up at a phone menu, or if
@@ -649,6 +651,14 @@ def _key_runs(call):
     return tuple(runs)
 
 
+def _tool_calls_seen(call):
+    """How many tool calls of any kind the report lists. 0 if unreadable."""
+    turns = call.get('transcript_with_tool_calls')
+    return sum(1 for t in (turns if isinstance(turns, list) else ())
+               if isinstance(t, dict)
+               and t.get('role') == 'tool_call_invocation')
+
+
 def _event(call, *, terminal, over):
     # As place_call sent it and the signed body returns it.
     metadata = call.get('metadata') or {}
@@ -674,5 +684,6 @@ def _event(call, *, terminal, over):
                     if t.get('role') in _ROLES),
         extracted=dict(_answers(call)),
         key_runs=_key_runs(call),
+        tool_calls_seen=_tool_calls_seen(call),
         started_at=_when(call.get('start_timestamp')),
         ended_at=_when(call.get('end_timestamp')))

@@ -63,3 +63,13 @@ def test_section_4_says_deleting_the_space_deletes_calls():
     assert 'how it ended and how long it lasted, with nothing that was said' \
         in section
     assert 'call_records' in dict(_TENANT_TABLES)
+
+
+def test_the_page_lists_the_key_count_a_call_leaves(client):
+    """MUTATION: drop either sentence from privacy.html -> red."""
+    page = ' '.join(client.get('/privacy').get_data(as_text=True).split())
+    assert ('We also keep how many keys the assistant pressed in a phone '
+            'menu, and whether it may have keyed in more than a menu choice, '
+            'but never which keys.') in page
+    assert 'nothing that was said, and the same count of keys.' in page
+    assert 'how many keys the assistant pressed;' in page

@@ -52,12 +52,15 @@ def keypad_flags(event):
     Never the keys, which could be a date of birth. A press that could not
     be read counts as one key, its least, and is flagged as unread, so a
     run of them still reads as long. No presses means none was recognised
-    in the report, not that none was made."""
+    in the report, not that none was made: tool_calls_seen says how many
+    tool calls there were to recognise one in. No page shows these yet
+    (#1279)."""
     if event.key_runs is None:
         return {'keys_reported': False}
     counts = [sum(1 if keys is None else len(keys) for keys in run)
               for run in event.key_runs]
     return {'keys_reported': True,
+            'tool_calls_seen': event.tool_calls_seen,
             'keys_pressed': sum(counts),
             'long_key_run': any(n >= LONG_KEY_RUN for n in counts),
             'keys_unread': any(None in run for run in event.key_runs)}
@@ -93,6 +96,8 @@ class CallEvent:
     #: the provider did not say. Never stored: call_records keeps only what
     #: keypad_flags makes of it.
     key_runs: Optional[tuple] = None
+    #: How many tool calls of any kind the same report listed.
+    tool_calls_seen: int = 0
 
 
 @runtime_checkable

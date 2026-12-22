@@ -47,8 +47,9 @@ the script until it is deleted.
    creates one Retell LLM per call (`POST /create-retell-llm`) holding the
    sealed prompt and first message verbatim, with `end_call`, no knowledge
    base, and `start_speaker: user`. It also gets the keypad (`press_digit`)
-   when the sealed prompt holds the menu rule, which only a
-   service-identified call has (see "Phone menus"). Its id is logged at INFO
+   when the sealed prompt opens with the service-call rules
+   (`render.allows_keypad`), which only a service-identified call's does
+   (see "Phone menus"). Its id is logged at INFO
    (`retell LLM created: llm_id=... attempt=...`) before the call goes out.
    The first message must say the call is recorded, or nothing is sent.
 2. It then calls `POST /v2/create-phone-call` with the configured agent
@@ -83,9 +84,10 @@ row say:
 | Flag | Meaning |
 |---|---|
 | `keys_reported` | `False`: Retell's report had no readable `transcript_with_tool_calls`. Nothing is known about keys. |
+| `tool_calls_seen` | How many tool calls of any kind the report listed. 0 with `keys_pressed` 0: there was nothing to recognise a press in. |
 | `keys_pressed` | How many keys were recognised in the report. Never which. |
 | `long_key_run` | `LONG_KEY_RUN` (`r6/actions/voice/__init__.py`) or more keys with nothing said between them: it may have entered data. |
-| `keys_unread` | At least one press whose keys could not be read. Each counts as one key, its least. |
+| `keys_unread` | At least one press whose keys could not be read. Each counts as one key, its least, so `long_key_run` false then proves nothing. |
 
 No page shows these flags yet (#1279); until one does, read them in the audit
 trail.
@@ -97,7 +99,9 @@ keypad press appears there as a `tool_call_invocation` whose `type` or `name`
 is `press_digit`. If that last one is wrong, the flags read as no keys pressed.
 On the first supervised call that meets a menu, count the tones you hear and
 check that `keys_reported` is true, `keys_unread` is false **and `keys_pressed`
-equals that count**.
+equals that count**. Check too that it gets past a recorded emergency notice
+("if this is an emergency, hang up and dial 911"): call rule 6 ends the call when
+an emergency is mentioned, and may end it there.
 
 Checked without a call on 2026-12-22: `POST /create-retell-llm` accepted the keypad
 tool as the adapter sends it (201, `delay_ms` 1500 read back). The answer also

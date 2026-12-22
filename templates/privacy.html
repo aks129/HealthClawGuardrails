@@ -12,7 +12,11 @@
       <h1 class="legal__title">Privacy Policy</h1>
       <p class="legal__meta">
         <strong>HealthClaw Guardrails</strong> &middot; healthclaw.io &middot;
-        Effective: March 29, 2026 &middot; Last updated: December 21, 2026
+        Effective: March 29, 2026 &middot; Last updated: December 22, 2026
+      </p>
+      <p class="legal__meta">
+        Changes on December 22, 2026: section 4 now says that a call which meets a phone menu leaves a count of the
+        keys the assistant pressed, never which keys, and that the count stays in our activity log.
       </p>
       <p class="legal__meta">
         Changes on December 21, 2026: section 5 now says that a simple question to an office, such as its
@@ -149,10 +153,11 @@
       <h3>Phone calls</h3>
       <p>
         When calling is turned on and you approve a call, HealthClaw keeps what came back from it in your private
-        space: the transcript, the answers drawn from it, when the call started and ended, and how it ended. We do
-        not keep the recording. These stay until that space is deleted, and deleting it deletes them. If a call is
+        space: the transcript, the answers drawn from it, when the call started and ended, and how it ended. We also
+        keep how many keys the assistant pressed in a phone menu, and whether it may have keyed in more than a menu
+        choice, but never which keys. We do not keep the recording. These stay until that space is deleted, and deleting it deletes them. If a call is
         still running when you delete the space, we do not keep what is said on it. Our activity log also notes each
-        call: how it ended and how long it lasted, with nothing that was said. Like the rest of that
+        call: how it ended and how long it lasted, with nothing that was said, and the same count of keys. Like the rest of that
         log, the note stays after you delete.
       </p>
       <h3>Self-Hosted Deployments</h3>
@@ -192,7 +197,7 @@
       </p>
       <ul>
         <li>our log of when your records were looked at or shared, including the deletion itself, and of how each
-            phone call ended and how long it lasted;</li>
+            phone call ended, how long it lasted and how many keys the assistant pressed;</li>
         <li>a note that each deleted space was closed, with only its id and the time;</li>
         <li>records of the permissions you gave apps through the connector: which app, what it could do, and
             when; they hold no health data and expire after 31 days;</li>
