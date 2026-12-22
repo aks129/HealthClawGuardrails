@@ -1141,6 +1141,7 @@ def test_disconnection_reasons_map_to_dispositions(reason, in_voicemail,
 
 
 def test_a_hangup_on_a_menu_is_ivr_only():
+    """MUTATION: drop the 'ivr' branch of _disposition -> red."""
     body = _fixture('call_analyzed.json')
     body['call']['call_analysis']['custom_analysis_data']['reached'] = 'ivr'
     event = retell.RetellVoiceProvider().parse_event(

@@ -70,7 +70,7 @@ import requests
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from r6.actions.playbooks.render import MENU_RULE
+from r6.actions.playbooks.render import allows_keypad
 from r6.actions.rails import _ProviderTransportError, _safe_json, _safe_request
 from r6.actions.voice import CallEvent, PlacedCall, verdict
 from r6.constant_time import equal
@@ -90,7 +90,7 @@ _SIGNATURE = re.compile(r'v=([0-9]{1,16}),d=([0-9a-f]{64})')
 #: The one tool every call has.
 CALL_TOOLS = ({'type': 'end_call', 'name': 'end_call',
                'description': 'End the call when the call rules say to.'},)
-#: Added only when the sealed prompt holds render.MENU_RULE (_tools). The
+#: Added only when the sealed prompt allows it (render.allows_keypad). The
 #: tool has no list of allowed keys: which key is pressed is the model's
 #: choice, held by the prompt alone and counted afterwards (_key_runs).
 #: delay_ms lets a menu finish; Retell allows 0 to 5000.
@@ -182,7 +182,7 @@ def _tools(agent_prompt):
     """The call's tools. A plan whose approved words do not allow the keypad
     never has one, whenever it was approved."""
     tools = list(CALL_TOOLS)
-    if MENU_RULE in agent_prompt:
+    if allows_keypad(agent_prompt):
         tools.append(dict(KEYPAD_TOOL))
     return tools
 
@@ -631,7 +631,8 @@ def _keys(turn):
 def _key_runs(call):
     """CallEvent.key_runs, from transcript_with_tool_calls. A shape it cannot
     read is None, never an error: a report refused over its keys would lose
-    the call's only transcript."""
+    the call's only transcript. A press is known by its documented role and
+    its type or name; one Retell logged some other way is not seen here."""
     turns = call.get('transcript_with_tool_calls')
     if not isinstance(turns, list) or not all(
             isinstance(t, dict) for t in turns):
@@ -640,7 +641,7 @@ def _key_runs(call):
     for turn in turns + [{'role': 'user'}]:
         if turn.get('role') == 'user':
             if current:
-                runs.append(None if None in current else ''.join(current))
+                runs.append(tuple(current))
             current = []
         elif (turn.get('role') == 'tool_call_invocation' and KEYPAD_TOOL[
                 'type'] in (turn.get('type'), turn.get('name'))):

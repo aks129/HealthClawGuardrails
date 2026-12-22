@@ -8,6 +8,7 @@ import pytest
 from r6.actions.playbooks import load_all, parse_playbook
 from r6.actions.playbooks.render import (CALL_RULES, MENU_RULE,
                                          SERVICE_CALL_RULES,
+                                         allows_keypad,
                                          render_call_script)
 from r6.actions.voice import CallEvent, keypad_flags, retell
 
@@ -49,6 +50,7 @@ def test_only_the_call_that_names_no_one_may_use_a_menu():
 
 
 def test_the_two_rule_sets_differ_only_in_rule_two():
+    """MUTATION: SERVICE_CALL_RULES = CALL_RULES -> red."""
     ours, theirs = CALL_RULES.split('\n'), SERVICE_CALL_RULES.split('\n')
     assert len(ours) == len(theirs)
     assert [a[:2] for a, b in zip(ours, theirs) if a != b] == ['2.']
@@ -74,6 +76,14 @@ def test_the_keypad_goes_only_to_a_prompt_with_the_menu_rule(
     made = retell._tools(_script(identifies).agent_prompt)
     assert [t['type'] for t in made] == tools
     assert 0 <= retell.KEYPAD_TOOL['delay_ms'] <= 5000
+
+
+def test_the_menu_rule_quoted_later_in_a_prompt_gives_no_keypad():
+    """MUTATION: MENU_RULE in agent_prompt -> red."""
+    assert allows_keypad(SERVICE_CALL_RULES)
+    for prompt in (CALL_RULES + MENU_RULE, CALL_RULES + SERVICE_CALL_RULES,
+                   None, ''):
+        assert not allows_keypad(prompt)
 
 
 def test_the_tools_sent_are_the_ones_chosen(monkeypatch):
@@ -136,20 +146,22 @@ SPOKE = {'role': 'agent', 'content': 'One moment.'}
 
 @pytest.mark.parametrize('turns,runs', [
     ([], ()),
-    ([SAID, _digit('2'), SAID, _digit('0')], ('2', '0')),
+    ([SAID, _digit('2'), SAID, _digit('0')], (('2',), ('0',))),
     # Single presses with nothing said between them are one stretch, and
     # the agent's own words do not split it.
-    ([SAID, _digit('0'), _digit('4'), SPOKE, _digit('1')], ('041',)),
-    ([_digit('0412*#')], ('0412*#',)),
-    ([_press('{"digits": 7}')], ('7',)),
+    ([SAID, _digit('0'), _digit('4'), SPOKE, _digit('1')], (('0', '4', '1'),)),
+    ([_digit('0412*#')], (('0412*#',),)),
+    ([_press('{"digits": 7}')], (('7',),)),
     # Known by its name when the type is missing.
-    ([_press('{"digit": "1"}', type=None)], ('1',)),
+    ([_press('{"digit": "1"}', type=None)], (('1',),)),
     # Unreadable: said, never guessed.
-    ([_press('not json')], (None,)), ([_press(None)], (None,)),
-    ([_press('[1]')], (None,)), ([_press('{}')], (None,)),
-    ([_press('{"digit": "1", "delay": "2"}')], (None,)),
-    ([_press('{"digit": true}')], (None,)),
-    ([_digit('2'), _press('{}')], (None,)),
+    ([_press('not json')], ((None,),)), ([_press(None)], ((None,),)),
+    ([_press('[1]')], ((None,),)), ([_press('{}')], ((None,),)),
+    ([_press('{"digit": "1", "delay": "2"}')], ((None,),)),
+    ([_press('{"digit": true}')], ((None,),)),
+    # One press that cannot be read hides neither itself nor its neighbour.
+    ([_digit('2'), _press('{}')], (('2', None),)),
+    ([_press('{}')] * 3, ((None, None, None),)),
     # The other side's keypress and other tools are not ours.
     ([{'role': 'dtmf', 'digit': '5'}], ()),
     ([{'role': 'tool_call_invocation', 'type': 'end_call',
@@ -158,6 +170,7 @@ SPOKE = {'role': 'agent', 'content': 'One moment.'}
     ('absent', None), (None, None), ('x', None), ([5], None),
 ])
 def test_the_keys_are_read_from_the_report(turns, runs):
+    """MUTATION: return found[0] if found -> red."""
     call = {} if turns == 'absent' else {'transcript_with_tool_calls': turns}
     assert retell._key_runs(call) == runs
 
@@ -166,17 +179,25 @@ def test_the_keys_are_read_from_the_report(turns, runs):
     (None, {'keys_reported': False}),
     ((), dict(keys_reported=True, keys_pressed=0, long_key_run=False,
               keys_unread=False)),
-    (('2', '0'), dict(keys_reported=True, keys_pressed=2, long_key_run=False,
+    ((('2',), ('0',)), dict(keys_reported=True, keys_pressed=2, long_key_run=False,
                       keys_unread=False)),
-    (('12',), dict(keys_reported=True, keys_pressed=2, long_key_run=False,
+    ((('12',),), dict(keys_reported=True, keys_pressed=2, long_key_run=False,
                    keys_unread=False)),
-    (('123',), dict(keys_reported=True, keys_pressed=3, long_key_run=True,
-                    keys_unread=False)),
-    ((None, '1'), dict(keys_reported=True, keys_pressed=2, long_key_run=False,
-                       keys_unread=True)),
+    ((('123',),), dict(keys_reported=True, keys_pressed=3, long_key_run=True,
+                       keys_unread=False)),
+    ((('1', '2', '3'),), dict(keys_reported=True, keys_pressed=3,
+                              long_key_run=True, keys_unread=False)),
+    (((None,), ('1',)), dict(keys_reported=True, keys_pressed=2,
+                             long_key_run=False, keys_unread=True)),
+    # Eight presses none of which can be read: still a long run.
+    (((None,) * 8,), dict(keys_reported=True, keys_pressed=8,
+                          long_key_run=True, keys_unread=True)),
+    ((('2', None, None),), dict(keys_reported=True, keys_pressed=3,
+                                long_key_run=True, keys_unread=True)),
 ])
 def test_flags_count_keys_and_mark_a_long_run(runs, flags):
-    """MUTATION: LONG_KEY_RUN = 4 -> red."""
+    """MUTATION: LONG_KEY_RUN = 4 -> red; count only the presses that were
+    read -> red."""
     assert keypad_flags(CallEvent('ref', 'act', True, 'human',
                                   key_runs=runs)) == flags
 
@@ -195,7 +216,7 @@ def test_the_record_and_audit_say_how_many_keys_never_which(app):
         'transcript_with_tool_calls': [SAID, _digit(keyed)]},
         'event': 'call_analyzed'}
     event = retell.RetellVoiceProvider().parse_event(json.dumps(body).encode())
-    assert event.key_runs == (keyed,)
+    assert event.key_runs == ((keyed,),)
     action = ProposedAction(id='act-menu', tenant_id='tenant-menu',
                             kind='delegated-call', payload={},
                             status='executing')

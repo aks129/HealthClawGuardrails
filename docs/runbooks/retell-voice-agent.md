@@ -70,28 +70,40 @@ minutes is refused here; reconcile then asks for the call.
 ## Phone menus
 
 A service-identified call may press keys to get through a phone menu to a
-person. It enters no data. A person-identified call ends at a menu, because
+person. It is told never to enter data; nothing enforces that (below). A person-identified call ends at a menu, because
 its opening line says a name. The rule is `MENU_RULE` in
 `r6/actions/playbooks/render.py`.
 
 Retell's keypad tool has no list of allowed keys, so which keys are pressed is
 an instruction, not a control. What is enforced: the call holds no detail of
-the person's to enter, the keypad is absent without the rule, and the time
+the person's to enter, the keypad is absent unless the prompt opens with those rules, and the time
 limit ends the call. After the call, `call_records.flags_json` and the audit
 row say:
 
 | Flag | Meaning |
 |---|---|
 | `keys_reported` | `False`: Retell's report had no readable `transcript_with_tool_calls`. Nothing is known about keys. |
-| `keys_pressed` | How many keys. Never which. |
-| `long_key_run` | 3 or more keys with nothing said between them: it may have entered data. Read the call. |
-| `keys_unread` | A press whose keys could not be read; it counts as one. |
+| `keys_pressed` | How many keys were recognised in the report. Never which. |
+| `long_key_run` | `LONG_KEY_RUN` (`r6/actions/voice/__init__.py`) or more keys with nothing said between them: it may have entered data. |
+| `keys_unread` | At least one press whose keys could not be read. Each counts as one key, its least. |
+
+No page shows these flags yet (#1279); until one does, read them in the audit
+trail.
 
 **Not verified on a real call** (OpenAPI revision 2026-12-21-6967f3e does not
-say): the name of the field inside `arguments` that holds the digits, and
-whether the `call_analyzed` body carries `transcript_with_tool_calls`. On the
-first supervised call that meets a menu, check that `keys_reported` is true and
-`keys_unread` is false. The flags show what the agent tried to press, not what
+say): the name of the field inside `arguments` that holds the digits; whether
+the `call_analyzed` body carries `transcript_with_tool_calls`; and whether a
+keypad press appears there as a `tool_call_invocation` whose `type` or `name`
+is `press_digit`. If that last one is wrong, the flags read as no keys pressed.
+On the first supervised call that meets a menu, count the tones you hear and
+check that `keys_reported` is true, `keys_unread` is false **and `keys_pressed`
+equals that count**.
+
+Checked without a call on 2026-12-22: `POST /create-retell-llm` accepted the keypad
+tool as the adapter sends it (201, `delay_ms` 1500 read back). The answer also
+carried `speak_after_execution: true`, which the schema does not list for this
+tool: on that first call, listen for anything said to the menu after a press.
+The flags show what the agent tried to press, not what
 the line received.
 
 ## Deleting the per-call LLM
