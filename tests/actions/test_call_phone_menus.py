@@ -146,7 +146,7 @@ def test_the_card_says_when_keys_may_be_pressed(app, identifies, shown):
         page = render_template('_call_plan_card.html', kind_label='Call',
                                call=_call_card(action))
     assert ('id="menu-keys"' in page) is shown
-    assert ("past a menu's recorded emergency" in page) is shown
+    assert ("told to keep listening past a menu's recorded" in page) is shown
     # The rule still backs this line on both.
     assert 'Stay on if anyone mentions an emergency.' in page
     # Both rule sets still back this line.

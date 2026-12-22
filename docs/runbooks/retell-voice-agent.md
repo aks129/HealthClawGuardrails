@@ -76,8 +76,9 @@ minutes is refused here; reconcile then asks for the call.
 ## Phone menus
 
 A service-identified call may press keys to get through a phone menu to a
-person. It is told never to enter data; nothing enforces that (below). A person-identified call ends at a menu, because
-its opening line says a name. The rule is `MENU_RULE` in
+person. It is told never to enter data; nothing enforces that (below). A person-identified call
+has no keypad and is told to end the call at a menu, because its opening line
+says a name. The rule is `MENU_RULE` in
 `r6/actions/playbooks/render.py`.
 
 Retell's keypad tool has no list of allowed keys, so which keys are pressed is
