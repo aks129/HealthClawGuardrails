@@ -376,6 +376,8 @@ jobs:
         # pip-audit does not publish reliable severity metadata for every
         # advisory. Fail on every known vulnerability rather than silently
         # misclassifying one; exceptions require a reviewed, expiring policy.
+        # That policy is scripts/audit_exceptions.py: one named advisory per
+        # entry, each with a last day after which it fails here again.
         #
         # SCOPE, decided deliberately: this audits the runtime dependencies
         # AND the dev group, which is a SUPERSET of the shipped image
@@ -388,7 +390,7 @@ jobs:
         # retried with backoff and, if it persists, fails with its own exit
         # code and a message naming the outage; a finding is never retried
         # and keeps pip-audit's exit code. Nothing is suppressed.
-        run: uv run python scripts/audit_with_retry.py -- uv run --with pip-audit==2.9.0 pip-audit --strict --format json --output audit.json
+        run: uv run python scripts/audit_with_retry.py -- uv run --with pip-audit==2.9.0 pip-audit --strict --format json --output audit.json $(uv run python scripts/audit_exceptions.py)
 
       - name: The audit examined the project, not an empty interpreter
         # The positive half, and the reason this gate is trustworthy now:
