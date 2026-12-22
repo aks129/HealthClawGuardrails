@@ -15,6 +15,11 @@ Until that is confirmed, and every check in "Check on the first supervised
 call" has passed, set `DELEGATED_CALLS_NUMBERS` to numbers you control and use
 synthetic details. The owner signs off before that list is widened or unset.
 
+Until #1282 is closed, keep the list set and use it only for supervised test
+calls. The owner accepted two gaps on that condition (ruling on #1278): the
+notice after a phone menu rests on an instruction, and the key-press parser has
+not met a real report. Read the transcript of every call that meets a menu.
+
 ## What Retell keeps
 
 Retell records every call while it runs. By default it keeps the recording and
@@ -87,7 +92,7 @@ row say:
 | `tool_calls_seen` | How many tool calls the report listed, ending the call included. 0 on a call the agent ended suggests the report's shape differs from what this code reads. |
 | `tool_calls_unrecognised` | How many of those were neither ending the call nor a press this code knows. The call has no other tool, so anything above 0 may be a press missing from `keys_pressed`. |
 | `keys_pressed` | How many keys were recognised in the report. Never which. |
-| `long_key_run` | `LONG_KEY_RUN` (`r6/actions/voice/__init__.py`) or more keys with nothing said between them: it may have entered data. |
+| `long_key_run` | `LONG_KEY_RUN` (`r6/actions/voice/__init__.py`) or more keys with nothing said between them: it may have entered data. A menu that speaks after each key splits the run, so read `keys_pressed` too. |
 | `keys_unread` | At least one press whose keys could not be read. Each counts as one key, its least, so `long_key_run` false then proves nothing. |
 
 No page shows these flags yet (#1279); until one does, read them in the audit
@@ -409,8 +414,8 @@ run, and everything created was deleted.
 So all 17 cases the script had then, and the clean agent, passed against
 the real account. Not run live:
 
-- the cases added since, `pre-session tools` and `placeholder text`, for the
-  next permitted run;
+- the cases added since, `pre-session tools`, `placeholder text` and
+  `menu hang-up` (the `ivr_option` refusal), for the next permitted run;
 - refusals the script has no case for: an engine that is not `retell-llm`,
   an LLM that cannot be read, a response missing an always-returned field,
   a missing setting, and an empty event list;
@@ -460,9 +465,13 @@ The docs do not settle these. Check each on a call to a number you control:
 - About 15 minutes later, get-call returns no transcript, recording link or
   analysis. Note whether `call_status`, `disconnection_reason` and `metadata`
   are still there: the docs do not list them all.
+- On a call that meets a phone menu, every check in "Phone menus". A first call
+  that meets none leaves those checks open.
 
 Then replace the fixtures in `tests/fixtures/retell/` that are written from
 the docs (`call_analyzed.json`, `create_phone_call.json`,
 `create_retell_llm.json`) with these payloads, using made-up names and
-numbers. `get_agent.json` and `get_retell_llm.json` are already live: run 1
+numbers. From the first call that meets a phone menu, also save a `call_analyzed`
+payload that holds a `press_digit` press as a new fixture (#1282).
+`get_agent.json` and `get_retell_llm.json` are already live: run 1
 of the no-dial check saved them, scrubbed.

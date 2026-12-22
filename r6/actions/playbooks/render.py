@@ -89,7 +89,8 @@ _HANG_UP = ' End the call.'
 #: the rules that hold this text (allows_keypad;
 #: test_the_keypad_goes_only_to_a_prompt_with_the_menu_rule,
 #: test_the_menu_rule_quoted_later_in_a_prompt_gives_no_keypad). The limits in
-#: it are instructions, not enforced; the call's time limit is.
+#: it are instructions, not enforced; the call's time limit is. The repeated
+#: notice is one of them, accepted for supervised test calls only (#1282).
 MENU_RULE = (
     ' At voicemail or an answering machine, end the call. At a phone menu, '
     'use the keypad only to reach a person. Listen to the choices, then '

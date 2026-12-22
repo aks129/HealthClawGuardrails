@@ -634,7 +634,8 @@ def _key_runs(call):
     """CallEvent.key_runs, from transcript_with_tool_calls. A shape it cannot
     read is None, never an error: a report refused over its keys would lose
     the call's only transcript. A press is known by its documented role and
-    its type or name; one Retell logged some other way is not seen here."""
+    its type or name; one Retell logged some other way is not seen here. No
+    real report of a press has been read yet (#1282)."""
     turns = call.get('transcript_with_tool_calls')
     if not isinstance(turns, list) or not all(
             isinstance(t, dict) for t in turns):
