@@ -48,7 +48,7 @@ from r6.actions.facts import DelegationFact
 from r6.actions.models import ProposedAction
 from r6.actions.playbooks import (PLAYBOOK_DIR, PlaybookError, load_all,
                                   parse_playbook)
-from r6.actions.playbooks.render import (CALL_RULES, DISCLOSURE,
+from r6.actions.playbooks.render import (SERVICE_CALL_RULES, DISCLOSURE,
                                          VOICEMAIL_MESSAGE, RenderError,
                                          render_call_script)
 from r6.actions.rails import delegated_call
@@ -144,7 +144,7 @@ def test_the_opening_is_the_approved_line():
 
 def test_the_prompt_names_the_service_and_gives_its_number_twice():
     prompt = _render().agent_prompt
-    assert prompt.startswith(CALL_RULES)
+    assert prompt.startswith(SERVICE_CALL_RULES)
     assert '- Business: "%s"\n- Calling from: "%s"' % (LABEL, SERVICE_NAME) \
         in prompt
     assert 'Calling for' not in prompt

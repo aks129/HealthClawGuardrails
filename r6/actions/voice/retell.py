@@ -21,12 +21,17 @@ per-call response engine replaces the agent's (OpenAPI revision
 call"), but its call object does not
 say which one ran, so nothing here can check it after the call: the runbook
 checks it by hand on a supervised call first. And two texts the person does
-not see also reach the model, both fixed here: the end_call description and
+not see also reach the model, both fixed here: the tool descriptions and
 the extraction-field descriptions.
 
-The per-call LLM has only end_call, no knowledge base and no MCP server. The agent it runs under is the operator's, so preflight
-reads it, and its stored LLM, and refuses to run if a tool, knowledge base,
-MCP server, contact memory, handbook config or rewriting mode is attached, or if
+The per-call LLM has end_call, no knowledge base and no MCP server. It also
+has the keypad when, and only when, the approved prompt opens with the
+service-call rules (render.allows_keypad;
+test_the_keypad_goes_only_to_a_prompt_with_the_menu_rule,
+test_the_menu_rule_quoted_later_in_a_prompt_gives_no_keypad). The agent it
+runs under is the operator's, so preflight reads it, and its stored LLM, and refuses to run if a tool, knowledge base,
+MCP server, contact memory, handbook config or rewriting mode is attached, if
+it is set to hang up at a phone menu, or if
 its webhook is not exactly this server's callback. Retell's schema makes those
 fields optional, so an absent one reads as unset, except contact memory,
 which must be there and off
@@ -67,6 +72,7 @@ import requests
 from datetime import datetime, timezone
 from urllib.parse import quote
 
+from r6.actions.playbooks.render import allows_keypad
 from r6.actions.rails import _ProviderTransportError, _safe_json, _safe_request
 from r6.actions.voice import CallEvent, PlacedCall, verdict
 from r6.constant_time import equal
@@ -83,10 +89,17 @@ TOLERANCE_MS = 5 * 60 * 1000
 # sees it: int() raises past 4300 digits.
 _SIGNATURE = re.compile(r'v=([0-9]{1,16}),d=([0-9a-f]{64})')
 
-#: The one tool a call has. The sealed rules end the call at a phone menu,
-#: so there is no keypad tool.
+#: The one tool every call has.
 CALL_TOOLS = ({'type': 'end_call', 'name': 'end_call',
                'description': 'End the call when the call rules say to.'},)
+#: Added only when the sealed prompt allows it (render.allows_keypad). The
+#: tool has no list of allowed keys: which key is pressed is the model's
+#: choice, held by the prompt alone and counted afterwards (_key_runs).
+#: delay_ms lets a menu finish; Retell allows 0 to 5000.
+KEYPAD_TOOL = {'type': 'press_digit', 'name': 'press_digit',
+               'description': 'Press one key to choose from a phone menu, '
+                              'as the call rules say.',
+               'delay_ms': 1500}
 WEBHOOK_PATH = '/r6/actions/voice-callback/retell'
 #: The call is recorded while it runs, so the first message must say so.
 RECORDING_NOTICE = 'this call is being recorded'
@@ -100,6 +113,7 @@ _REFUSALS = (400, 401, 402, 422, 429)
 #: id is stored. A longer value is refused, never cut, and nothing is sent
 #: for it ('a' * 129 rows in tests/actions/test_retell_adapter.py).
 _LLM_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
+_KEYS = re.compile(r'[0-9*#]{1,64}')
 #: Milliseconds up to the year 9999, the last a datetime holds.
 _MAX_MS = 253_402_300_799_999
 #: The timeout for each of release's two requests. requests applies it to
@@ -164,6 +178,15 @@ def _refuse():
     test_a_failed_llm_create_dials_nothing and
     test_a_refused_call_is_classified."""
     return _ProviderTransportError(outcome_unknown=False)
+
+
+def _tools(agent_prompt):
+    """The call's tools. A plan whose approved words do not allow the keypad
+    never has one, whenever it was approved."""
+    tools = list(CALL_TOOLS)
+    if allows_keypad(agent_prompt):
+        tools.append(dict(KEYPAD_TOOL))
+    return tools
 
 
 def _describe(name, kind):
@@ -288,6 +311,9 @@ class RetellVoiceProvider:
             reasons.append('the agent adds provider prompt text or rewrites '
                            'what it says (handbook, expressive or '
                            'colloquial mode)')
+        # Its one action is to hang up when it hears a menu.
+        if agent.get('ivr_option') is not None:
+            reasons.append('the agent hangs up at a phone menu')
         webhook = agent.get('webhook_url')
         if webhook != base + WEBHOOK_PATH:
             reasons.append('the agent webhook is not this server\'s '
@@ -346,7 +372,7 @@ class RetellVoiceProvider:
                                      'general_prompt': agent_prompt,
                                      'begin_message': first_message,
                                      'start_speaker': 'user',
-                                     'general_tools': list(CALL_TOOLS),
+                                     'general_tools': _tools(agent_prompt),
                                      'knowledge_base_ids': [],
                                  })
         except _ProviderTransportError:
@@ -582,9 +608,63 @@ def _disposition(call):
         # call's own answer to say so. Both end needs_review either way.
         if (call.get('call_analysis') or {}).get('in_voicemail'):
             return 'voicemail'
-        if _answers(call).get('reached') != 'human':
+        reached = _answers(call).get('reached')
+        if reached == 'ivr':
+            return 'ivr_only'
+        if reached != 'human':
             return 'unknown'
     return disposition
+
+
+def _keys(turn):
+    """The keys of one press_digit invocation, or None if they cannot be
+    read. Retell documents `arguments` as a stringified JSON object and does
+    not name the key that holds the digits, so exactly one value in it must
+    read as keys."""
+    try:
+        args = json.loads(turn.get('arguments') or '')
+    except (TypeError, ValueError, RecursionError):
+        return None
+    found = [str(v) for v in (args.values() if isinstance(args, dict) else ())
+             if type(v) in (str, int) and _KEYS.fullmatch(str(v))]
+    return found[0] if len(found) == 1 else None
+
+
+def _key_runs(call):
+    """CallEvent.key_runs, from transcript_with_tool_calls. A shape it cannot
+    read is None, never an error: a report refused over its keys would lose
+    the call's only transcript. A press is known by its documented role and
+    its type or name; one Retell logged some other way is not seen here. No
+    real report of a press has been read yet (#1282)."""
+    turns = call.get('transcript_with_tool_calls')
+    if not isinstance(turns, list) or not all(
+            isinstance(t, dict) for t in turns):
+        return None
+    runs, current = [], []
+    for turn in turns + [{'role': 'user'}]:
+        if turn.get('role') == 'user':
+            if current:
+                runs.append(tuple(current))
+            current = []
+        elif (turn.get('role') == 'tool_call_invocation' and KEYPAD_TOOL[
+                'type'] in (turn.get('type'), turn.get('name'))):
+            current.append(_keys(turn))
+    return tuple(runs)
+
+
+def _tool_calls(call):
+    """(seen, unrecognised): how many tool calls the report lists, and how
+    many of those are neither a press nor ending the call, the only two the
+    call's LLM is given. (0, 0) if unreadable."""
+    turns = call.get('transcript_with_tool_calls')
+    calls = [t for t in (turns if isinstance(turns, list) else ())
+             if isinstance(t, dict)
+             and t.get('role') == 'tool_call_invocation']
+    known = {KEYPAD_TOOL['type'], CALL_TOOLS[0]['type']}
+    return len(calls), sum(
+        1 for t in calls
+        if not any(t.get(k) == name for k in ('type', 'name')
+                   for name in known))
 
 
 def _event(call, *, terminal, over):
@@ -600,6 +680,7 @@ def _event(call, *, terminal, over):
         # gives call ids both with and without 'call_' as examples.
         logger.warning('retell call over with no llm_id in its metadata: '
                        'call_id=%s', _loggable(call.get('call_id')))
+    seen, unrecognised = _tool_calls(call)
     return CallEvent(
         provider_ref=call.get('call_id') or '',
         metadata_action_id=metadata.get('action_id') or '',
@@ -611,5 +692,8 @@ def _event(call, *, terminal, over):
                     for t in call.get('transcript_object') or ()
                     if t.get('role') in _ROLES),
         extracted=dict(_answers(call)),
+        key_runs=_key_runs(call),
+        tool_calls_seen=seen,
+        tool_calls_unrecognised=unrecognised,
         started_at=_when(call.get('start_timestamp')),
         ended_at=_when(call.get('end_timestamp')))

@@ -49,6 +49,12 @@
       approving.</p>
     {% endif %}
 
+    {% if call.menu_keys %}
+    <p id="menu-keys">If a phone menu answers, the assistant may press keys
+      to reach a person. It is told never to enter or say any information a
+      menu asks for.</p>
+    {% endif %}
+
     <p class="fw-bold mb-2">What the assistant may agree to</p>
     {% if call.commitments %}
     <ul>{% for c in call.commitments %}<li>{{ c }}</li>{% endfor %}</ul>

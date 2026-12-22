@@ -15,7 +15,7 @@ from datetime import timedelta
 
 from models import db
 from r6.actions.models import ProposedAction, _utcnow
-from r6.actions.voice import DISPOSITIONS, verdict
+from r6.actions.voice import DISPOSITIONS, keypad_flags, verdict
 from r6.audit import add_audit_event
 
 #: Six times the longest call calls.py plans (MAX_DURATION_S), so ringing,
@@ -115,6 +115,7 @@ def _record(action_id, tenant_id, event, provider, state, code):
                    else 'unknown')
     duration = _duration_s(event)
     turns, extracted = event.turns, event.extracted
+    flags = keypad_flags(event)
     if _fasten_models_mod.tenant_closed(tenant_id):
         turns, extracted = (), {}
     db.session.add(CallRecord(
@@ -123,11 +124,13 @@ def _record(action_id, tenant_id, event, provider, state, code):
         disposition=disposition, started_at=event.started_at,
         ended_at=event.ended_at, duration_s=duration,
         transcript_json=json.dumps([list(t) for t in turns]),
-        outcome_json=json.dumps(extracted)))
+        outcome_json=json.dumps(extracted),
+        flags_json=json.dumps(flags)))
     add_audit_event(
         'create', resource_type='ProposedAction', resource_id=action_id,
         agent_id='voice:%s' % provider, tenant_id=tenant_id,
-        detail='call ended; disposition=%s; duration_s=%s'
-        % (disposition, 'unknown' if duration is None else duration))
+        detail='call ended; disposition=%s; duration_s=%s; %s'
+        % (disposition, 'unknown' if duration is None else duration,
+           '; '.join('%s=%s' % kv for kv in flags.items())))
     db.session.commit()
     return state, code

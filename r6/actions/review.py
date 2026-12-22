@@ -50,6 +50,7 @@ from flask import render_template, request
 from models import db
 from r6.actions.confirmations import has_confirmation, issue_confirmation
 from r6.actions.models import PayloadSealed, ProposedAction
+from r6.actions.playbooks.render import allows_keypad
 from r6.actions.registry import get_executor
 from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 from r6.audit import add_audit_event, record_audit_event
@@ -326,6 +327,8 @@ def _call_card(action):
         'name_in_opening': _name_in_opening(disclosures,
                                             plan.get('first_message')),
         'will_not': _will_not(plan.get('agent_prompt')),
+        # The same check the adapter gives a call its keypad by.
+        'menu_keys': allows_keypad(plan.get('agent_prompt')),
         'agrees_only_to_listed': isinstance(plan.get('agent_prompt'), str)
         and AGREE_ONLY_TO_LISTED in plan['agent_prompt'],
         'commitments': [c.get('label') for c in plan.get('commitments') or []

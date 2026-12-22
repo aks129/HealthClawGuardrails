@@ -112,7 +112,8 @@ from r6.actions import caller_settings as cs
 from r6.actions.contacts import DelegationContact
 from r6.actions.facts import DelegationFact
 from r6.actions.models import ProposedAction
-from r6.actions.playbooks.render import (CALL_RULES, DEFAULT_GREETING_BODY,
+from r6.actions.playbooks.render import (CALL_RULES, SERVICE_CALL_RULES,
+                                         DEFAULT_GREETING_BODY,
                                          DEFAULT_VOICEMAIL_BODY, DISCLOSURE,
                                          OPENING, VOICEMAIL_MESSAGE,
                                          VOICEMAIL_PREFIX, RenderError,
@@ -130,7 +131,8 @@ LABEL = 'Corner Sentinel Pharmacy'
 GREETING = 'Hello, I am phoning for {name}. Is this {label}?'
 VOICEMAIL = 'Sorry to miss you. Goodbye for now.'
 FIXED = {'disclosure': DISCLOSURE, 'voicemail_prefix': VOICEMAIL_PREFIX,
-         'call_rules': CALL_RULES}
+         'call_rules': CALL_RULES,
+         'service_call_rules': SERVICE_CALL_RULES}
 TUESDAY = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)
 
 

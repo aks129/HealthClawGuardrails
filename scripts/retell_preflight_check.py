@@ -262,6 +262,8 @@ CASES = {
                          ['the agent does not sign its recording links']),
     'signed links unset': ('agent', {'opt_in_signed_url': None},
                            ['the agent does not sign its recording links']),
+    'menu hang-up': ('agent', {'ivr_option': {'action': {'type': 'hangup'}}},
+                     ['the agent hangs up at a phone menu']),
     'webhook elsewhere': ('agent', {
         'webhook_url': BASE + '/r6/actions/callback/retell'},
         ["the agent webhook is not this server's voice callback"]),

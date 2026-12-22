@@ -42,6 +42,31 @@ def verdict(disposition):
     return DISPOSITIONS.get(disposition, DISPOSITIONS['unknown'])
 
 
+#: Keys in one stretch that read as entering data, not choosing from a menu.
+LONG_KEY_RUN = 3
+
+
+def keypad_flags(event):
+    """What is kept about the keys the agent pressed: whether the provider
+    reported them, how many, and whether any stretch looks like data entry.
+    Never the keys, which could be a date of birth. A press that could not
+    be read counts as one key, its least, and is flagged as unread, so a
+    run of them still reads as long. No presses means none was recognised
+    in the report, not that none was made: tool_calls_unrecognised counts
+    the tool calls that may have been presses this code did not know. No
+    page shows these yet (#1279)."""
+    if event.key_runs is None:
+        return {'keys_reported': False}
+    counts = [sum(1 if keys is None else len(keys) for keys in run)
+              for run in event.key_runs]
+    return {'keys_reported': True,
+            'tool_calls_seen': event.tool_calls_seen,
+            'tool_calls_unrecognised': event.tool_calls_unrecognised,
+            'keys_pressed': sum(counts),
+            'long_key_run': any(n >= LONG_KEY_RUN for n in counts),
+            'keys_unread': any(None in run for run in event.key_runs)}
+
+
 @dataclass(frozen=True)
 class PlacedCall:
     provider_ref: str
@@ -66,6 +91,16 @@ class CallEvent:
     #: it. Only a cross-check: the webhook binds on the action id, kind and
     #: ref, and refuses an event whose tenant is not the bound row's.
     metadata_tenant_id: str = ''
+    #: The keys the agent pressed: one tuple for each stretch between two
+    #: things the other side said, holding one entry per press, the keys as
+    #: text or None if they could not be read. None in place of it all means
+    #: the provider did not say. Never stored: call_records keeps only what
+    #: keypad_flags makes of it.
+    key_runs: Optional[tuple] = None
+    #: How many tool calls of any kind the same report listed.
+    tool_calls_seen: int = 0
+    #: How many of those were neither a press nor ending the call.
+    tool_calls_unrecognised: int = 0
 
 
 @runtime_checkable
