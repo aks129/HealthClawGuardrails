@@ -76,8 +76,9 @@ minutes is refused here; reconcile then asks for the call.
 ## Phone menus
 
 A service-identified call may press keys to get through a phone menu to a
-person. It is told never to enter data; nothing enforces that (below). A person-identified call ends at a menu, because
-its opening line says a name. The rule is `MENU_RULE` in
+person. It is told never to enter data; nothing enforces that (below). A person-identified call
+has no keypad and is told to end the call at a menu, because its opening line
+says a name. The rule is `MENU_RULE` in
 `r6/actions/playbooks/render.py`.
 
 Retell's keypad tool has no list of allowed keys, so which keys are pressed is
@@ -108,8 +109,10 @@ On the first supervised call that meets a menu, count the tones you hear and
 check that `keys_reported` is true, `keys_unread` is false,
 `tool_calls_unrecognised` is 0 **and `keys_pressed`
 equals that count**. Check too that it gets past a recorded emergency notice
-("if this is an emergency, hang up and dial 911"): call rule 6 ends the call when
-an emergency is mentioned, and may end it there.
+("if this is an emergency, hang up and dial 911"). Call rule 6 ends the call when
+an emergency is mentioned; on a service-identified call it excepts that notice
+(`MENU_NOTICE_EXCEPTION`), and only an instruction makes the model tell the two
+apart.
 
 On that same call, check that:
 
@@ -118,7 +121,10 @@ On that same call, check that:
   message may have played to the menu, and only an instruction (`MENU_RULE`)
   repeats it;
 - it gets past a menu that offers a transfer or takes only speech. Rules 1 and 8
-  could be read as ending the call there.
+  could be read as ending the call there;
+- the call ends when a person mentions an emergency. Do this on a separate call
+  to a number you control, after its menu has played the recorded notice, with
+  someone you have asked to say it.
 
 `keys_pressed` never says which keys, but a menu that reads an entry back ("you
 entered...") puts them in the kept transcript.

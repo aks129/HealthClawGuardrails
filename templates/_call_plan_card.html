@@ -52,7 +52,10 @@
     {% if call.menu_keys %}
     <p id="menu-keys">If a phone menu answers, the assistant may press keys
       to reach a person. It is told never to enter or say any information a
-      menu asks for.</p>
+      menu asks for. It is told to keep listening past a menu's recorded
+      emergency notice, and to end the call if a person mentions an
+      emergency. When a person comes on, it is told to say again that it is an
+      AI assistant and ask whether this is the right business.</p>
     {% endif %}
 
     <p class="fw-bold mb-2">What the assistant may agree to</p>
