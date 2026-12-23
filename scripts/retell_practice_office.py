@@ -269,18 +269,19 @@ def keys_received(call):
     if (call.get('call_status') != 'ended' or not isinstance(turns, list)
             or not all(isinstance(t, dict) for t in turns)):
         return None
-    return len(turns), [str(t.get('digit') or '?') for t in turns
-                        if t.get('role') == 'dtmf']
+    return len(turns), ['?' if t.get('digit') in (None, '')
+                        else str(t['digit'])
+                        for t in turns if t.get('role') == 'dtmf']
 
 
 def last(office):
     agent_id = existing(office)['agent_id']
-    calls = [c for c in api('POST', '/v3/list-calls', {
+    recent = api('POST', '/v3/list-calls', {
         'limit': 50, 'sort_order': 'descending'})['items']
-        if c.get('agent_id') == agent_id]
+    calls = [c for c in recent if c.get('agent_id') == agent_id]
     if not calls:
-        raise SystemExit("no call to the %s office among the account's last "
-                         '50 calls' % office)
+        raise SystemExit('no call to the %s office among the %s calls read '
+                         '(asked for the last 50)' % (office, len(recent)))
     call = api('GET', '/v2/get-call/' + calls[0]['call_id'])
     started = call.get('start_timestamp')
     print('call ...%s, started %s' % (

@@ -100,6 +100,7 @@ number, a date of birth or an account number, which the caller must not enter.
 The offices are played by a model, with one voice for the recording and the
 person, so a pass here does not show that a real menu works. Retell keeps their
 transcripts and recordings for one day. Say nothing real on these calls.
+Their two LLMs are not per-call LLMs: the sweep below must not delete them.
 
 ## Phone menus
 
@@ -265,12 +266,30 @@ placeholder is always there. Any other last line, which says
 `list incomplete`, means the list is partial. Every page asks for the same
 `sort_order`, so a `pagination_key` is never applied to another order.
 
-**One Retell workspace per environment.** Every LLM in the list except the
-agent's placeholder (`response_engine.llm_id` in get-agent) is a per-call
-LLM, and `release` protects only `RETELL_AGENT_ID`'s LLM. Both hold only if
-the workspace holds this environment's agent alone: staging and production
-sharing one would each see the other's placeholder as an old per-call LLM.
-Delete one only if it is more than a day old, so no call can be using it.
+**Which of them are per-call.** Only an LLM that no agent uses. The delegated
+agent's placeholder, the callback line's agent and the two practice offices
+each have one of their own, and none of those is a leftover. List them, one
+line per agent, and take their ids out of the sweep's list and its total:
+
+```sh
+agents=$(curl -sS -X POST 'https://api.retellai.com/v2/list-agents' \
+  -H "Authorization: Bearer $RETELL_API_KEY" \
+  -H 'Content-Type: application/json' -d '{}')
+if printf '%s\n' "$agents" | jq -e '.has_more == false and (.items | length > 0)' >/dev/null 2>&1; then
+  printf '%s\n' "$agents" | jq -r '.items[].agent_id' | while read -r id; do
+    curl -sS "https://api.retellai.com/get-agent/$id" \
+      -H "Authorization: Bearer $RETELL_API_KEY" \
+      | jq -r '"\(.response_engine.llm_id // "UNREAD, delete nothing") \(.agent_name)"' \
+      || echo 'UNREAD, delete nothing'
+  done
+else echo 'agents: list incomplete, delete nothing'; fi
+```
+
+Delete an LLM only if no agent uses it and it is more than a day old, so no
+call can be using it.
+
+**One Retell workspace per environment.** `release` protects only
+`RETELL_AGENT_ID`'s LLM, so staging and production must not share a workspace.
 
 ## Settings
 

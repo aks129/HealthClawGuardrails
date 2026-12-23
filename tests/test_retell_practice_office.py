@@ -14,6 +14,8 @@ office = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(office)
 
 LINE = '+14125550142'
+#: Pages read from the real API on 2026-12-22, values replaced.
+FIXTURES = Path(__file__).parent / 'fixtures/retell'
 
 
 @pytest.fixture(autouse=True)
@@ -109,6 +111,23 @@ def test_it_never_takes_the_calling_line(monkeypatch):
     assert sent == []
 
 
+def test_it_reads_the_pages_the_real_api_sends(monkeypatch, capsys):
+    """MUTATION: read another key than items, has_more or inbound_agents
+    -> red."""
+    pages = {
+        '/v2/list-agents': (FIXTURES / 'list_agents.json').read_text(),
+        '/v2/list-phone-numbers':
+            (FIXTURES / 'list_phone_numbers.json').read_text(),
+        '/get-agent/agent_fixture':
+            (FIXTURES / 'get_agent.json').read_text(),
+        '/get-retell-llm/llm_stored': '{"general_prompt": "SCENARIO=closed"}'}
+    monkeypatch.setattr(office, 'api',
+                        lambda method, path, body=None: json.loads(pages[path]))
+    office.status()
+    assert capsys.readouterr().out == (
+        'pharmacy: scenario closed, has a number\ndoctor: not created\n')
+
+
 def test_a_free_number_is_attached(monkeypatch):
     sent = _account(monkeypatch, inbound_agents=None)
     office.attach('pharmacy', LINE)
@@ -125,7 +144,16 @@ def test_the_keys_received_are_the_callers_presses():
             {'role': 'agent', 'content': 'press 0'},
             {'role': 'dtmf', 'digit': '0'},
             {'role': 'tool_call_invocation', 'name': 'press_digit'},
-            {'role': 'dtmf', 'digit': '#'}]}) == (4, ['0', '#'])
+            {'role': 'dtmf', 'digit': '#'}, {'role': 'dtmf', 'digit': 0},
+            {'role': 'dtmf'}]}) == (6, ['0', '#', '0', '?'])
+
+
+def test_no_call_found_says_how_many_were_read(monkeypatch):
+    """MUTATION: drop the count -> red."""
+    monkeypatch.setattr(office, 'find', lambda kind: {'agent_id': 'agent_ours'})
+    monkeypatch.setattr(office, 'api', lambda *a: {'items': []})
+    with pytest.raises(SystemExit, match='among the 0 calls read'):
+        office.last('pharmacy')
 
 
 @pytest.mark.parametrize('call,said', [
@@ -175,7 +203,7 @@ def test_part_of_a_list_is_never_reported_as_all_of_it(
 def test_every_number_and_address_said_is_made_up():
     """MUTATION: put another fax number or street in OFFICES -> red."""
     said = json.dumps([office.OFFICES, office.SCENARIOS, office.NOTICE])
-    numbers = re.findall(r'[0-9][0-9-]{4,}', said)
-    assert numbers and all(n.startswith('555-555-01') for n in numbers)
+    rest = re.sub(r'555-555-01[0-9]{2}', '', said)
+    assert set(re.findall(r'[0-9]{3,}', rest)) == {'911', '100', '200'}
     streets = re.findall(r'Address [0-9]+ (\w+)', said)
     assert streets == ['Example'] * len(office.OFFICES)
