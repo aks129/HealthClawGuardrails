@@ -120,6 +120,8 @@ CARD_READY = True
 #: from 09:00 up to 17:00 unless DELEGATED_CALLS_HOURS sets other hours
 #: ("HH:MM-HH:MM"). Those must sit inside 08:00-21:00, the hours federal
 #: rules allow for calls to a home; anything else falls back to these.
+#: Numbers on DELEGATED_CALLS_ANYTIME_NUMBERS skip the window (_next_opens);
+#: listing a real office there is the operator's own decision.
 CALLING_DAYS = frozenset(range(6))
 WINDOW_OPENS = time(9, 0)
 WINDOW_CLOSES = time(17, 0)

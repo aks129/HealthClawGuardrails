@@ -55,12 +55,19 @@ def test_a_scenario_changes_only_what_staff_do(kind, name):
     assert '{' not in text
 
 
+CALLING_LINE = '+14125550143'
+
+
 def _account(monkeypatch, **number):
     sent = []
+    monkeypatch.setenv('RETELL_FROM_NUMBER', CALLING_LINE)
+    monkeypatch.delenv('DELEGATED_CALLS_SERVICE_CALLBACK', raising=False)
 
     def api(method, path, body=None):
         if path == '/v2/list-phone-numbers':
-            return {'items': [{'phone_number': LINE, **number}]}
+            return {'items': [{'phone_number': LINE, **number},
+                              {'phone_number': CALLING_LINE,
+                               'inbound_agents': None}]}
         sent.append((method, path, body))
     monkeypatch.setattr(office, 'api', api)
     monkeypatch.setattr(office, 'find',
@@ -72,9 +79,29 @@ def _account(monkeypatch, **number):
     {'inbound_agents': [{'agent_id': 'agent_other'}]},
     {'outbound_agents': [{'agent_id': 'agent_other'}]}])
 def test_it_never_takes_a_number_in_use(monkeypatch, number):
-    """The calling line above all. MUTATION: drop either list -> red."""
+    """MUTATION: drop either list -> red."""
     sent = _account(monkeypatch, **number)
     with pytest.raises(SystemExit, match='already has another agent'):
+        office.attach('pharmacy', LINE)
+    assert sent == []
+
+
+def test_it_never_takes_the_calling_line(monkeypatch):
+    """Even with no agent on it, when it looks like a free number.
+    MUTATION: drop the line, the callback, the unset check or the
+    not-in-account check -> red."""
+    sent = _account(monkeypatch, inbound_agents=None)
+    with pytest.raises(SystemExit, match='that is the calling line'):
+        office.attach('pharmacy', CALLING_LINE)
+    monkeypatch.setenv('DELEGATED_CALLS_SERVICE_CALLBACK', LINE)
+    with pytest.raises(SystemExit, match='that is the calling line'):
+        office.attach('pharmacy', LINE)
+    monkeypatch.delenv('DELEGATED_CALLS_SERVICE_CALLBACK')
+    monkeypatch.setenv('RETELL_FROM_NUMBER', '+14125550199')
+    with pytest.raises(SystemExit, match='RETELL_FROM_NUMBER is not in'):
+        office.attach('pharmacy', LINE)
+    monkeypatch.setenv('RETELL_FROM_NUMBER', ' ')
+    with pytest.raises(SystemExit, match='RETELL_FROM_NUMBER is not set'):
         office.attach('pharmacy', LINE)
     assert sent == []
 
@@ -90,8 +117,34 @@ def test_a_free_number_is_attached(monkeypatch):
 
 def test_the_keys_received_are_the_callers_presses():
     """MUTATION: count tool calls too -> red."""
-    assert office.keys_received({'transcript_with_tool_calls': [
-        {'role': 'agent', 'content': 'press 0'}, {'role': 'dtmf', 'digit': '0'},
-        {'role': 'tool_call_invocation', 'name': 'press_digit'},
-        {'role': 'dtmf', 'digit': '#'}]}) == ['0', '#']
-    assert office.keys_received({}) == []
+    assert office.keys_received({
+        'call_status': 'ended', 'transcript_with_tool_calls': [
+            {'role': 'agent', 'content': 'press 0'},
+            {'role': 'dtmf', 'digit': '0'},
+            {'role': 'tool_call_invocation', 'name': 'press_digit'},
+            {'role': 'dtmf', 'digit': '#'}]}) == (4, ['0', '#'])
+
+
+@pytest.mark.parametrize('call,said', [
+    ({'call_status': 'ended'}, 'not a count of zero'),
+    ({'call_status': 'ended', 'transcript_with_tool_calls': 'x'},
+     'not a count of zero'),
+    ({'call_status': 'ended', 'transcript_with_tool_calls': ['x']},
+     'not a count of zero'),
+    ({'call_status': 'ongoing', 'transcript_with_tool_calls': []},
+     'not a count of zero'),
+    ({'call_status': 'ended', 'transcript_with_tool_calls': [
+        {'role': 'agent', 'content': 'hi'}]},
+     '1 turns read, 0 presses received: none')])
+def test_no_transcript_is_not_reported_as_no_keys(
+        monkeypatch, capsys, call, said):
+    """MUTATION: read an absent transcript as empty, or drop the status, list
+    or turn check -> red."""
+    monkeypatch.setattr(office, 'find', lambda kind: {'agent_id': 'agent_ours'})
+    monkeypatch.setattr(office, 'api', lambda method, path, body=None: (
+        {'items': [{'agent_id': 'agent_ours', 'call_id': 'call_1'}]}
+        if path == '/v3/list-calls' else call))
+    office.last('pharmacy')
+    out = capsys.readouterr().out
+    assert said in out
+    assert ('presses received' in out) is ('turns read' in said)

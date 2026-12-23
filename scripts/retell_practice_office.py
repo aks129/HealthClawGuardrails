@@ -9,8 +9,9 @@ office on Retell. Each answers with a phone menu, then a person comes on.
   last OFFICE                  the keys its last call really received
 
 It never places a call and never buys a number. Buy one in the Retell
-dashboard, then attach it. RETELL_API_KEY comes from the environment. Every
-name, number and address an office says is made up.
+dashboard, then attach it. RETELL_API_KEY comes from the environment, and
+attach also needs RETELL_FROM_NUMBER, the calling line, so it can leave that
+number alone. Every name, number and address an office says is made up.
 """
 from __future__ import annotations
 
@@ -110,8 +111,8 @@ def prompt(office, scenario):
         'reading it four times, say "Goodbye." and end the call.\n\n'
         'STAFF: %s\n\n'
         'FACTS: %s\n\n'
-        'Never ask for a real name, date of birth or health detail. If the '
-        'caller offers one, do not repeat it.' % (
+        'Outside the menu lines above, never ask for a name, date of birth '
+        'or health detail. If the caller offers one, do not repeat it.' % (
             scenario, o['menu'], o['keys'],
             SCENARIOS[scenario].format(**o), o['facts']))
 
@@ -224,13 +225,23 @@ def scenario(office, name):
 
 
 def attach(office, number):
+    # Named, not inferred: the calling line has no outbound agent, and its
+    # inbound message can be missing, so it can look like a free number.
+    line = os.environ.get('RETELL_FROM_NUMBER', '').strip()
+    if not line:
+        raise SystemExit('RETELL_FROM_NUMBER is not set: cannot tell which '
+                         'number is the calling line, so nothing was changed')
+    callback = os.environ.get('DELEGATED_CALLS_SERVICE_CALLBACK', '').strip()
+    if number in (line, callback):
+        raise SystemExit('that is the calling line: not changed')
     agent = existing(office)
     numbers = {n['phone_number']: n
                for n in api('GET', '/v2/list-phone-numbers')['items']}
     if number not in numbers:
         raise SystemExit('that number is not in this Retell account')
-    # The calling line has an outbound agent or an inbound message of its
-    # own; this never takes a number that is in use.
+    if line not in numbers:
+        raise SystemExit('RETELL_FROM_NUMBER is not in this Retell account: '
+                         'nothing was changed')
     taken = [a for a in (numbers[number].get('inbound_agents') or [])
              + (numbers[number].get('outbound_agents') or [])
              if a.get('agent_id') != agent['agent_id']]
@@ -245,11 +256,14 @@ def attach(office, number):
 
 
 def keys_received(call):
-    """The presses the office heard, in order. Ground truth for the keypad
-    count the engine keeps."""
-    turns = call.get('transcript_with_tool_calls') or []
-    return [str(t.get('digit') or '?') for t in turns
-            if isinstance(t, dict) and t.get('role') == 'dtmf']
+    """(turns read, the presses among them in order), or None when there is
+    no finished transcript to read. None is not a count of zero."""
+    turns = call.get('transcript_with_tool_calls')
+    if (call.get('call_status') != 'ended' or not isinstance(turns, list)
+            or not all(isinstance(t, dict) for t in turns)):
+        return None
+    return len(turns), [str(t.get('digit') or '?') for t in turns
+                        if t.get('role') == 'dtmf']
 
 
 def last(office):
@@ -260,9 +274,15 @@ def last(office):
     if not calls:
         raise SystemExit('no recent call to the %s office' % office)
     call = api('GET', '/v2/get-call/' + calls[0]['call_id'])
-    keys = keys_received(call)
-    print('%s: %s, %s presses received: %s' % (
-        office, call.get('call_status'), len(keys), ' '.join(keys) or 'none'))
+    read = keys_received(call)
+    if read is None:
+        print('%s: %s, no transcript to read (not finished, expired or not '
+              'kept). This is not a count of zero.'
+              % (office, call.get('call_status')))
+        return
+    turns, keys = read
+    print('%s: ended, %s turns read, %s presses received: %s' % (
+        office, turns, len(keys), ' '.join(keys) or 'none'))
 
 
 def main(argv=None):
