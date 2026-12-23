@@ -73,6 +73,36 @@ retried like any other refusal. The docs do not give the interval, or say
 whether a retry is signed afresh. One sent with the first timestamp after 5
 minutes is refused here; reconcile then asks for the call.
 
+## Practice offices
+
+`scripts/retell_practice_office.py` runs two made-up offices for supervised
+test calls: a pharmacy and a doctor's office. Each reads a recorded emergency
+notice and a menu, then a person comes on. Some choices ask for a prescription
+number, a date of birth or an account number, which the caller must not enter.
+
+1. `RETELL_API_KEY=... python scripts/retell_practice_office.py setup`
+2. Buy a US number in the Retell dashboard for each office you want ($2 a
+   month on 2026-12-22), then `attach pharmacy +1...` with
+   `RETELL_FROM_NUMBER` set to the calling line. The script cannot buy a number
+   or place a call. It refuses the calling line and any number another agent
+   uses.
+3. Add the number to `DELEGATED_CALLS_NUMBERS` and
+   `DELEGATED_CALLS_ANYTIME_NUMBERS`, and save it as a contact.
+4. Pick what happens: `scenario pharmacy open`, `closed` (nobody comes on, so
+   the call must end itself) or `emergency` (the person mentions one, so the
+   call must end).
+5. Within a day of the call, `last pharmacy` prints the presses its
+   last call's transcript shows, if that call is among the account's last 50.
+   Compare the count with `keys_pressed`. "No transcript to read" is
+   not a count of zero. No real press has been read yet, so if you heard a tone
+   and it prints 0, suspect this reader first. The kinds of turn it lists show
+   whether the report has one this reader does not know.
+
+The offices are played by a model, with one voice for the recording and the
+person, so a pass here does not show that a real menu works. Retell keeps their
+transcripts and recordings for one day. Say nothing real on these calls.
+Their two LLMs are not per-call LLMs: the sweep below must not delete them.
+
 ## Phone menus
 
 A service-identified call may press keys to get through a phone menu to a
@@ -237,12 +267,31 @@ placeholder is always there. Any other last line, which says
 `list incomplete`, means the list is partial. Every page asks for the same
 `sort_order`, so a `pagination_key` is never applied to another order.
 
-**One Retell workspace per environment.** Every LLM in the list except the
-agent's placeholder (`response_engine.llm_id` in get-agent) is a per-call
-LLM, and `release` protects only `RETELL_AGENT_ID`'s LLM. Both hold only if
-the workspace holds this environment's agent alone: staging and production
-sharing one would each see the other's placeholder as an old per-call LLM.
-Delete one only if it is more than a day old, so no call can be using it.
+**Which of them are per-call.** Only an LLM that no agent uses. The delegated
+agent's placeholder, the callback line's agent and the two practice offices
+each have one of their own, and none of those is a leftover. List them, one
+line per agent, and take their ids out of the sweep's list and its total:
+
+```sh
+agents=$(curl -sS -X POST 'https://api.retellai.com/v2/list-agents' \
+  -H "Authorization: Bearer $RETELL_API_KEY" \
+  -H 'Content-Type: application/json' -d '{}')
+if printf '%s\n' "$agents" | jq -e '.has_more == false and (.items | length > 0)' >/dev/null 2>&1; then
+  printf '%s\n' "$agents" | jq -r '"agents: \(.items | length), one line each below"'
+  printf '%s\n' "$agents" | jq -r '.items[].agent_id' | while read -r id; do
+    a=$(curl -sS "https://api.retellai.com/get-agent/$id" \
+      -H "Authorization: Bearer $RETELL_API_KEY") \
+      && printf '%s\n' "$a" | jq -er '"\(.response_engine.llm_id | strings) \(.agent_name)"' 2>/dev/null \
+      || echo "UNREAD $id, delete nothing"
+  done
+else echo 'agents: list incomplete, delete nothing'; fi
+```
+
+Delete an LLM only if no agent uses it and it is more than a day old, so no
+call can be using it.
+
+**One Retell workspace per environment.** `release` protects only
+`RETELL_AGENT_ID`'s LLM, so staging and production must not share a workspace.
 
 ## Settings
 
