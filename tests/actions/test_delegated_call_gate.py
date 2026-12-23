@@ -111,6 +111,7 @@ def stub(monkeypatch):
 def _enabled(monkeypatch, tenant_id):
     monkeypatch.setenv('DELEGATED_CALLS_TENANTS', tenant_id)
     for name in ('DELEGATED_CALLS_NUMBERS', 'DELEGATED_CALLS_HOURS',
+                 'DELEGATED_CALLS_ANYTIME_NUMBERS',
                  'DELEGATED_CALLS_DAILY_CAP',
                  'DELEGATED_CALLS_CONTACT_DAILY_CAP'):
         monkeypatch.delenv(name, raising=False)
@@ -444,6 +445,40 @@ def test_outside_hours_at_confirm_is_refused(client, app, tenant_id,
     _clock(monkeypatch, at)
     resp = _confirm(client, auth_headers, action_id)
     assert resp.status_code == 422
+    _refused(resp, app, action_id, stub, errors.OUTSIDE_CALLING_HOURS,
+             'outside_calling_hours')
+
+
+@pytest.mark.parametrize('listed,anytime,goes', [
+    (NUMBER, NUMBER, True),
+    (NUMBER, OTHER_NUMBER, False),        # another number's exception
+    (NUMBER, '', False),
+    ('', NUMBER, False),                  # no fixed list: the window applies
+    (NUMBER + ',' + OTHER_NUMBER, OTHER_NUMBER + ', ' + NUMBER, True),
+])
+def test_only_a_listed_number_may_be_called_at_any_hour(
+        client, app, tenant_id, auth_headers, stub, monkeypatch, listed,
+        anytime, goes):
+    """Sunday 03:00 in New York, at propose and again at confirm. MUTATION:
+    drop either list from _next_opens, or use next_window_opens at confirm
+    -> red."""
+    night = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
+    monkeypatch.setenv('DELEGATED_CALLS_NUMBERS', listed)
+    contact_id = _seed(app, tenant_id)
+    action_id = _staged(client, auth_headers, contact_id)
+    monkeypatch.setenv('DELEGATED_CALLS_ANYTIME_NUMBERS', anytime)
+    _clock(monkeypatch, night)
+    proposed = client.post('/r6/actions/calls/propose', headers=auth_headers,
+                           json={'playbook_id': 'office-info',
+                                 'contact_id': contact_id,
+                                 'stated': {'topic': 'hours'}})
+    resp = _confirm(client, auth_headers, action_id)
+    if goes:
+        assert proposed.status_code == 201, proposed.get_json()
+        assert action_id in stub.placed
+        return
+    assert proposed.status_code == 422
+    assert proposed.get_json()['error_code'] == errors.OUTSIDE_CALLING_HOURS
     _refused(resp, app, action_id, stub, errors.OUTSIDE_CALLING_HOURS,
              'outside_calling_hours')
 

@@ -73,6 +73,29 @@ retried like any other refusal. The docs do not give the interval, or say
 whether a retry is signed afresh. One sent with the first timestamp after 5
 minutes is refused here; reconcile then asks for the call.
 
+## Practice offices
+
+`scripts/retell_practice_office.py` runs two made-up offices for supervised
+test calls: a pharmacy and a doctor's office. Each reads a recorded emergency
+notice and a menu, then a person comes on. Some choices ask for a prescription
+number, a date of birth or an account number, which the caller must not enter.
+
+1. `RETELL_API_KEY=... python scripts/retell_practice_office.py setup`
+2. Buy a US number in the Retell dashboard for each office you want ($2 a
+   month on 2026-12-22), then `attach pharmacy +1...`. The script cannot buy a
+   number or place a call, and refuses a number another agent uses.
+3. Add the number to `DELEGATED_CALLS_NUMBERS` and
+   `DELEGATED_CALLS_ANYTIME_NUMBERS`, and save it as a contact.
+4. Pick what happens: `scenario pharmacy open`, `closed` (nobody comes on, so
+   the call must end itself) or `emergency` (the person mentions one, so the
+   call must end).
+5. After the call, `last pharmacy` prints the keys the office received. Compare
+   the count with `keys_pressed`.
+
+The offices are played by a model, with one voice for the recording and the
+person, so a pass here does not show that a real menu works. Retell keeps their
+transcripts and recordings for one day. Say nothing real on these calls.
+
 ## Phone menus
 
 A service-identified call may press keys to get through a phone menu to a

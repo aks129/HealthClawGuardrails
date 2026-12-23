@@ -1,0 +1,97 @@
+"""The practice-office script: what it may ask of Retell, and what the
+offices say. No request leaves this file."""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+_spec = importlib.util.spec_from_file_location(
+    'retell_practice_office',
+    Path(__file__).resolve().parents[1] / 'scripts/retell_practice_office.py')
+office = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(office)
+
+LINE = '+14125550142'
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    def refuse(*a, **k):
+        raise AssertionError('a request was sent')
+    monkeypatch.setattr(office.urllib.request, 'urlopen', refuse)
+
+
+@pytest.mark.parametrize('method,path', [
+    ('POST', '/v2/create-phone-call'), ('POST', '/create-phone-number'),
+    ('DELETE', '/delete-phone-number/' + LINE), ('POST', '/create-web-call'),
+    ('PATCH', '/update-agent/agent_1'),
+    ('GET', '/get-agent/agent_1/../../v2/create-phone-call')])
+def test_it_can_neither_call_nor_buy(method, path):
+    """MUTATION: drop the ALLOWED check, or match instead of fullmatch
+    -> red."""
+    with pytest.raises(SystemExit, match='refused'):
+        office.api(method, path, {})
+
+
+@pytest.mark.parametrize('kind', sorted(office.OFFICES))
+def test_each_office_opens_with_the_notice_and_offers_a_person(kind):
+    """MUTATION: drop NOTICE from begin_message -> red."""
+    first = office.begin_message(kind)
+    assert 'practice line for automated calls' in first
+    assert 'If this is a medical emergency, hang up and dial 911.' in first
+    staff_key = {'pharmacy': '0', 'doctor': '4'}[kind]
+    assert '%s: go to STAFF' % staff_key in office.prompt(kind, 'open')
+    assert ', press %s' % staff_key in first
+
+
+@pytest.mark.parametrize('kind', sorted(office.OFFICES))
+@pytest.mark.parametrize('name', sorted(office.SCENARIOS))
+def test_a_scenario_changes_only_what_staff_do(kind, name):
+    """MUTATION: ignore the scenario in prompt() -> red."""
+    text = office.prompt(kind, name)
+    assert 'SCENARIO=%s' % name in text
+    assert ('we have an emergency here' in text) is (name == 'emergency')
+    assert ('gone home for the day' in text) is (name == 'closed')
+    assert '{' not in text
+
+
+def _account(monkeypatch, **number):
+    sent = []
+
+    def api(method, path, body=None):
+        if path == '/v2/list-phone-numbers':
+            return {'items': [{'phone_number': LINE, **number}]}
+        sent.append((method, path, body))
+    monkeypatch.setattr(office, 'api', api)
+    monkeypatch.setattr(office, 'find',
+                        lambda kind: {'agent_id': 'agent_ours', 'version': 0})
+    return sent
+
+
+@pytest.mark.parametrize('number', [
+    {'inbound_agents': [{'agent_id': 'agent_other'}]},
+    {'outbound_agents': [{'agent_id': 'agent_other'}]}])
+def test_it_never_takes_a_number_in_use(monkeypatch, number):
+    """The calling line above all. MUTATION: drop either list -> red."""
+    sent = _account(monkeypatch, **number)
+    with pytest.raises(SystemExit, match='already has another agent'):
+        office.attach('pharmacy', LINE)
+    assert sent == []
+
+
+def test_a_free_number_is_attached(monkeypatch):
+    sent = _account(monkeypatch, inbound_agents=None)
+    office.attach('pharmacy', LINE)
+    assert [s[:2] for s in sent] == [('PATCH', '/update-phone-number/' + LINE)]
+    assert sent[0][2]['inbound_agents'][0]['agent_id'] == 'agent_ours'
+    with pytest.raises(SystemExit, match='not in this Retell account'):
+        office.attach('pharmacy', '+14125550199')
+
+
+def test_the_keys_received_are_the_callers_presses():
+    """MUTATION: count tool calls too -> red."""
+    assert office.keys_received({'transcript_with_tool_calls': [
+        {'role': 'agent', 'content': 'press 0'}, {'role': 'dtmf', 'digit': '0'},
+        {'role': 'tool_call_invocation', 'name': 'press_digit'},
+        {'role': 'dtmf', 'digit': '#'}]}) == ['0', '#']
+    assert office.keys_received({}) == []

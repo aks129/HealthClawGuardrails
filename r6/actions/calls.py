@@ -15,7 +15,8 @@ Checked here, before anything is staged:
 - the tenant is on DELEGATED_CALLS_TENANTS (unset means no tenant);
 - the contact is the tenant's own and active;
 - its number is on DELEGATED_CALLS_NUMBERS, when that is set;
-- the office's local time is inside the calling window;
+- the office's local time is inside the calling window, unless its number
+  is on DELEGATED_CALLS_ANYTIME_NUMBERS;
 - for a person-identified playbook, the person has attested the name to
   use and a callback number; for a service-identified one, the service
   name and callback are set and valid (503 calls_not_enabled, reason
@@ -69,7 +70,7 @@ closed for service-identified calls when either is unset or invalid.
 Confirm runs refuse_at_confirm() after its claim and before any provider
 request. A plan is a snapshot, so it re-checks what may have moved since:
 the tenant is still enabled, the contact is still active with the sealed
-number, the office is inside its window now, no other call for the tenant
+number, the office is inside its window now (or may be called any time), no other call for the tenant
 is in flight, and the contact's own daily cap. The tenant's cap is the
 shared daily cap, with a per-kind value (routes.KIND_DAILY_CAPS).
 """
@@ -185,6 +186,18 @@ def next_window_opens(now_utc, zone):
     while day.weekday() not in CALLING_DAYS:
         day += timedelta(days=1)
     return datetime.combine(day, opens, local.tzinfo)
+
+
+def _next_opens(contact, zone):
+    """When this contact may next be called, or None for now. A number on
+    DELEGATED_CALLS_ANYTIME_NUMBERS has no window, but only while
+    DELEGATED_CALLS_NUMBERS names it too: calls at any hour are for a fixed
+    list of numbers, never for whatever the person has saved."""
+    number = contact.phone_e164
+    if (number in _env_set('DELEGATED_CALLS_ANYTIME_NUMBERS')
+            and number in _env_set('DELEGATED_CALLS_NUMBERS')):
+        return None
+    return next_window_opens(_now(), zone)
 
 
 def _hours_message(opens):
@@ -351,7 +364,7 @@ def propose_call():
         return _refused(tenant, 'contact_time_zone_unknown', 422,
                         "This contact's time zone is not recognized. The "
                         'person must save it again.', errors.PAYLOAD_INVALID)
-    opens = next_window_opens(_now(), zone)
+    opens = _next_opens(contact, zone)
     if opens is not None:
         return _refused(tenant, 'outside_calling_hours', 422,
                         _hours_message(opens), errors.OUTSIDE_CALLING_HOURS,
@@ -475,7 +488,7 @@ def _confirm_check(action, sealed):
         return (409, errors.STALE_SOURCE_DATA, 'contact_time_zone_unknown',
                 "This contact's time zone is not recognized. Nothing was "
                 'dialled; the person must save the contact again.', {})
-    opens = next_window_opens(_now(), zone)
+    opens = _next_opens(contact, zone)
     if opens is not None:
         return (422, errors.OUTSIDE_CALLING_HOURS, 'outside_calling_hours',
                 _hours_message(opens), {'next_window': opens.isoformat()})
