@@ -91,8 +91,9 @@ number, a date of birth or an account number, which the caller must not enter.
 4. Pick what happens: `scenario pharmacy open`, `closed` (nobody comes on, so
    the call must end itself) or `emergency` (the person mentions one, so the
    call must end).
-5. Within a day of the call, `last pharmacy` prints the keys the office
-   received. Compare the count with `keys_pressed`. "No transcript to read" is
+5. Within a day of the call, `last pharmacy` prints the presses its
+   last call's transcript shows, if that call is among the account's last 50.
+   Compare the count with `keys_pressed`. "No transcript to read" is
    not a count of zero. No real press has been read yet, so if you heard a tone
    and it prints 0, suspect this reader first. The kinds of turn it lists show
    whether the report has one this reader does not know.
@@ -276,11 +277,12 @@ agents=$(curl -sS -X POST 'https://api.retellai.com/v2/list-agents' \
   -H "Authorization: Bearer $RETELL_API_KEY" \
   -H 'Content-Type: application/json' -d '{}')
 if printf '%s\n' "$agents" | jq -e '.has_more == false and (.items | length > 0)' >/dev/null 2>&1; then
+  printf '%s\n' "$agents" | jq -r '"agents: \(.items | length), one line each below"'
   printf '%s\n' "$agents" | jq -r '.items[].agent_id' | while read -r id; do
-    curl -sS "https://api.retellai.com/get-agent/$id" \
-      -H "Authorization: Bearer $RETELL_API_KEY" \
-      | jq -r '"\(.response_engine.llm_id // "UNREAD, delete nothing") \(.agent_name)"' \
-      || echo 'UNREAD, delete nothing'
+    a=$(curl -sS "https://api.retellai.com/get-agent/$id" \
+      -H "Authorization: Bearer $RETELL_API_KEY") \
+      && printf '%s\n' "$a" | jq -er '"\(.response_engine.llm_id | strings) \(.agent_name)"' 2>/dev/null \
+      || echo "UNREAD $id, delete nothing"
   done
 else echo 'agents: list incomplete, delete nothing'; fi
 ```

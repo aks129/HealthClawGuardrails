@@ -11,7 +11,7 @@ office on Retell. Each answers with a phone menu, then a person comes on.
 It never places a call and never buys a number. Buy one in the Retell
 dashboard, then attach it. RETELL_API_KEY comes from the environment, and
 attach also needs RETELL_FROM_NUMBER, the calling line, so it can leave that
-number alone. Every name, number and address an office says is made up.
+number alone. Every number and address an office says is made up.
 """
 from __future__ import annotations
 
