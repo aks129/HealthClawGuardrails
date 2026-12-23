@@ -94,7 +94,8 @@ number, a date of birth or an account number, which the caller must not enter.
 5. Within a day of the call, `last pharmacy` prints the keys the office
    received. Compare the count with `keys_pressed`. "No transcript to read" is
    not a count of zero. No real press has been read yet, so if you heard a tone
-   and it prints 0, suspect this reader first.
+   and it prints 0, suspect this reader first. The kinds of turn it lists show
+   whether the report has one this reader does not know.
 
 The offices are played by a model, with one voice for the recording and the
 person, so a pass here does not show that a real menu works. Retell keeps their

@@ -1,6 +1,8 @@
 """The practice-office script: what it may ask of Retell, and what the
 offices say. No request leaves this file."""
 import importlib.util
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -58,7 +60,7 @@ def test_a_scenario_changes_only_what_staff_do(kind, name):
 CALLING_LINE = '+14125550143'
 
 
-def _account(monkeypatch, **number):
+def _account(monkeypatch, has_more=False, **number):
     sent = []
     monkeypatch.setenv('RETELL_FROM_NUMBER', CALLING_LINE)
     monkeypatch.delenv('DELEGATED_CALLS_SERVICE_CALLBACK', raising=False)
@@ -67,7 +69,8 @@ def _account(monkeypatch, **number):
         if path == '/v2/list-phone-numbers':
             return {'items': [{'phone_number': LINE, **number},
                               {'phone_number': CALLING_LINE,
-                               'inbound_agents': None}]}
+                               'inbound_agents': None}],
+                    'has_more': has_more}
         sent.append((method, path, body))
     monkeypatch.setattr(office, 'api', api)
     monkeypatch.setattr(office, 'find',
@@ -127,7 +130,7 @@ def test_the_keys_received_are_the_callers_presses():
 
 @pytest.mark.parametrize('call,said', [
     ({'call_status': 'ended'}, 'not a count of zero'),
-    ({'call_status': 'ended', 'transcript_with_tool_calls': 'x'},
+    ({'call_status': 'ended', 'transcript_with_tool_calls': {}},
      'not a count of zero'),
     ({'call_status': 'ended', 'transcript_with_tool_calls': ['x']},
      'not a count of zero'),
@@ -148,3 +151,31 @@ def test_no_transcript_is_not_reported_as_no_keys(
     out = capsys.readouterr().out
     assert said in out
     assert ('presses received' in out) is ('turns read' in said)
+
+
+@pytest.mark.parametrize('has_more', [True, None])
+def test_part_of_a_list_is_never_reported_as_all_of_it(
+        monkeypatch, capsys, has_more):
+    """MUTATION: drop the has_more check, or read either list without it
+    -> red."""
+    real_find = office.find
+    sent = _account(monkeypatch, has_more=has_more)
+    with pytest.raises(SystemExit, match='whole list'):
+        office.status()
+    with pytest.raises(SystemExit, match='whole list'):
+        office.attach('pharmacy', LINE)
+    assert sent == []
+    assert capsys.readouterr().out == ''
+    monkeypatch.setattr(office, 'api', lambda *a: {
+        'items': [], 'has_more': has_more})
+    with pytest.raises(SystemExit, match='whole list'):
+        real_find('pharmacy')
+
+
+def test_every_number_and_address_said_is_made_up():
+    """MUTATION: put another fax number or street in OFFICES -> red."""
+    said = json.dumps([office.OFFICES, office.SCENARIOS, office.NOTICE])
+    numbers = re.findall(r'[0-9][0-9-]{4,}', said)
+    assert numbers and all(n.startswith('555-555-01') for n in numbers)
+    streets = re.findall(r'Address [0-9]+ (\w+)', said)
+    assert streets == ['Example'] * len(office.OFFICES)

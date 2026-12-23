@@ -3,10 +3,10 @@
 office on Retell. Each answers with a phone menu, then a person comes on.
 
   setup                        create both offices (free; buys no number)
-  status                       what exists, its scenario and its number
+  status                       what exists, its scenario, if it has a number
   scenario OFFICE NAME         open | closed | emergency
   attach OFFICE +1NUMBER       answer a number you already own with it
-  last OFFICE                  the keys its last call really received
+  last OFFICE                  the presses its last call's transcript shows
 
 It never places a call and never buys a number. Buy one in the Retell
 dashboard, then attach it. RETELL_API_KEY comes from the environment, and
@@ -22,6 +22,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 API = 'https://api.retellai.com'
 PREFIX = 'Practice office: '
@@ -170,12 +171,18 @@ def api(method, path, body=None):
             exc.read()[:300].decode(errors='replace'))) from None
 
 
+def whole_list(method, path, body=None):
+    """Every item, or a refusal: part of a list proves nothing is absent."""
+    page = api(method, path, body)
+    if page.get('has_more') is not False:
+        raise SystemExit('%s did not say this is the whole list: check by '
+                         'hand' % path)
+    return page['items']
+
+
 def find(office):
     """The office's agent, or None. By name, so nothing is stored here."""
-    page = api('POST', '/v2/list-agents', {})
-    if page.get('has_more'):
-        raise SystemExit('more agents than one page: check by hand')
-    named = [a for a in page['items']
+    named = [a for a in whole_list('POST', '/v2/list-agents', {})
              if a.get('agent_name') == PREFIX + office]
     if len(named) > 1:
         raise SystemExit('more than one agent is named %s%s'
@@ -201,7 +208,7 @@ def setup():
 
 
 def status():
-    numbers = api('GET', '/v2/list-phone-numbers')['items']
+    numbers = whole_list('GET', '/v2/list-phone-numbers')
     for office in OFFICES:
         agent = find(office)
         if agent is None:
@@ -210,12 +217,11 @@ def status():
         llm = api('GET', '/get-retell-llm/'
                   + agent['response_engine']['llm_id'])
         said = re.search(r'SCENARIO=(\w+)', llm.get('general_prompt') or '')
-        on = [n['phone_number'] for n in numbers
-              if any(a.get('agent_id') == agent['agent_id']
-                     for a in n.get('inbound_agents') or [])]
-        print('%s: scenario %s, number %s' % (
+        attached = any(a.get('agent_id') == agent['agent_id']
+                       for n in numbers for a in n.get('inbound_agents') or [])
+        print('%s: scenario %s, %s' % (
             office, said.group(1) if said else 'unknown',
-            ', '.join('...' + n[-4:] for n in on) or 'none'))
+            'has a number' if attached else 'no number'))
 
 
 def scenario(office, name):
@@ -236,7 +242,7 @@ def attach(office, number):
         raise SystemExit('that is the calling line: not changed')
     agent = existing(office)
     numbers = {n['phone_number']: n
-               for n in api('GET', '/v2/list-phone-numbers')['items']}
+               for n in whole_list('GET', '/v2/list-phone-numbers')}
     if number not in numbers:
         raise SystemExit('that number is not in this Retell account')
     if line not in numbers:
@@ -257,7 +263,8 @@ def attach(office, number):
 
 def keys_received(call):
     """(turns read, the presses among them in order), or None when there is
-    no finished transcript to read. None is not a count of zero."""
+    no finished transcript to read. None is not a count of zero. The
+    turn's shape is from Retell's docs; no real press has been read yet."""
     turns = call.get('transcript_with_tool_calls')
     if (call.get('call_status') != 'ended' or not isinstance(turns, list)
             or not all(isinstance(t, dict) for t in turns)):
@@ -272,8 +279,14 @@ def last(office):
         'limit': 50, 'sort_order': 'descending'})['items']
         if c.get('agent_id') == agent_id]
     if not calls:
-        raise SystemExit('no recent call to the %s office' % office)
+        raise SystemExit("no call to the %s office among the account's last "
+                         '50 calls' % office)
     call = api('GET', '/v2/get-call/' + calls[0]['call_id'])
+    started = call.get('start_timestamp')
+    print('call ...%s, started %s' % (
+        calls[0]['call_id'][-6:],
+        datetime.fromtimestamp(started / 1000, timezone.utc)
+        .strftime('%Y-%m-%d %H:%M UTC') if started else 'unknown'))
     read = keys_received(call)
     if read is None:
         print('%s: %s, no transcript to read (not finished, expired or not '
@@ -283,6 +296,8 @@ def last(office):
     turns, keys = read
     print('%s: ended, %s turns read, %s presses received: %s' % (
         office, turns, len(keys), ' '.join(keys) or 'none'))
+    print('kinds of turn: %s' % ', '.join(sorted(
+        {str(t.get('role')) for t in call['transcript_with_tool_calls']})))
 
 
 def main(argv=None):

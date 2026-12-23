@@ -16,7 +16,7 @@ Checked here, before anything is staged:
 - the contact is the tenant's own and active;
 - its number is on DELEGATED_CALLS_NUMBERS, when that is set;
 - the office's local time is inside the calling window, unless its number
-  is on DELEGATED_CALLS_ANYTIME_NUMBERS;
+  is on both DELEGATED_CALLS_ANYTIME_NUMBERS and DELEGATED_CALLS_NUMBERS;
 - for a person-identified playbook, the person has attested the name to
   use and a callback number; for a service-identified one, the service
   name and callback are set and valid (503 calls_not_enabled, reason
@@ -64,15 +64,17 @@ approved plan ends `failed` with provider_not_configured at confirm
 Deployment settings, all listed in README.md and .env.example:
 DELEGATED_CALLS_TENANTS fails closed when unset; DELEGATED_CALLS_NUMBERS,
 when unset, adds no number check beyond the saved-contact rules;
+DELEGATED_CALLS_ANYTIME_NUMBERS, when unset, exempts no number from the window;
 DELEGATED_CALLS_SERVICE_NAME and DELEGATED_CALLS_SERVICE_CALLBACK fail
 closed for service-identified calls when either is unset or invalid.
 
 Confirm runs refuse_at_confirm() after its claim and before any provider
 request. A plan is a snapshot, so it re-checks what may have moved since:
 the tenant is still enabled, the contact is still active with the sealed
-number, the office is inside its window now (or may be called any time), no other call for the tenant
-is in flight, and the contact's own daily cap. The tenant's cap is the
-shared daily cap, with a per-kind value (routes.KIND_DAILY_CAPS).
+number, the office is inside its window now (or its number is on both
+lists above), no other call for the tenant is in flight, and the
+contact's own daily cap. The tenant's cap is the shared daily cap, with a
+per-kind value (routes.KIND_DAILY_CAPS).
 """
 
 import json
