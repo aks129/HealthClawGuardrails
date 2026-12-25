@@ -142,7 +142,7 @@ NOT_TO_USE_UNNAMED = "a medicine we can't name"
 #: never shown (#877), or sent empty. Only a lab with no value element, or a
 #: null one, is left off.
 RESULT_ON_FILE = "Result on file \u2014 see your record"
-#: A malformed coded result. The row stays, named by its own code: a lab that
+#: A malformed coded result or `component`. The row stays, named by its own code: a lab that
 #: vanished would look not done.
 RESULT_UNREADABLE = "We couldn't read this result"
 #: A lab or a visit that failed while we read it. It keeps a row that says
@@ -352,8 +352,8 @@ def _obs_value(obs: dict) -> str:
     """Human-readable value + unit from an Observation: a finite number and
     the unit it stated; RESULT_ON_FILE for a number in a unit the brief does
     not recognise or a coded value with no code; RESULT_UNREADABLE for a
-    malformed coded value; or "" when there is no value (the caller drops
-    the row).
+    malformed coded value or `component`; or "" when there is no value (the
+    caller drops the row).
     """
     if "valueQuantity" in obs:
         vq = as_dict(obs["valueQuantity"])
@@ -395,12 +395,15 @@ _KNOWN_UNITS = {_SYSTOLIC: "mm[Hg]", _DIASTOLIC: "mm[Hg]"}
 def _blood_pressure(obs: dict) -> str:
     """"120/80 mmHg" from a panel's components (#884 G7: the row showed a
     date and no numbers), RESULT_ON_FILE when a reading is in a unit the
-    brief does not recognise, or ""."""
+    brief does not recognise, RESULT_UNREADABLE when `component` is not a
+    list of components, or ""."""
     values = {}
     unit = ""
-    for comp in as_list(obs.get("component")):
-        if not isinstance(comp, dict):
-            continue
+    components = obs.get("component")
+    if components is not None and not (isinstance(components, list) and all(
+            isinstance(c, dict) for c in components)):
+        return RESULT_UNREADABLE
+    for comp in components or []:
         comp_codes = codes(comp.get("code"))
         vq = as_dict(comp.get("valueQuantity"))
         value = _number(vq.get("value"))
@@ -773,7 +776,7 @@ def build_labs(observations: list[dict],
     much older it is; the ten then read newest first. Vitals can take a place
     but are not counted in the last row, which is about labs. A lab with no
     value element, or a null one, is left off; an empty or unreadable coded
-    value keeps its row. `voice` words the rows about the sample person on
+    value, or an unreadable `component`, keeps its row. `voice` words the rows about the sample person on
     made-up records."""
 
     def _sort_key(obs: dict) -> str:

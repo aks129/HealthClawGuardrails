@@ -196,7 +196,8 @@ def test_the_route_answers_with_an_odd_record_of_every_kind(
     """Stored, redacted and read back. The log has no word of the record."""
     _store(app, tenant_id, _condition(onsetPeriod=5), _order(status=[]),
            _lab(effectiveDateTime=[987654]), _visit(period="Zzcanary"),
-           _lab(id="bp", component=5))
+           {k: v for k, v in _lab(id="bp", component=5).items()
+            if k != "valueQuantity"})
     resp = client.get("/r6/fhir/AppointmentBrief", headers=auth_headers)
     assert resp.status_code == 200
     rows = [json.loads(e["valueString"])
