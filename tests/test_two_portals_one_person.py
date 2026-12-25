@@ -139,12 +139,14 @@ def test_anything_missing_or_different_stays_ambiguous(
     {"birthDate": "1970-W18-5"}, {"birthDate": "1970-05-01T00:00:00Z"},
     {"gender": "unknown"}, {"gender": None},
     {"name": []}, {"name": None}, {"name": [_name(family=None)]},
-    {"name": [_name(given=[])]}])
+    {"name": [_name(given=[])]},
+    # The same two current names on both rows: neither says which is theirs.
+    {"name": [_name(), _name("Newname")]}])
 def test_two_rows_missing_the_same_field_do_not_agree(
         app, client, tenant_id, tenant_headers, fields):
     """Two blanks are equal and prove nothing, nor does a date we cannot read
-    as a day. MUTATION: drop the birth date pattern, or the calendar check
-    -> red."""
+    as a day. MUTATION: drop the birth date pattern, or the calendar check,
+    or take one of two current names -> red."""
     _store(app, tenant_id, *({**_patient(p), **fields} for p in "ab"))
     assert _gaps(client, tenant_headers)[0]["state"] == "ambiguous-patient"
 
