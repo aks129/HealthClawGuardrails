@@ -17,12 +17,15 @@ Design rules (enforced by tests):
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 from r6 import terminology
 from r6.labs.interpret import LOINC_RANGES
 from r6.safe_read import as_dict, as_list, codes, codings, is_number
 from r6.voice import PATIENT, SAMPLE
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -142,6 +145,10 @@ RESULT_ON_FILE = "Result on file \u2014 see your record"
 #: A malformed coded result. The row stays, named by its own code: a lab that
 #: vanished would look not done.
 RESULT_UNREADABLE = "We couldn't read this result"
+#: A lab or a visit that failed while we read it. It keeps a row that says
+#: so; a condition says CONDITION_UNCLEAR and a medicine MEDICINE_UNCLEAR.
+RECORD_UNREADABLE = ("We couldn't read all of this record. Check with a "
+                     "doctor.")
 #: RESULT_ON_FILE about a made-up sample person (r6/voice.py).
 SAMPLE_RESULT_ON_FILE = "Result on file \u2014 see these made-up records"
 #: The last lab row, when there are more results than the list shows.
@@ -457,6 +464,44 @@ def _encounter_display(enc: dict) -> str:
 # Section builders (pure, exported for unit testing)
 # ---------------------------------------------------------------------------
 
+#: What reading a field of the wrong shape raises. A failed database read or
+#: audit write is none of these, so it still fails the brief.
+_ODD_DATA = (AttributeError, LookupError, OverflowError, RecursionError,
+             TypeError, ValueError)
+
+
+def _readable(records: list[dict], read) -> tuple[list[dict], list[dict]]:
+    """`records` in two lists: those `read` gets through, and those it fails
+    on. One odd record costs its own row, never the brief. `read` must read
+    whatever the section goes on to use."""
+    good, odd = [], []
+    for record in records:
+        try:
+            read(record)
+        except _ODD_DATA as exc:
+            logger.warning("appointment brief: a record could not be read "
+                           "(%s)", type(exc).__name__)
+            odd.append(record)
+        else:
+            good.append(record)
+    return good, odd
+
+
+def _name_or(name, record: dict, otherwise: str) -> str:
+    """`name(record)`, or `otherwise` when that is what failed."""
+    try:
+        return name(record) or otherwise
+    except _ODD_DATA:
+        return otherwise
+
+
+def _day(value) -> str:
+    """A date to sort by. One that is not text cannot be sorted or shown."""
+    if not isinstance(value, str):
+        raise TypeError("date is not text")
+    return value
+
+
 _ACTIVE_CONDITION_STATUSES = {"active", "recurrence", "relapse"}
 #: The clinical statuses that say a condition is not current. Only these take
 #: one off the list; any other status there keeps it (CONDITION_UNCLEAR).
@@ -597,7 +642,14 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
     """Active problem list from Condition resources. One whose clinical
     status is there but does not say if it is current keeps its row and says
     so. One with no clinical status is left off (#1306)."""
+    def read(c: dict) -> None:
+        codes(c.get("clinicalStatus"))
+        for part in (_only_absences, _names_a_visit, _verification, _identity,
+                     _onset_display, _code_text):
+            part(c)
+
     active = []
+    conditions, odd = _readable(conditions, read)
     for c in conditions:
         clinical = c.get("clinicalStatus")
         # The first current or past status, so an unrecognised code listed
@@ -628,6 +680,13 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
             source_type="Condition",
             source_id=c.get("id", ""),
         ))
+    for c in odd:
+        out.append(BriefField(
+            label=_name_or(_code_text, c, UNLABELLED),
+            value=CONDITION_UNCLEAR,
+            source_type="Condition",
+            source_id=c.get("id", ""),
+        ))
     return out
 
 
@@ -645,6 +704,8 @@ def build_medications(medication_requests: list[dict]) -> list[BriefField]:
     `status` nor `doNotPerform`, so an order where we cannot read one keeps
     its row, with a note in place of a claim that the medicine is current.
     """
+    # The name is all that can fail here; the checks below read any shape.
+    _, odd = _readable(medication_requests, _medication_display)
     out = []
     for m in medication_requests:
         status = m.get("status")
@@ -652,7 +713,7 @@ def build_medications(medication_requests: list[dict]) -> list[BriefField]:
             status = ""
         if status in _PAST_MED_STATUSES:
             continue
-        label = _medication_display(m)
+        label = _name_or(_medication_display, m, MEDICINE_UNNAMED)
         # Dosage.text is free text from the source system, with no code to
         # label it by, so it is not shown (#884 QA F3).
         value = DOSE_NOT_LISTED
@@ -661,7 +722,8 @@ def build_medications(medication_requests: list[dict]) -> list[BriefField]:
             label = NOT_TO_USE_NAME.format(
                 NOT_TO_USE_UNNAMED if label == MEDICINE_UNNAMED else label)
             value = NOT_TO_USE
-        elif not (not_to_use is None or not_to_use is False):
+        elif not (not_to_use is None or not_to_use is False) \
+                or any(m is o for o in odd):
             value = MEDICINE_UNCLEAR
         elif status == "unknown":
             value = MEDICINE_NOT_STATED
@@ -715,13 +777,20 @@ def build_labs(observations: list[dict],
     made-up records."""
 
     def _sort_key(obs: dict) -> str:
-        return (
+        return _day(
             obs.get("effectiveDateTime")
             or obs.get("effectivePeriod", {}).get("start")
             or obs.get("issued")
             or ""
         )
 
+    def read(obs: dict) -> None:
+        for part in (_sort_key, _only_absences, _obs_value, _is_lab,
+                     _effective_display):
+            part(obs)
+        _code_text(obs, terminology.lab_label)
+
+    observations, odd = _readable(observations, read)
     sorted_obs = sorted((o for o in observations if not _only_absences(o)),
                         key=_sort_key, reverse=True)
     shown, not_shown = [], []
@@ -737,13 +806,17 @@ def build_labs(observations: list[dict],
         label = _code_text(obs, terminology.lab_label)
         (not_shown if value in _RESULT_NOT_SHOWN or label in _TEST_NOT_NAMED
          else shown).append((place, obs, label, value))
-    found = shown + not_shown
+    # Last: one we could not read has no date we can trust.
+    unread = [(len(sorted_obs) + n, obs, _name_or(
+        lambda o: _code_text(o, terminology.lab_label), obs, UNLABELLED),
+        RECORD_UNREADABLE) for n, obs in enumerate(odd)]
+    found = shown + not_shown + unread
     out = []
     for _, obs, label, value in sorted(found[:_MAX_LABS],
                                        key=lambda row: row[0]):
         if value == RESULT_ON_FILE and voice == SAMPLE:
             value = SAMPLE_RESULT_ON_FILE
-        date = _effective_display(obs)
+        date = "" if value == RECORD_UNREADABLE else _effective_display(obs)
         display_value = value + (f" ({date})" if date else "")
         out.append(BriefField(
             label=label,
@@ -751,7 +824,8 @@ def build_labs(observations: list[dict],
             source_type="Observation",
             source_id=obs.get("id", ""),
         ))
-    more = sum(_is_lab(obs) for _, obs, _, _ in found[_MAX_LABS:])
+    more = sum(value == RECORD_UNREADABLE or _is_lab(obs)
+               for _, obs, _, value in found[_MAX_LABS:])
     if more:
         out.append(BriefField(
             label=MORE_RESULTS_NAME,
@@ -864,8 +938,15 @@ def build_visits(encounters: list[dict]) -> list[BriefField]:
 
     def _sort_key(enc: dict) -> str:
         period = enc.get("period", {})
-        return period.get("start") or enc.get("meta", {}).get("lastUpdated", "")
+        return _day(period.get("start")
+                    or enc.get("meta", {}).get("lastUpdated", ""))
 
+    def read(enc: dict) -> None:
+        _sort_key(enc)
+        _encounter_display(enc)
+        (enc.get("status") or "").capitalize()
+
+    encounters, odd = _readable(encounters, read)
     sorted_encs = sorted(encounters, key=_sort_key, reverse=True)
     out = []
     for enc in sorted_encs[:5]:
@@ -874,6 +955,13 @@ def build_visits(encounters: list[dict]) -> list[BriefField]:
         out.append(BriefField(
             label=label,
             value=status.capitalize() if status else "Scheduled",
+            source_type="Encounter",
+            source_id=enc.get("id", ""),
+        ))
+    for enc in odd[:5 - len(out)]:
+        out.append(BriefField(
+            label=_name_or(_visit_kind, enc, "Visit"),
+            value=RECORD_UNREADABLE,
             source_type="Encounter",
             source_id=enc.get("id", ""),
         ))
