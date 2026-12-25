@@ -229,7 +229,9 @@ def _resource_date(resource, resource_type=None):
 #: records one that did NOT happen and `entered-in-error` one that never did;
 #: `stopped` ended early, and `preliminary` may be incomplete. Any other
 #: status, a missing one, or a type not listed here closes nothing: a wrong
-#: "up to date" costs a screening, and a wrong "due" only a question.
+#: "up to date" costs a screening, and a wrong "due" only a question. A
+#: `final` Observation that says it has no result (`dataAbsentReason`) still
+#: counts here.
 _DONE_STATUS = {
     "Immunization": {"completed"},
     "Procedure": {"completed"},
@@ -254,11 +256,12 @@ def _has_diabetes(conditions):
 
 
 def _most_recent(resources, wanted_codes, as_of_date, cadence_months,
-                 resource_type=None):
-    """Most recent matching resource within the cadence window -> its date, else None."""
+                 resource_type=None, finished=True):
+    """Most recent matching resource within the cadence window -> its date, else None.
+    `finished=False` looks among the records whose status does not count."""
     best = None
     for r in resources or []:
-        if not _counts(r, resource_type):
+        if _counts(r, resource_type) is not finished:
             continue
         if _codes_of(r, resource_type) & wanted_codes:
             d = _resource_date(r, resource_type)
@@ -398,6 +401,15 @@ def evaluate_care_gaps(patient, conditions=None, observations=None,
                             "note": (f"We don't read {rule['unread_evidence']} "
                                      "yet, so we can't tell whether this is up "
                                      "to date. Ask your doctor about it.")})
+        elif _most_recent(by_resource[satisfied["resource"]],
+                          satisfied["codes"], as_of_date, cadence_months,
+                          satisfied["resource"], finished=False):
+            # One is on file, so "we didn't find one" would be false.
+            results.append({**base, "applicable": True, "status": "due",
+                            "unfinished": True,
+                            "note": ("We found a record of one, but it isn't "
+                                     "marked as finished. Check with your "
+                                     "doctor.")})
         else:
             results.append({**base, "applicable": True, "status": "due",
                             "note": ("We didn't find one in your records. You "

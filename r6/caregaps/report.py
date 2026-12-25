@@ -147,8 +147,10 @@ def _sample_line(r, phrase):
     note is left out: it is written to "you"."""
     title, status = r.get("title"), r.get("status")
     if status == "due":
-        return (f"The sample person may be due for {phrase}. Nothing in these "
-                f"made-up records shows one.")
+        why = ("These made-up records show one that isn't marked as finished."
+               if r.get("unfinished")
+               else "Nothing in these made-up records shows one.")
+        return f"The sample person may be due for {phrase}. {why}"
     if status == "up_to_date":
         return (f"The sample person's {title.lower()} is up to date on timing "
                 f"(last on {r.get('last_done')}). This checks when it was "

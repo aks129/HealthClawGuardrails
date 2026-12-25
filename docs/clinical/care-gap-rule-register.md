@@ -86,7 +86,7 @@ being normal — which, per the row above, this rule does not check.
 | Cadence | Every 6 months |
 | Source | `ada` — "American Diabetes Association Standards of Care." Guideline year: **not encoded** |
 | What closes the gap | `Observation` with code `4548-4` or `17856-6` |
-| What is NOT read | The A1c result itself — any recorded A1c closes the gap regardless of value, so the rule reports *monitoring*, never control. `Condition.clinicalStatus` is also ignored: a resolved or refuted diabetes Condition still puts a patient in the population |
+| What is NOT read | The A1c result itself — any recorded A1c closes the gap regardless of value, so the rule reports *monitoring*, never control. `Condition.clinicalStatus` and `Condition.verificationStatus` are also ignored: a resolved or refuted diabetes Condition still puts a patient in the population |
 | Related eCQM | CMS122 (related, not implemented) |
 | Status | released — **and the one rule flagged as unreviewed** |
 
@@ -201,9 +201,9 @@ what a verdict above means.
   the redaction that truncates birth dates elsewhere does not apply here. A
   partial date reaches this rule only if the record arrived that way.
 
-**Resource status** — **awaiting clinician initial**: until now only an
-`Immunization`'s status was checked, so a `Procedure` marked `not-done` closed
-the gap
+**Resource status** — **awaiting clinician initial** (changed in #1304: before
+it, only an `Immunization`'s status was checked, so a `Procedure` marked
+`not-done` closed the gap)
 
 - A record closes a gap only when its `status` shows the thing was done:
   - `Immunization` and `Procedure`: `completed`.
@@ -213,7 +213,8 @@ the gap
   `preliminary`, `cancelled` and `unknown`. Nor does a missing one.
 - Two of these are judgement calls. A `stopped` procedure may have gone far
   enough to count, and a `preliminary` result may only be waiting for a
-  signature. Both read as not found, so the person may be told they are due.
+  signature. Both leave the person told they may be due, and that a record was
+  found but is not marked as finished.
 - An `Observation` that is `final` but says it has no result
   (`dataAbsentReason`) still closes the gap.
 - Soft-deleted records are excluded (#422).
@@ -282,8 +283,9 @@ the gap
    recommendation a cadence came from without reading the commit that set it.
 2. **`diabetes-a1c` is patient-visible and has never been clinically
    reviewed** (#389, PRD 5 §3).
-3. **A diabetes `Condition`'s status is not checked.** One marked
-   `entered-in-error` or `refuted` still makes `diabetes-a1c` apply.
+3. **A diabetes `Condition`'s `verificationStatus` is not checked**, nor its
+   `clinicalStatus`. One marked `entered-in-error`, `refuted` or resolved still
+   makes `diabetes-a1c` apply.
 4. **`diabetes-a1c` decides before it knows the patient's age.** The diagnosis
    gate precedes the age gate, so an unknown date of birth yields
    `not_applicable` rather than `indeterminate`. Neither caller reaches this
