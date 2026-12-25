@@ -18,7 +18,14 @@ REFUSED_CODE = 'patient_id_in_use'
 REFUSED_MESSAGE = (
     'These records were not added. They use a patient number that other '
     'records here already use, and we could not tell that both are about the '
-    'same person. Nothing from this import was saved.')
+    'same person. Nothing from this import was saved. Trying again will give '
+    'the same answer, so please contact support.')
+STOPPED_PARTWAY_MESSAGE = (
+    'This import stopped partway. It uses a patient number that other records '
+    'here already use, and we could not tell that both are about the same '
+    'person. Some of its records were saved before we found this, so the '
+    'records here may mix two people. Please contact support before relying '
+    'on them.')
 
 
 class ReusedPatientId(Exception):
@@ -69,6 +76,8 @@ def same_person_refresh(stored, stored_source, incoming, incoming_source):
         return False
     if old_birth == new_birth and len(old_birth) == len('YYYY-MM-DD'):
         # People change their name and sex on record, not their birth date.
+        # The same recorded channel is taken as a refresh whatever the name;
+        # it is not proof, since two portals share one channel.
         old_name, new_name = old_given | old_family, new_given | new_family
         return bool((stored_source and incoming_source)
                     or not old_name or not new_name or old_name & new_name)
@@ -86,8 +95,9 @@ def refuse_reused_id(row, incoming, source):
 
 def refuse_reused_ids(tenant_id, resources, source):
     """The same check before anything is written, over any iterable of parsed
-    resources. `_ingest_one` checks again at each write."""
-    seen = {}
+    resources. Returns how many Patients it compared. `_ingest_one` checks
+    again at each write. The query reads deleted rows on purpose."""
+    seen, compared = {}, 0
     for patient in resources:
         if not isinstance(patient, dict) or (
                 patient.get('resourceType') != 'Patient'):
@@ -95,6 +105,7 @@ def refuse_reused_ids(tenant_id, resources, source):
         patient_id = str(patient.get('id') or '')
         if not patient_id:
             continue  # stored under a new id of our own
+        compared += 1
         row = R6Resource.query.filter_by(
             tenant_id=tenant_id, resource_type='Patient',
             id=patient_id).first()
@@ -103,3 +114,4 @@ def refuse_reused_ids(tenant_id, resources, source):
         first = seen.setdefault(patient_id, patient)
         if not same_person_refresh(first, source, patient, source):
             raise ReusedPatientId()
+    return compared

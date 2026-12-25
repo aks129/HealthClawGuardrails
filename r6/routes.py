@@ -2271,7 +2271,7 @@ def ingest_bundle():
       - wrong content-type (415), malformed JSON (400)
       - body larger than INGEST_BUNDLE_MAX_BYTES via streaming cap (413)
       - not a FHIR Bundle, or entry count over INGEST_BUNDLE_MAX_ENTRIES (400)
-      - legacy `tenant_id` in body (400)
+      - legacy `tenant_id` in body (400); closed tenant, `patient_id_in_use` (409)
 
     Per-entry failures are ATOMIC per-entry via SAVEPOINT: a failure rolls
     back only that row, so a mid-Bundle DB exception can never delete

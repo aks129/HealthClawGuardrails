@@ -166,12 +166,14 @@ class _Stream:
         return False
 
 
+@pytest.mark.parametrize("during,expected", [("download", 0), ("storing", 10)])
 def test_running_ingest_sees_a_tombstone_from_another_connection(
-        monkeypatch, tmp_path):
+        monkeypatch, tmp_path, during, expected):
     """No fake tenant_closed: the tombstone is INSERTed and committed on a
-    separate DB connection while the ingest thread's session is mid-export,
-    after the first progress commit. File-backed SQLite, so the two
-    connections really are two."""
+    separate DB connection while the ingest thread's session is mid-export:
+    on the 11th line of the download, when nothing is stored yet (#1321), or
+    before the 11th record is stored, after the first progress commit.
+    File-backed SQLite, so the two connections really are two."""
     from main import create_app
     from r6.fasten import ingester
 
@@ -203,15 +205,25 @@ def test_running_ingest_sees_a_tombstone_from_another_connection(
                          "code": {"coding": [{"system": "http://loinc.org",
                                               "code": "8867-4"}]}})
              for i in range(25)]
-    monkeypatch.setattr(ingester.httpx, "stream",
-                        lambda *a, **k: _Stream(lines, 11, tombstone_elsewhere))
+    monkeypatch.setattr(
+        ingester.httpx, "stream", lambda *a, **k: _Stream(
+            lines, 11 if during == "download" else None, tombstone_elsewhere))
+    if during == "storing":
+        real, calls = ingester._ingest_one, []
+
+        def ingest_one(*a, **k):
+            calls.append(1)
+            if len(calls) == 11:
+                tombstone_elsewhere()
+            return real(*a, **k)
+        monkeypatch.setattr(ingester, "_ingest_one", ingest_one)
     ingester.stream_ingest(app, job_id, ["https://example.invalid/e.ndjson"],
                            VICTIM)
     with app.app_context():
         db.session.expire_all()
         kept = R6Resource.query.filter_by(tenant_id=VICTIM).count()
         job = db.session.get(FastenJob, job_id)
-        assert kept == 10, f"{kept} resources kept after the tombstone"
+        assert kept == expected, f"{kept} resources kept after the tombstone"
         assert job.status == "failed" and job.failure_reason == "disconnected"
         details = [a.detail for a in AuditEventRecord.query.filter_by(
             event_type="fasten_import_refused").all()]

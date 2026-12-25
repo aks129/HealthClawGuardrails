@@ -5,7 +5,8 @@ Downloads FHIR R4 NDJSON files from Fasten export links and ingests them
 into the HealthClaw Guardrails resource store with full audit trail.
 
 Design:
-- Streams downloads (httpx streaming) to handle 30MB–3GB files without OOM
+- Streams downloads (httpx streaming) to handle 30MB–3GB files without OOM,
+  into a temporary file, so the whole export is checked before any is stored
 - Runs in a daemon thread so the webhook handler returns 200 immediately
 - Commits progress every _PROGRESS_BATCH resources (avoids long DB locks)
 - Skips unsupported resource types gracefully (no crash, counted per type
@@ -18,6 +19,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -30,12 +32,13 @@ from r6.fasten.models import connection_revoked, tenant_closed
 from r6.log_safety import loggable_id
 from r6.models import RECORD_SOURCES, R6Resource
 from r6.patient_identity import (REFUSED_CODE, REFUSED_MESSAGE,
-                                 ReusedPatientId, refuse_reused_id,
-                                 refuse_reused_ids)
+                                 STOPPED_PARTWAY_MESSAGE, ReusedPatientId,
+                                 refuse_reused_id, refuse_reused_ids)
 
 logger = logging.getLogger(__name__)
 
 _PROGRESS_BATCH = 10  # commit progress every N resources (observability)
+_EXPORT_IN_MEMORY = 32 * 1024 * 1024  # bytes held before a temporary file
 _DOWNLOAD_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=60.0, pool=10.0)
 
 # The CHARSET is the security control here, not the length. A caller-supplied
@@ -258,31 +261,30 @@ def _open_export(url: str):
                         follow_redirects=True, auth=auth)
 
 
-def _export_patients(download_links: list):
-    """Each Patient in the export, one at a time, storing nothing."""
+def _download_export(download_links: list, export) -> None:
+    """Copy every line of every link into `export`, storing no record yet.
+
+    The import commits as it goes and a Patient may be its last line, so the
+    export must be complete before a reused Patient id can stop it (#1321).
+    Fetched once, because Fasten's links are short-lived.
+    """
     for url in download_links:
         with _open_export(url) as resp:
             resp.raise_for_status()
             for line in resp.iter_lines():
-                if '"Patient"' not in line:
-                    continue
-                try:
-                    yield json.loads(line)
-                except json.JSONDecodeError:
-                    continue  # counted as failed when the import reads it
+                export.write(line.strip().encode('utf-8') + b'\n')
+    export.seek(0)
 
 
-def _refuse_reused_patient_in(download_links: list, tenant_id: str) -> None:
-    """Read the export once for its Patients before storing any of it (#1321).
-
-    The import commits as it goes and a Patient may be its last line, so the
-    check at the write alone would leave the earlier records behind. A tenant
-    with no Patient has nothing to clash with and skips the second download.
-    """
-    if R6Resource.query.filter_by(tenant_id=tenant_id,
-                                  resource_type='Patient').first() is None:
-        return
-    refuse_reused_ids(tenant_id, _export_patients(download_links), 'fasten')
+def _export_patients(export):
+    """Each Patient in the downloaded export, one at a time."""
+    for line in export:
+        if b'"Patient"' not in line:
+            continue
+        try:
+            yield json.loads(line)
+        except json.JSONDecodeError:
+            continue  # counted as failed when the import reads it
 
 
 def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> None:
@@ -313,6 +315,7 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
         db.session.commit()
 
         ingested = 0
+        saved = 0  # of `ingested`, how many are committed
         skipped = 0
         refused = 0
         failed = 0
@@ -320,70 +323,78 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
         curatr_eligible_ids: list[tuple[str, str]] = []  # (resource_type, resource_id)
 
         try:
-            _refuse_reused_patient_in(download_links, tenant_id)
-            for url in download_links:
-                logger.info('Fasten: streaming download for job %s', job.task_id)
-                with _open_export(url) as resp:
-                    resp.raise_for_status()
+            logger.info('Fasten: streaming download for job %s', task_id)
+            # An unnamed file, gone when it is closed, and on disk only past
+            # _EXPORT_IN_MEMORY: exports run to gigabytes.
+            with tempfile.SpooledTemporaryFile(
+                    max_size=_EXPORT_IN_MEMORY) as export:
+                _download_export(download_links, export)
 
-                    if _stopped_by_disconnect(job_id, task_id, tenant_id,
-                                              org_connection_id):
-                        return
-                    job.status = 'ingesting'
-                    db.session.commit()
+                if _stopped_by_disconnect(job_id, task_id, tenant_id,
+                                          org_connection_id):
+                    return
+                job.status = 'ingesting'
+                db.session.commit()
 
-                    for raw_line in resp.iter_lines():
-                        line = raw_line.strip()
-                        if not line:
-                            continue
+                patients = refuse_reused_ids(
+                    tenant_id, _export_patients(export), 'fasten')
+                logger.info('Fasten job %s: compared %d Patient(s) before '
+                            'storing', task_id, patients)
+                export.seek(0)
+
+                for raw_line in export:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        resource = json.loads(line)
+                        result, rid = _ingest_one(resource, tenant_id,
+                                                  source='fasten')
+                        if result == 'ok':
+                            ingested += 1
+                            rt = resource.get('resourceType', '')
+                            if rt in _CURATR_ELIGIBLE and rid:
+                                curatr_eligible_ids.append((rt, rid))
+                        elif result in REFUSED_OUTCOMES:
+                            refused += 1
+                            log_refusal(logger, f'Fasten job {job.task_id}',
+                                        tenant_id, resource, result)
+                        else:
+                            skipped += 1
+                            skipped_types[safe_skipped_type(resource)] += 1
+                    except json.JSONDecodeError:
+                        failed += 1
+                    except ReusedPatientId:
+                        raise  # ends the import, not one line of it
+                    except Exception as exc:
+                        failed += 1
+                        # CRITICAL: roll back the failed flush so the
+                        # session isn't poisoned. Without this, one bad
+                        # resource makes every subsequent resource fail
+                        # with "transaction has been rolled back", wedging
+                        # the whole job (found live 2026-07-08: a single
+                        # over-length id poisoned all 250).
                         try:
-                            resource = json.loads(line)
-                            result, rid = _ingest_one(resource, tenant_id,
-                                                      source='fasten')
-                            if result == 'ok':
-                                ingested += 1
-                                rt = resource.get('resourceType', '')
-                                if rt in _CURATR_ELIGIBLE and rid:
-                                    curatr_eligible_ids.append((rt, rid))
-                            elif result in REFUSED_OUTCOMES:
-                                refused += 1
-                                log_refusal(logger, f'Fasten job {job.task_id}',
-                                            tenant_id, resource, result)
-                            else:
-                                skipped += 1
-                                skipped_types[safe_skipped_type(resource)] += 1
-                        except json.JSONDecodeError:
-                            failed += 1
-                        except ReusedPatientId:
-                            raise  # ends the import, not one line of it
-                        except Exception as exc:
-                            failed += 1
-                            # CRITICAL: roll back the failed flush so the
-                            # session isn't poisoned. Without this, one bad
-                            # resource makes every subsequent resource fail
-                            # with "transaction has been rolled back", wedging
-                            # the whole job (found live 2026-07-08: a single
-                            # over-length id poisoned all 250).
-                            try:
-                                db.session.rollback()
-                            except Exception:
-                                pass
-                            logger.warning('Fasten ingest error: %s',
-                                           type(exc).__name__)
+                            db.session.rollback()
+                        except Exception:
+                            pass
+                        logger.warning('Fasten ingest error: %s',
+                                       type(exc).__name__)
 
-                        total = ingested + skipped + failed
-                        if total % _PROGRESS_BATCH == 0:
-                            if _stopped_by_disconnect(job_id, task_id,
-                                                      tenant_id,
-                                                      org_connection_id):
-                                return
-                            job.ingested_resources = ingested
-                            job.skipped_resources = skipped
-                            job.failed_resources = failed
-                            db.session.commit()
-                            logger.info(
-                                'Fasten job %s progress: ingested=%d skipped=%d '
-                                'failed=%d', job.task_id, ingested, skipped, failed)
+                    total = ingested + skipped + failed
+                    if total % _PROGRESS_BATCH == 0:
+                        if _stopped_by_disconnect(job_id, task_id,
+                                                  tenant_id,
+                                                  org_connection_id):
+                            return
+                        job.ingested_resources = ingested
+                        job.skipped_resources = skipped
+                        job.failed_resources = failed
+                        db.session.commit()
+                        saved = ingested
+                        logger.info(
+                            'Fasten job %s progress: ingested=%d skipped=%d '
+                            'failed=%d', job.task_id, ingested, skipped, failed)
 
             if _stopped_by_disconnect(job_id, task_id, tenant_id,
                                       org_connection_id):
@@ -457,6 +468,9 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
 
         except ReusedPatientId:
             db.session.rollback()
+            if _stopped_by_disconnect(job_id, task_id, tenant_id,
+                                      org_connection_id):
+                return
             job.status = 'failed'
             job.failure_reason = REFUSED_CODE
             job.completed_at = datetime.now(timezone.utc)
@@ -465,13 +479,17 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                 agent_id='fasten-connect',
                 tenant_id=tenant_id,
                 outcome='failure',
-                detail=f'job={task_id} reason={REFUSED_CODE}',
+                detail=f'job={task_id} reason={REFUSED_CODE} kept={saved}',
             )
             db.session.commit()
-            logger.warning('Fasten job %s refused: %s', task_id, REFUSED_CODE)
+            logger.warning('Fasten job %s refused: %s kept=%d', task_id,
+                           REFUSED_CODE, saved)
             try:
                 from r6.telegram_push import notify_tenant
-                notify_tenant(tenant_id, REFUSED_MESSAGE)
+                # Some are kept only when another import stored the Patient
+                # after this one had checked and begun to store.
+                notify_tenant(tenant_id, STOPPED_PARTWAY_MESSAGE if saved
+                              else REFUSED_MESSAGE)
             except Exception:  # pragma: no cover - defensive
                 pass
 

@@ -12,8 +12,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   do not show the same person (#1321). None of that import is stored. A file
   upload, a connected app's bundle and `Bundle/$ingest-context` answer 409
   (`patient_id_in_use` on the first two); a portal import ends as `failed`
-  with that reason. An import into a tenant that already holds a Patient
-  reads a portal export twice: once for its Patients, once to store it.
+  with that reason. A portal export is now downloaded whole, into a temporary
+  file, before any of it is stored, so a download that breaks off keeps
+  nothing.
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)

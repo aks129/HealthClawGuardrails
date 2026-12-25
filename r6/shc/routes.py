@@ -310,6 +310,12 @@ def _ingest_bundle(app, entries: list, tenant_id: str, source: str,
                 # Another import stored that Patient since the route looked.
                 # Nothing here is committed before the end, so all of it goes.
                 _audit_reused_patient_id(tenant_id, source, job_id)
+                try:  # the sender already has its 200, so tell the person
+                    from r6.telegram_push import notify_tenant
+                    notify_tenant(tenant_id, REFUSED_MESSAGE)
+                except Exception as exc:
+                    logger.warning('SHC notify push failed: %s',
+                                   type(exc).__name__)
                 return {'ingested': 0, 'skipped': 0, 'refused': len(entries),
                         'failed': 0, 'skipped_types': {}}
             except Exception as exc:

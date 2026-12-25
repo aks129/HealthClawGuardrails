@@ -16,7 +16,8 @@ from r6.fasten import ingester
 from r6.fasten.models import FastenJob
 from r6.models import AuditEventRecord, ContextEnvelope, R6Resource
 from r6.patient_identity import (REFUSED_CODE, REFUSED_MESSAGE,
-                                 ReusedPatientId, same_person_refresh)
+                                 STOPPED_PARTWAY_MESSAGE, ReusedPatientId,
+                                 same_person_refresh)
 
 SECRET = 'reused-id-secret'
 PID = '1'
@@ -159,7 +160,10 @@ every_way = pytest.mark.parametrize('way', WAYS.values(), ids=WAYS)
 def test_another_person_with_the_same_id_is_refused_whole(
         client, tenant_id, monkeypatch, way, patient_last):
     """More records than one commit batch, so an import that commits as it goes
-    would have kept some."""
+    would have kept some.
+
+    MUTATION: drop the check before storing (portal) or the rollback after a
+    clash (upload) -> red, records-first."""
     store(tenant_id, ANN, reading('ann-bp'))
     before = rows(tenant_id)
     records = [reading(f'ben-{n}', 180) for n in range(25)]
@@ -225,7 +229,9 @@ SOURCED = {'upload': by_file, 'connected-app': by_connected_app,
 @pytest.mark.parametrize('first', SOURCED)
 def test_each_pair_of_sources(client, tenant_id, monkeypatch, first, second):
     """A different recorded source is refused even when the details match: ids
-    of its readings may clash as well. The same source is a refresh."""
+    of its readings may clash as well. The same source is a refresh.
+
+    MUTATION: drop the source comparison -> red."""
     assert SOURCED[first](client, tenant_id, [ANN], monkeypatch) is False
     assert R6Resource.query.filter_by(
         tenant_id=tenant_id).one().source == first
@@ -238,6 +244,7 @@ def test_each_pair_of_sources(client, tenant_id, monkeypatch, first, second):
 @every_way
 def test_two_people_with_one_id_inside_one_import(
         client, tenant_id, monkeypatch, way):
+    """MUTATION: drop `seen` from refuse_reused_ids -> red."""
     assert way(client, tenant_id, [ANN, reading('a'), BEN],
                monkeypatch) is True
     assert rows(tenant_id) == {}
@@ -246,7 +253,9 @@ def test_two_people_with_one_id_inside_one_import(
 @every_way
 def test_a_deleted_person_is_not_brought_back_as_someone_else(
         client, tenant_id, monkeypatch, way):
-    """Their records can still be live, so the row is still theirs."""
+    """Their records can still be live, so the row is still theirs.
+
+    MUTATION: look up live rows only -> red."""
     store(tenant_id, ANN, reading('ann-bp'))
     row = R6Resource.query.filter_by(tenant_id=tenant_id, id=PID).one()
     row.is_deleted = True
@@ -263,26 +272,117 @@ def test_other_ids_and_other_tenants_are_untouched(
     assert way(client, tenant_id, [ANN, reading('a')], monkeypatch) is False
 
 
-def test_an_export_that_meets_the_clash_midway_still_fails(
-        client, tenant_id, monkeypatch):
-    """The look ahead can be out of date: another import may store the Patient
-    in between. The write itself refuses too, and its open batch is dropped."""
+@pytest.fixture
+def told(monkeypatch):
+    """What the tenant's chat is sent."""
+    sent = []
+    monkeypatch.setattr('r6.telegram_push.notify_tenant',
+                        lambda tenant, text, *a, **k: sent.append(text))
+    return sent
+
+
+def test_a_first_export_holding_two_people_keeps_nothing(
+        client, tenant_id, monkeypatch, told):
+    """MUTATION: skip the check before storing when the tenant has no Patient
+    -> red: 30 readings are committed before the second Patient is met."""
+    resources = [ANN, *(reading(f'a-{n}') for n in range(30)), BEN]
+    assert by_portal(client, tenant_id, resources, monkeypatch) is True
+    assert rows(tenant_id) == {}
+    assert told == [REFUSED_MESSAGE]
+
+
+@pytest.mark.parametrize('before,kept', [(3, 0), (25, 20)])
+def test_a_portal_import_that_meets_the_clash_late_says_what_it_kept(
+        client, tenant_id, monkeypatch, told, before, kept):
+    """Another import can store the Patient after this one has checked.
+
+    MUTATION: always send REFUSED_MESSAGE -> red, it would say that nothing
+    was saved. MUTATION: drop the rollback -> red, the open batch is kept."""
     store(tenant_id, ANN)
-    monkeypatch.setattr(ingester, '_refuse_reused_patient_in',
-                        lambda *a, **k: None)
-    assert by_portal(client, tenant_id, [reading('b'), BEN, reading('c')],
+    monkeypatch.setattr(ingester, 'refuse_reused_ids', lambda *a: 0)
+    records = [reading(f'b-{n}') for n in range(before)]
+    assert by_portal(client, tenant_id, [*records, BEN, reading('c')],
                      monkeypatch) is True
-    assert rows(tenant_id) == {('Patient', PID): ANN}
+    after = rows(tenant_id)
+    assert after.pop(('Patient', PID)) == ANN
+    assert len(after) == kept
+    assert told == [STOPPED_PARTWAY_MESSAGE if kept else REFUSED_MESSAGE]
+    refused = [a for a in audits(tenant_id)
+               if a.event_type == 'fasten_import_refused']
+    assert [a.detail.split()[-1] for a in refused] == [f'kept={kept}']
+
+
+def test_each_link_is_downloaded_once(client, tenant_id, monkeypatch):
+    store(tenant_id, ANN)
+    asked = []
+
+    def stream(_method, url, **_k):
+        asked.append(url)
+        return _Export([ANN, reading(url[-1])])
+    monkeypatch.setattr(ingester.httpx, 'stream', stream)
+    job = FastenJob(task_id='two-links', org_connection_id='conn-1',
+                    tenant_id=tenant_id, status='pending')
+    db.session.add(job)
+    db.session.commit()
+    links = ['https://example.test/a', 'https://example.test/b']
+    ingester.stream_ingest(client.application, job.id, links, tenant_id)
+    assert asked == links
+    assert {rid for _type, rid in rows(tenant_id)} == {PID, 'a', 'b'}
+
+
+def test_a_download_that_breaks_off_keeps_nothing(
+        client, tenant_id, monkeypatch):
+    class Broken(_Export):
+        def iter_lines(self):
+            yield from self.lines
+            raise ingester.httpx.ReadError('gone')
+    monkeypatch.setattr(ingester.httpx, 'stream', lambda *a, **k: Broken(
+        [ANN, *(reading(f'a-{n}') for n in range(30))]))
+    job = FastenJob(task_id='broken', org_connection_id='conn-1',
+                    tenant_id=tenant_id, status='pending')
+    db.session.add(job)
+    db.session.commit()
+    job_id = job.id
+    ingester.stream_ingest(client.application, job_id,
+                           ['https://example.test/a'], tenant_id)
+    db.session.expire_all()
+    assert db.session.get(FastenJob, job_id).failure_reason == 'ReadError'
+    assert rows(tenant_id) == {}
+
+
+def test_a_refusal_after_a_disconnect_stays_a_disconnect(
+        client, tenant_id, monkeypatch, told):
+    """MUTATION: write the refusal without looking again -> red."""
+    store(tenant_id, ANN)
+    looks = []
+
+    def closed(_tenant):
+        looks.append(1)
+        return len(looks) > 2  # taken back while the Patients are compared
+    monkeypatch.setattr(ingester, 'tenant_closed', closed)
+    monkeypatch.setattr(ingester.httpx, 'stream', lambda *a, **k: _Export([BEN]))
+    job = FastenJob(task_id='closing', org_connection_id='conn-1',
+                    tenant_id=tenant_id, status='pending')
+    db.session.add(job)
+    db.session.commit()
+    job_id = job.id
+    ingester.stream_ingest(client.application, job_id,
+                           ['https://example.test/a'], tenant_id)
+    db.session.expire_all()
+    assert db.session.get(FastenJob, job_id).failure_reason == 'disconnected'
+    assert told == []
 
 
 def test_a_connected_app_import_that_meets_the_clash_late(
-        client, tenant_id):
+        client, tenant_id, told):
+    """MUTATION: count the clash as one failed entry -> red."""
     from r6.shc.routes import _ingest_bundle
     store(tenant_id, ANN)
     counts = _ingest_bundle(client.application, [reading('b'), BEN],
                             tenant_id, 'smart', 'job1')
     assert (counts['ingested'], counts['refused']) == (0, 2)
     assert rows(tenant_id) == {('Patient', PID): ANN}
+    assert told == [REFUSED_MESSAGE]
     assert not [a for a in audits(tenant_id)
                 if a.event_type == 'shc_import_complete']
 
