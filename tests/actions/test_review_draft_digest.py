@@ -32,7 +32,8 @@ from tests.actions.test_review_flow import (ALLERGY_A, CONDITION_A, MED_A,
 from tests.approval_helpers import approval_headers, page_digest, reviewed
 
 SENTENCE = 'No known allergies (patient confirmed)'
-STALE = 'changed after this page was shown'
+STALE = 'no longer matches your records'
+MISMATCH = 'review submit refused; page digest does not match the current draft'
 OUT_OF_DATE = 'This page is out of date'
 
 
@@ -83,7 +84,9 @@ def _colon_like_signs():
     named = [chr(c) for c in range(0x110000)
              if 'VISARGA' in unicodedata.name(chr(c), '')]
     _require(len(named) > 30, 'the Unicode names were not read')
-    return named + ['\u0f7f', '\u17c7', '\u17c8']
+    # And a list by hand, so the test does not only repeat the code's rule.
+    return named + ['\u0903', '\u0983', '\u0c03', '\u0d83', '\u0f7f', '\u1038',
+                    '\u17c7', '\u17c8', '\u1b04', '\u1b82', '\ua983', '\uaa4d']
 
 
 def test_no_scripts_two_dot_sign_can_stand_for_a_colon():
@@ -164,8 +167,7 @@ def test_title_is_the_name_the_review_page_showed(
     assert stale.status_code == 422, stale.get_data(as_text=True)
     assert STALE in stale.get_json()['error']
     assert _nothing_recorded(app, tenant_id, action_id)
-    assert _refusals(app, action_id) == [
-        'review submit refused; the records are not the ones the page showed']
+    assert _refusals(app, action_id) == [MISMATCH]
 
     fresh = reviewed(client, auth_headers, action_id, {'allergy-0': 'confirm'})
     ok = _submit(client, app, auth_headers, action_id, fresh)
@@ -221,8 +223,7 @@ def test_a_submit_without_the_pages_digest_is_refused(
     assert _nothing_recorded(app, tenant_id, action_id)
     assert _refusals(app, action_id) == (
         ['review submit refused; no page digest sent'] * 2
-        + ['review submit refused; the records are not the ones the page '
-           'showed'] * 3)
+        + [MISMATCH] * 3)
 
 
 @pytest.mark.parametrize('arrived', [ALLERGY_A, MED_A],
@@ -349,6 +350,17 @@ def test_a_rewrite_that_changes_nothing_shown_is_not_a_stale_page(
         db.session.commit()
     r = _submit(client, app, auth_headers, action_id, shown)
     assert r.status_code == 200, r.get_data(as_text=True)
+
+
+def test_the_digest_says_whose_record_it_is():
+    """Two people with nothing on file draw the same empty page.
+
+    MUTATION: leave the Patient id out of _draft_digest -> red."""
+    from r6.actions import review
+    empty = review.IntakeContent(status=review.CONTENT_OK, reason='')
+    first, second, nobody = (review._draft_digest('a1', who, {}, empty)
+                             for who in ({'id': 'p1'}, {'id': 'p2'}, None))
+    assert len({first, second, nobody}) == 3
 
 
 def test_a_digest_from_another_actions_page_is_refused(

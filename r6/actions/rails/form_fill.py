@@ -227,15 +227,19 @@ _PRINTABLE_PUNCTUATION = frozenset(" .,'’-/#&+()")
 #: mark, the katakana long-vowel mark and the Thai repetition mark.
 _NAME_MODIFIER_LETTERS = frozenset('ʻʼ々ーๆ')
 
-#: Signs drawn as two dots, like a colon, whose names do not say VISARGA:
-#: Tibetan rnam bcad, Khmer reahmuk and yuukaleapintu.
-_OTHER_COLON_LIKE_SIGNS = frozenset('\u0f7f\u17c7\u17c8')
+#: Signs that do a visarga's job, or are drawn as two dots, under another
+#: name: Tibetan rnam bcad; Khmer reahmuk and yuukaleapintu; Balinese bisah;
+#: Javanese wignyan; Sundanese pangwisad; Cham final h. Listed by hand, so a
+#: sign neither here nor named VISARGA is not caught: a known limit (#1175).
+_OTHER_COLON_LIKE_SIGNS = frozenset(
+    '\u0f7f\u17c7\u17c8\u1b04\ua983\u1b82\uaa4d')
 
-#: The ones ordinary Burmese and Khmer names end with. Refusing those at a
-#: word's end would blank the names, so they are refused only beside another
-#: script. A label and value written wholly in one of these scripts still
-#: passes: a known limit (#1175).
-_WORD_FINAL_SIGNS = frozenset('\u1038\u17c7\u17c8')
+#: The ones that ordinarily end a word: Burmese, Khmer, Balinese, Javanese,
+#: Sundanese, Cham. Refusing those at a word's end would blank real names, so
+#: they are refused only beside another script. A label and value written
+#: wholly in one of these scripts still passes: a known limit (#1175).
+_WORD_FINAL_SIGNS = frozenset(
+    '\u1038\u17c7\u17c8\u1b04\ua983\u1b82\uaa4d')
 PRINTABLE_MAX = 64
 
 

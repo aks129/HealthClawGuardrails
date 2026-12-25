@@ -732,7 +732,8 @@ def review_form(action_id):
                       % content.reason)
             template, context = 'action_review.html', dict(
                 action_id=action_id, demographics=demographics,
-                draft_digest=_draft_digest(action_id, draft_qr, content),
+                draft_digest=_draft_digest(
+                    action_id, _patient, draft_qr, content),
                 meds=meds, allergies=allergies, conditions=conditions,
                 record_readable=content.resolved, record_reason=content.reason)
         if voice == voices.SAMPLE:
@@ -853,13 +854,16 @@ def review_submit(action_id):
         return _error(422, 'This page is out of date, so nothing was '
                            'recorded. Reload the page and review it again.')
     if not constant_time.equal(submitted['draft_digest'],
-                               _draft_digest(action_id, draft_qr, content)):
-        _audit_review(action, tenant_id, 'review submit refused; the records '
-                      'are not the ones the page showed', 'failure')
+                               _draft_digest(action_id, patient, draft_qr,
+                                             content)):
+        # Says what was compared, not why it differs: a deploy, a new key or
+        # a made-up digest differs too, with no record changed.
+        _audit_review(action, tenant_id, 'review submit refused; page digest '
+                      'does not match the current draft', 'failure')
         db.session.commit()
-        return _error(422, 'Your records changed after this page was shown, '
-                           'so nothing was recorded. Reload the page and '
-                           'review it again.')
+        return _error(422, 'This page no longer matches your records, so '
+                           'nothing was recorded. Reload the page and review '
+                           'it again.')
 
     # (1) Every medication row must be acted on with a valid decision.
     med_decisions = []
@@ -1133,14 +1137,15 @@ def _printable_only(item):
     return item
 
 
-def _draft_digest(action_id, draft_qr, content):
-    """Keyed digest of the draft as the page renders it (#1174): the fixed
-    demographics, every row in order with the fixed leaves the response
+def _draft_digest(action_id, patient, draft_qr, content):
+    """Keyed digest of the draft as the page renders it (#1174): whose record
+    it is, the fixed demographics, every row in order with the fixed leaves the response
     would carry, each allergy's absence flag, and whether the record was
     read. The GET puts it on the page; the POST refuses a submit whose
     re-populated draft gives another."""
     absence_refs = _absence_only_refs(content.resources)
     return review_draft_digest(action_id, {
+        'patient': (patient or {}).get('id'),
         'record': [content.status, content.reason],
         'demographics': _reviewed_demographics(draft_qr),
         'medications': [_fixed_row(row) for row in _section_repeats(

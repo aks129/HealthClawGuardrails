@@ -127,6 +127,9 @@ def main() -> int:
     if r.status_code != 422:
         _fail(f"allergy-attestation gate should reject with 422, got "
               f"{r.status_code} — the demo's core safety beat is broken")
+    # A stale page is a 422 too, so the refusal must be this check's own.
+    if "is never assumed" not in r.text:
+        _fail("the submit was refused (422), but not by the allergy check")
     _ok("allergy-attestation gate rejects a bare submit (422)")
 
     # 6. Honest submit: every med decided + explicit "no known allergies".

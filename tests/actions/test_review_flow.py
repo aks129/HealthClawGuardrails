@@ -11,6 +11,7 @@ Field contract for POST /r6/actions/<id>/review (JSON or form):
   allergy-<i>   one of 'confirm' | 'remove'      (i = 0..M-1 populated allergies)
   condition-<i> one of 'confirm' | 'remove'      (optional; confirmable)
   nka           truthy => the explicit "no known allergies" attestation
+  draft_digest  required; copied from the review page's hidden input (#1174)
 The server RE-POPULATES from the tenant's FHIR to decide which med/allergy
 rows must be acted on — it never trusts the client about how many rows exist.
 """
@@ -374,6 +375,7 @@ def test_post_no_allergies_still_requires_nka_attestation(
 
     resp = _post(client, _person(client, auth_headers, action_id), action_id, {'med-0': 'yes'})
     assert resp.status_code == 422
+    assert 'never assumed' in resp.get_json()['error']
     with app.app_context():
         assert ActionConfirmation.query.filter_by(
             action_id=action_id).count() == 0
