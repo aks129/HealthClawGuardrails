@@ -451,9 +451,12 @@ def _gather_content(tenant_id, patient, subject_ref=None):
         resource_type='Patient', tenant_id=tenant_id, is_deleted=False)}
     unanchored = False
     for resource_type, subject_field in _CONTENT_TYPES:
+        # A fixed order: the row numbers and the page digest depend on it, and
+        # Postgres may move a rewritten row otherwise (#1354).
         for row in R6Resource.query.filter_by(
                 resource_type=resource_type, tenant_id=tenant_id,
-                is_deleted=False).all():
+                is_deleted=False).order_by(R6Resource.created_at,
+                                           R6Resource.id):
             # Redacted, then labelled by code, BEFORE population — the same
             # profile $populate uses (r6/sdc/routes.py:_redacted_for_populate).
             # This page used to read the stored JSON raw, so a row's name was

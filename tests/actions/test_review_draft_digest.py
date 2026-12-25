@@ -308,6 +308,49 @@ def test_the_page_digest_cannot_stand_in_for_another_digest():
         'a1', {}) != confirmations.reviewed_answers_digest('a1', '{}')
 
 
+def test_the_rows_come_in_the_order_they_were_first_stored(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch):
+    """#1354: not in whatever order the database returns them. The row
+    stored second here is given the earlier time.
+
+    MUTATION: drop the order_by in _gather_content -> red."""
+    from datetime import datetime, timedelta
+    from r6.actions import review
+    action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
+                        monkeypatch, resources=(PATIENT, MED_A, MED_B))
+    first = datetime(2026, 1, 1)
+    with app.app_context():
+        for i, med in enumerate((MED_B, MED_A)):
+            R6Resource.query.filter_by(tenant_id=tenant_id, id=med['id']).one(
+                ).created_at = first + timedelta(minutes=i)
+        db.session.commit()
+        _q, _p, draft, _c = review._draft_qr(
+            db.session.get(ProposedAction, action_id), tenant_id)
+        rows = review._section_repeats(draft, 'medications', 'medications.item')
+        sources = [ext['valueReference']['reference'] for row in rows
+                   for ext in review._source_marker(row)]
+    assert sources == ['MedicationRequest/med-b', 'MedicationRequest/med-a']
+
+
+def test_a_rewrite_that_changes_nothing_shown_is_not_a_stale_page(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch):
+    """#1354: a re-import rewrites a row with the same content while the page
+    is open. Only Postgres can move the row, so only that lane can go red."""
+    action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
+                        monkeypatch, resources=(PATIENT, MED_A, MED_B))
+    shown = reviewed(client, auth_headers, action_id,
+                     {'med-0': 'yes', 'med-1': 'yes', 'nka': 'true'})
+    with app.app_context():
+        row = R6Resource.query.filter_by(
+            tenant_id=tenant_id, id=MED_A['id']).one()
+        row.update_resource(row.resource_json)
+        db.session.commit()
+    r = _submit(client, app, auth_headers, action_id, shown)
+    assert r.status_code == 200, r.get_data(as_text=True)
+
+
 def test_a_digest_from_another_actions_page_is_refused(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
