@@ -73,7 +73,8 @@ class FastenJob(db.Model):
     failure_reason = db.Column(db.String(256), nullable=True)
     # Signed download URLs (JSON array) — persisted so a job stranded by a
     # redeploy/crash mid-ingest can be re-run without the original webhook.
-    # None: links not known yet. '[]': the export was empty.
+    # None: no usable links stored (not received yet, or cleared by the boot
+    # reaper). '[]': the export was empty.
     download_links_json = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     completed_at = db.Column(db.DateTime, nullable=True)

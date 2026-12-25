@@ -224,6 +224,8 @@ def _handle_export_success(payload: dict) -> None:
 def _is_empty_export(payload: dict) -> bool:
     """True when a success event says plainly that it has no links.
 
+    False too when an id is not text, so such an event records nothing.
+
     Without a job a client that polls job status waits forever, so an empty
     export runs the ordinary ingest with no links and finishes with zero
     records. `download_links` must be there, as [] or null: a missing or
@@ -238,6 +240,8 @@ def _is_empty_export(payload: dict) -> bool:
 def _export_counts(payload: dict) -> list:
     """The record counts in an event's `stats`; [] when none can be read.
 
+    Only a whole number of zero or more is a count. Anything else is skipped.
+
     Both fields are in Fasten's documented example of the success event
     (https://docs.connect.fastenhealth.com/webhooks/events, read 2026-12-25).
     """
@@ -247,7 +251,8 @@ def _export_counts(payload: dict) -> list:
     by_type = stats.get('total_by_resource_type')
     counts = [stats.get('total_resources'),
               *(by_type.values() if isinstance(by_type, dict) else ())]
-    return [c for c in counts if c or c == 0]
+    # type(), not isinstance: True is an int too.
+    return [c for c in counts if type(c) is int and c >= 0]
 
 
 def _launch_ingest(job_id, download_links, tenant_id, task_id):

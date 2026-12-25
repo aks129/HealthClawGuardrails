@@ -275,18 +275,29 @@ def test_a_linked_chat_is_told_only_what_was_seen(
 @pytest.mark.parametrize("stats,line", [
     (..., "no links, and no count to check"),
     ("12", "no links, and no count to check"),
-    ({"total_resources": ""}, "no links, and no count to check"),
+    *[({"total_resources": bad, "total_by_resource_type": {"Condition": bad}},
+       "no links, and no count to check")
+      for bad in ("", "n/a", "0", "12", -1, 1.5, True, None, [7])],
+    ({"total_resources": "n/a", "total_by_resource_type": {"Condition": 7}},
+     "no links, but stats count records"),
+    ({"total_resources": 7, "total_by_resource_type": {"Condition": "n/a"}},
+     "no links, but stats count records"),
+    ({"total_resources": 0, "total_by_resource_type": {"Condition": "n/a"}},
+     None),
     ({"total_resources": 0}, None),
     ({"total_by_resource_type": {"Condition": 0}}, None),
     (DOCUMENTED_STATS, "no links, but stats count records"),
-], ids=["missing", "not-an-object", "not-a-count", "zero", "zero-by-type",
+], ids=["missing", "not-an-object", "blank", "n/a", "text-0", "text-12",
+        "negative", "decimal", "true", "null", "list", "type-counted",
+        "total-counted", "zero-beside-unreadable", "zero", "zero-by-type",
         "counted"])
 def test_the_log_says_once_when_the_count_is_absent_or_disagrees(
         client, runs, caplog, stats, line):
-    """MUTATION: say nothing when there was no count; or log a counted
-    export as missing fields too."""
+    """MUTATION: say nothing when there was no count; log a counted export as
+    missing fields too; or read text, a negative, a decimal or True as a
+    count."""
     _deliver(client, download_links=[], stats=stats)
     said = [r.getMessage() for r in caplog.records
             if r.name == "r6.fasten.routes" and r.levelname == "WARNING"]
     assert said == ([f"Fasten export_success: {line}"] if line else [])
-    assert len(_jobs()) == (0 if stats is DOCUMENTED_STATS else 1)
+    assert len(_jobs()) == (0 if line and "but stats" in line else 1)
