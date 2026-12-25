@@ -116,12 +116,6 @@ DOSE_NOT_LISTED = "How to take it isn't shown here."
 RESULT_ON_FILE = "Result on file \u2014 see your record"
 #: RESULT_ON_FILE about a made-up sample person (r6/voice.py).
 SAMPLE_RESULT_ON_FILE = "Result on file \u2014 see these made-up records"
-#: The last visit row, when there are more visits than the list shows. No
-#: number: it is the sixth row, which the chat model still gets, and a model
-#: handed a count reads it to the person (#939).
-MORE_VISITS_NAME = "More visits"
-MORE_VISITS = "More on file \u2014 see your record"
-SAMPLE_MORE_VISITS = "More on file \u2014 see these made-up records"
 
 
 #: SNOMED "no known allergy" (716186003 and its descendants) and "patient
@@ -752,6 +746,12 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
 
 
 _MAX_VISITS = 5
+#: The last visit row, when there are more visits than the list shows. No
+#: number: it is the sixth row, which the chat model still gets, and a model
+#: handed a count reads it to the person (#939).
+MORE_VISITS_NAME = "More visits"
+MORE_VISITS = "More on file \u2014 see your record"
+SAMPLE_MORE_VISITS = "More on file \u2014 see these made-up records"
 
 
 def build_visits(encounters: list[dict],
