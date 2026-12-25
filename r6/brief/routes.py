@@ -173,12 +173,12 @@ def _lab_trend_lines(tenant_id: str,
         subject, state = resolve_subject(None, tenant_id)
         if state != "tenant-default":
             return []
-        from r6.labs.routes import STORED_OBSERVATION_CAP
-        # Capped as Observation/$interpret?subject= is, so the brief and
+        from r6.labs.select import OBSERVATION_READ_CAP, newest_by_test
+        # Chosen as Observation/$interpret?subject= chooses, so the brief and
         # the chat compare the same rows.
-        result = evaluate_creatinine_aki(subject_resources(
+        result = evaluate_creatinine_aki(newest_by_test(subject_resources(
             "Observation", subject, tenant_id,
-            limit=STORED_OBSERVATION_CAP))
+            limit=OBSERVATION_READ_CAP)))
         line = kdigo_consumer_line(result, voice=voice)
         if not line:
             return []
