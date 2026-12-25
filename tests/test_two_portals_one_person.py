@@ -96,6 +96,8 @@ OTHER = {
         _patient("b", _name(given=["Avery", "Beth"])),
     "twin whose middle name starts with the other's":
         _patient("b", _name(given=["Avery", "Anna"])),
+    "twin whose middle initial is another letter":
+        _patient("b", _name(given=["Avery", "B."])),
     "twin with both names in one string":
         _patient("b", _name(given=["Avery Beth"])),
     "twin of the other sex": _patient("b", gender="male"),
@@ -117,7 +119,8 @@ OTHER = {
 @pytest.mark.parametrize("why", OTHER)
 def test_anything_missing_or_different_stays_ambiguous(
         app, client, tenant_id, tenant_headers, why):
-    """MUTATION, one per field: drop it from the comparison -> red."""
+    """MUTATION, one per field: drop it from the comparison -> red. For the
+    middle initial: let any initial agree with any middle name -> red."""
     first = _patient("a", _name(given=["Avery", "Ann"]))
     _store(app, tenant_id, first, OTHER[why], _bp("o1", "Patient/a"))
     resolution, detail, consumer = _gaps(client, tenant_headers)
@@ -129,7 +132,8 @@ def test_anything_missing_or_different_stays_ambiguous(
 @pytest.mark.parametrize("fields", [
     {"birthDate": None}, {"birthDate": "1970"}, {"birthDate": "1970-05"},
     {"birthDate": "1970-13-45"}, {"birthDate": "19700501"},
-    {"birthDate": "1970-W18-5"}, {"birthDate": "1970-05-01T00:00:00Z"}, {"gender": "unknown"}, {"gender": None},
+    {"birthDate": "1970-W18-5"}, {"birthDate": "1970-05-01T00:00:00Z"},
+    {"gender": "unknown"}, {"gender": None},
     {"name": []}, {"name": None}, {"name": [_name(family=None)]},
     {"name": [_name(given=[])]}])
 def test_two_rows_missing_the_same_field_do_not_agree(
@@ -146,6 +150,19 @@ def test_one_other_person_among_several_rows_makes_all_ambiguous(
     """MUTATION: compare only the first two rows -> red."""
     _store(app, tenant_id, _patient("a"), _patient("b"),
            _patient("c", birthDate="1999-01-01"))
+    assert _gaps(client, tenant_headers)[0]["state"] == "ambiguous-patient"
+
+
+@pytest.mark.parametrize("middles", [(["Ann"], [], ["Beth"]),
+                                     ([], ["Ann"], ["Beth"])])
+def test_a_row_with_no_middle_name_does_not_join_two_twins(
+        app, client, tenant_id, tenant_headers, middles):
+    """It agrees with each twin, and the twins do not agree with each other.
+    MUTATION: compare middle names only between neighbouring rows, or only
+    with the first row -> red."""
+    _store(app, tenant_id, *(
+        _patient(pid, _name(given=["Avery", *middle]))
+        for pid, middle in zip("abc", middles)))
     assert _gaps(client, tenant_headers)[0]["state"] == "ambiguous-patient"
 
 
