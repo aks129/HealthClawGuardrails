@@ -25,7 +25,7 @@ from r6.actions.models import ProposedAction
 from r6.models import R6Resource
 from tests.actions.test_form_fill_builtin_questionnaire import (
     _confirm, _require, _spy_rows, _status)
-from tests.actions.test_review_flow import (ALLERGY_A, PATIENT, _seed,
+from tests.actions.test_review_flow import (ALLERGY_A, MED_A, PATIENT, _seed,
                                             _staged_form_fill)
 from tests.approval_helpers import approval_headers, page_digest, reviewed
 
@@ -169,6 +169,47 @@ def test_a_submit_without_the_pages_digest_is_refused(
         # No digest is a page from before it carried one, not a change in
         # the records, so the refusal does not say there was one.
         assert (STALE if digest else OUT_OF_DATE) in r.get_json()['error']
+    assert _nothing_recorded(app, tenant_id, action_id)
+
+
+@pytest.mark.parametrize('arrived', [ALLERGY_A, MED_A],
+                         ids=['allergy', 'medicine'])
+def test_a_row_that_arrives_after_the_page_asks_for_a_reload(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch, arrived):
+    """The new row is not on the person's screen, so telling them it was not
+    acted on left them with nothing to do.
+
+    MUTATION: check the rows before the digest again -> red."""
+    action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
+                        monkeypatch, resources=(PATIENT,))
+    shown = reviewed(client, auth_headers, action_id, {'nka': 'true'})
+    _seed(app, tenant_id, [arrived])
+
+    r = _submit(client, app, auth_headers, action_id, shown)
+    assert r.status_code == 422, r.get_data(as_text=True)
+    assert STALE in r.get_json()['error']
+    assert 'Reload the page' in r.get_json()['error']
+    assert _nothing_recorded(app, tenant_id, action_id)
+
+
+@pytest.mark.parametrize('answers, message', [
+    ({'allergy-0': 'confirm'}, 'Medication row 1 was not acted on'),
+    ({'med-0': 'yes'}, 'Allergy row 1 was not acted on'),
+    ({'med-0': 'yes', 'allergy-0': 'remove'},
+     'You must confirm at least one allergy'),
+])
+def test_an_unanswered_row_on_a_current_page_is_still_named(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch, answers, message):
+    """Nothing changed, so the refusal says what is missing, not reload."""
+    action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
+                        monkeypatch, resources=(PATIENT, MED_A, ALLERGY_A))
+    r = _submit(client, app, auth_headers, action_id, reviewed(
+        client, auth_headers, action_id, answers))
+    assert r.status_code == 422, r.get_data(as_text=True)
+    assert message in r.get_json()['error']
+    assert STALE not in r.get_json()['error']
     assert _nothing_recorded(app, tenant_id, action_id)
 
 
