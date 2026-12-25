@@ -655,12 +655,13 @@ def _key_runs(call):
 
 def _steps(call):
     """CallEvent.steps, from transcript_with_tool_calls, or None when it is
-    not a list this can read. Ending the call, and a tool's own answer, are
+    not a list this can read, or lists no tool call at all: then it does not
+    show whether keys were pressed. Ending the call, and a tool's own answer, are
     left out: neither is a sign of a menu. A role not known here is kept as
     'other', since it may be one."""
     turns = call.get('transcript_with_tool_calls')
     if not isinstance(turns, list) or not all(
-            isinstance(t, dict) for t in turns):
+            isinstance(t, dict) for t in turns) or not _tool_calls(call)[0]:
         return None
     steps, end = [], CALL_TOOLS[0]['type']
     for turn in turns:

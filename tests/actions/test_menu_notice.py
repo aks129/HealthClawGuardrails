@@ -4,26 +4,22 @@ documented shape: no real report of a key press has been read yet.
 
 The mutation each test catches, run on a committed tree with
 PYTHONDONTWRITEBYTECODE=1, each replacement asserted to apply once:
-  a key press is no sign of a menu        -> ..._a_report_without_the_notice_...
-  the notice counts before anyone answers -> ..._a_report_without_the_notice_...
-  menu words are no sign of a menu        -> ..._a_report_without_the_notice_...
-  "representative" is no sign of a menu   -> ..._a_report_without_the_notice_...
-  words not read are taken for a person's -> ..._a_report_without_the_notice_...
-  half the notice is enough               -> ..._a_report_without_the_notice_...
-  a denial is a notice                    -> ..._a_report_without_the_notice_...
-  a turn not known is left out            -> ..._a_report_without_the_notice_...
-  a report with no steps is not flagged   -> ..._a_report_that_cannot_be_read_...
-  everything is flagged                   -> ..._a_report_with_the_notice_...
-  a press also named end_call is left out -> ..._a_report_without_the_notice_...
-  full stops run words together           -> ..._a_report_without_the_notice_...
-  a denied flag is any false value        -> ..._a_record_with_no_readable_flag_...
-  the answer leaves the flag out          -> ..._the_record_the_audit_row_and_...
-  a tool's answer is a sign of a menu     -> ..._a_report_with_the_notice_...
-  ending the call is a sign of a menu     -> ..._a_report_with_the_notice_...
-  the flag is not stored                  -> ..._the_record_the_audit_row_and_...
-  a call that never connected is flagged  -> ..._a_call_that_never_connected_...
-  a missing flag reads as false           -> ..._a_record_with_no_readable_flag_...
-  the opening line is reworded            -> ..._the_sealed_opening_is_the_notice
+  a_report_that_shows_...: everything flagged; end_call or a tool's answer
+    is a sign of a menu.
+  a_call_that_may_have_been_passed_on_...: any number of replies will do; two
+    sentences in a turn count as one reply. Also an_ordinary_call_...
+  a_report_without_the_notice_...: a key press, menu words, "representative",
+    letters not read, a turn with no words or a turn not known is no sign; the
+    notice counts before anyone answers, or with no reply; half the notice, or
+    a denial, is enough; a press also named end_call is left out; full stops
+    run words together.
+  a_report_that_lists_no_tool_call_...: it is read all the same.
+  a_call_not_known_to_have_reached_...: how the call ended is ignored.
+  a_call_that_never_connected_...: it is flagged.
+  a_record_with_no_readable_flag_...: missing reads as false; any false value
+    reads as false.
+  the_record_the_audit_row_...: not stored; not in the answer.
+  the_sealed_opening_...: the opening line is reworded.
 """
 import json
 from datetime import timedelta
@@ -63,87 +59,135 @@ RESULT = {'role': 'tool_call_result', 'tool_call_id': 't', 'content': 'ok'}
 PERSON = _callee('Front desk, this is Sam.')
 ASK = _agent('What are your hours on Tuesday?')
 END = _tool('end_call')
+YES = _callee('Yes, it is.')
+HOURS = _callee('Nine to five.')
 
 
-def _event(turns, reason='agent_hangup', call_id='call_1'):
-    call = {'call_id': call_id, 'call_status': 'ended',
-            'disconnection_reason': reason}
+def _event(turns, reason='agent_hangup', reached='human'):
+    call = {'call_id': 'call_1', 'call_status': 'ended',
+            'disconnection_reason': reason,
+            'call_analysis': {'custom_analysis_data': {'reached': reached}}}
     if turns != 'absent':
         call['transcript_with_tool_calls'] = turns
     return retell.RetellVoiceProvider().parse_event(
         json.dumps({'event': 'call_analyzed', 'call': call}).encode())
 
 
-def _flag(turns, reason='agent_hangup'):
+def _flag(turns, reason='agent_hangup', reached='human'):
     """The stored flag for a made-up report."""
     action_id = _row(timedelta(minutes=1))
     record_terminal_event(db.session.get(ProposedAction, action_id),
-                          _event(turns, reason), 'retell')
+                          _event(turns, reason, reached), 'retell')
     record = CallRecord.query.filter_by(action_id=action_id).one()
     return json.loads(record.flags_json)['notice_unconfirmed']
 
 
-@pytest.mark.parametrize('turns', [
+#: Every report here ends with the agent ending the call, so it shows that
+#: Retell listed the tool calls.
+SHOWN = [
+    # No menu: a person, the notice, one reply.
+    [PERSON, OPEN, HOURS], [PERSON, OPEN, HOURS, ASK],
     # One menu, and several, the notice said once a person comes on.
-    [MENU, OPEN, PRESS, RESULT, PERSON, AGAIN, ASK, END],
-    [MENU, OPEN, PRESS, MENU, PRESS, RESULT, PERSON, AGAIN, ASK, END],
+    [MENU, OPEN, PRESS, RESULT, PERSON, AGAIN, HOURS],
+    [MENU, OPEN, PRESS, MENU, PRESS, RESULT, PERSON, AGAIN, HOURS],
     # A transfer repeats the menu, and the person is told after it.
-    [MENU, PRESS, _callee('Transferring you now.'), MENU, PERSON, AGAIN],
-    # No key press and no menu: the opening line was the person's to hear.
-    [PERSON, OPEN, ASK, END], [OPEN, PERSON, ASK],
-    [PERSON, OPEN, dict(END, type=None)],
+    [MENU, PRESS, _callee('Transferring you now.'), MENU, PERSON, AGAIN,
+     HOURS],
+    # Passed on, and the second person is told too.
+    [PERSON, OPEN, _callee('Kim would know.'), PERSON, AGAIN, HOURS],
     # A tool's answer is not a sign of a menu.
-    [PERSON, OPEN, RESULT, ASK],
-])
-def test_a_report_with_the_notice_in_time_is_not_flagged(app, turns):
-    assert _flag(turns) is False
+    [PERSON, OPEN, RESULT, HOURS],
+    [PERSON, OPEN, HOURS, dict(END, type=None)],
+]
+
+
+@pytest.mark.parametrize('turns', SHOWN)
+def test_a_report_that_shows_the_notice_reaching_them_is_not_flagged(
+        app, turns):
+    assert _flag(turns + [END]) is False
+
+
+#: What someone says before the call is passed on. The first two are words
+#: _MACHINE has; the rest are not, and only the rule catches them.
+HANDOFFS = ['One moment, let me get her.', "I'll put you through to billing.",
+            'Kim would know.', "She's right here.", 'Talk to my colleague.',
+            'Billing does that, not us.', 'Sure.', 'Here you go', 'Yes.']
+
+
+@pytest.mark.parametrize('words', HANDOFFS)
+def test_a_call_that_may_have_been_passed_on_is_flagged(app, words):
+    """With the second person's words in a turn of their own, after the agent
+    says something, and joined on to the first person's."""
+    assert _flag([PERSON, OPEN, _callee(words), PERSON, ASK, END]) is True
+    assert _flag([PERSON, OPEN, _callee(words), ASK, HOURS, END]) is True
+    joined = words.rstrip('.') + '. Hello, this is Kim'
+    assert _flag([PERSON, OPEN, _callee(joined), END]) is True
+
+
+def test_an_ordinary_call_is_flagged(app):
+    """The cost: "yes, it is", then the answer, cannot be told from two
+    people. A person reads the transcript."""
+    assert _flag([PERSON, OPEN, YES, ASK, HOURS, END]) is True
 
 
 @pytest.mark.parametrize('turns', [
     # The plain case: the notice before the key press only.
-    [MENU, OPEN, PRESS, RESULT, PERSON, ASK, END],
+    [MENU, OPEN, PRESS, RESULT, PERSON, HOURS],
     # Several menus: said after the first, not after the last.
-    [MENU, PRESS, PERSON, AGAIN, MENU, PRESS, PERSON, ASK],
-    [PERSON, AGAIN, PRESS, PERSON, ASK],
+    [MENU, PRESS, PERSON, AGAIN, MENU, PRESS, HOURS],
+    [PERSON, AGAIN, PRESS, HOURS],
     # The transfer repeats the menu, and only the menu is told.
-    [MENU, PRESS, PERSON, AGAIN, MENU, PERSON, ASK],
-    # Said after the last key press, but before anyone answered.
-    [MENU, PRESS, AGAIN, PERSON, ASK],
-    # Put through to someone else after the notice.
-    [PERSON, OPEN, _callee("Hold on, I'll transfer you."), PERSON, ASK],
+    [MENU, PRESS, PERSON, AGAIN, MENU, HOURS],
+    # Said before anyone answered, or with no reply to show who heard it.
+    [MENU, PRESS, AGAIN, HOURS], [OPEN, HOURS], [PERSON, OPEN, ASK],
     # No key press, but a menu: its words, or what is said to one that only
     # takes speech.
-    [MENU, OPEN, PERSON, ASK],
-    [_callee('How may I help?'), OPEN, _agent('Representative.'), PERSON, ASK],
+    [MENU, OPEN, HOURS], [PERSON, OPEN, _callee('Press 1 for hours')],
+    [PERSON, OPEN, _agent('Representative.'), HOURS],
     # A menu in words this does not read, or a turn with none.
-    [_callee('Para espa\u00f1ol, uno.'), OPEN, ASK],
-    [_callee('...'), OPEN, ASK],
+    [PERSON, OPEN, _callee('Para espa\u00f1ol, uno'), HOURS],
+    [PERSON, OPEN, _callee('...'), HOURS],
     # Never said, or garbled, cut off, split or denied.
-    [PERSON, ASK], [],
+    [PERSON, ASK, HOURS],
     [PERSON, _agent('Hi, this is an AI assistant, and this call is bean '
-                    'reported and trans.')],
-    [PERSON, _agent('Hi, this is an AI assistant.'), ASK],
-    [PERSON, _agent('This call is being recorded and transcribed.'), ASK],
-    [PERSON, _agent('This is an AI assistant, and this call'), PERSON,
-     _agent('is being recorded and transcribed.')],
+                    'reported and trans.'), HOURS],
+    [PERSON, _agent('Hi, this is an AI assistant.'), HOURS],
+    [PERSON, _agent('This call is being recorded and transcribed.'), HOURS],
+    [PERSON, _agent('This is an AI assistant, and this call'),
+     _agent('is being recorded and transcribed.'), HOURS],
     [PERSON, _agent('This is not an AI assistant. This call is being '
-                    'recorded and transcribed.')],
+                    'recorded and transcribed.'), HOURS],
     # The other side saying it is not the agent saying it.
-    [_callee(OPEN['content']), ASK],
+    [PERSON, _callee(DISCLOSURE), HOURS],
     # After the notice, something this code does not know.
-    [PERSON, OPEN, _tool('tone_sender'), ASK],
-    [PERSON, OPEN, dict(END, type='press_digit'), ASK],
-    [PERSON, OPEN, dict(END, type={}, name=None), ASK],
-    [PERSON, OPEN, _callee('Thanks.Press 1 to go on.'), PERSON, ASK],
-    [PERSON, OPEN, {'role': 'dtmf', 'digit': '5'}, ASK],
-    [PERSON, OPEN, {'role': 'user', 'content': None}, ASK],
-    [PERSON, OPEN, {'content': 'no role'}, ASK],
+    [PERSON, OPEN, _tool('tone_sender'), HOURS],
+    [PERSON, OPEN, dict(END, type='press_digit'), HOURS],
+    [PERSON, OPEN, dict(END, type={}, name=None), HOURS],
+    [PERSON, OPEN, {'role': 'dtmf', 'digit': '5'}, HOURS],
+    [PERSON, OPEN, {'role': 'user', 'content': None}, HOURS],
+    [PERSON, OPEN, {'content': 'no role'}, HOURS],
 ])
 def test_a_report_without_the_notice_in_time_is_flagged(app, turns):
-    assert _flag(turns) is True
+    assert _flag(turns + [END]) is True
 
 
-@pytest.mark.parametrize('turns', ['absent', None, 'x', [5], [OPEN, 5]])
+@pytest.mark.parametrize('turns', SHOWN[:2])
+def test_a_report_that_lists_no_tool_call_is_flagged(app, turns):
+    """It cannot show whether keys were pressed."""
+    assert _flag(turns, 'user_hangup') is True
+
+
+@pytest.mark.parametrize('reason,reached', [
+    ('agent_hangup', 'ivr'), ('agent_hangup', None), ('user_hangup', 'x'),
+    ('voicemail_reached', 'human'), ('ivr_reached', 'human'),
+    ('max_duration_reached', 'human'), ('error_unknown', 'human')])
+def test_a_call_not_known_to_have_reached_a_person_is_flagged(app, reason,
+                                                              reached):
+    assert _flag(SHOWN[0] + [END], reason, reached) is True
+
+
+@pytest.mark.parametrize('turns', ['absent', None, 'x', [], [5],
+                                   SHOWN[0] + [END, 5]])
 def test_a_report_that_cannot_be_read_is_flagged(app, turns):
     assert _flag(turns) is True
 

@@ -37,9 +37,9 @@ CAVEAT = (
     'were compared; the week, month and year were not. A time without an '
     'offset is the local time of the office that was called. A field in '
     'not_quoted is unknown, not false: the call was not found to state it. '
-    'notice_unconfirmed true means the report does not show that whoever '
-    'answered was told this was an AI assistant and a recorded call: a person '
-    'should look at the call. '
+    'notice_unconfirmed true means the report does not show that '
+    'whoever spoke last was told this was an AI assistant and a recorded '
+    'call: a person should look at the call. '
     'Check with the business before acting on it.')
 
 #: Typeset characters read as their plain forms.

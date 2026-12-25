@@ -1,28 +1,34 @@
 """Whether a report shows that the person on a call heard the notice (#1282).
 
 The opening line says this is an AI assistant and that the call is recorded.
-On a call that meets a phone menu it may play to the menu, and only an
-instruction (render.MENU_RULE) makes the model say it again. So this reads
-the report afterwards, and flags the call for a person to look at unless the
-report shows the notice after the last sign of a menu.
+It may play to a phone menu, or to someone who then passes the call on, and
+only an instruction (render.MENU_RULE) makes the model say it again. So this
+reads the report afterwards and flags the call for a person to look at,
+unless the report positively shows the notice reaching whoever spoke last.
 
-It fails safe: anything it cannot read, or tell, is flagged. What it cannot
-see is a recording that uses none of the words in _MACHINE: a menu that
-sounds like a person is taken for one. No real report of a key press has
-been read yet, so the shape it reads is Retell's documented one.
+It does not look for handoffs, because no list of words finds them all. A
+report does not say who is speaking, so any second reply after the notice
+may be someone new, and is flagged. Most useful calls have one: expect most
+calls to be flagged. The words in _MACHINE only add to that.
+
+What it still cannot see is in docs/runbooks/retell-voice-agent.md. No real
+report of a key press has been read yet, so the shape it reads is Retell's
+documented one.
 """
 import re
 
 #: Kinds of step that are not speech (CallEvent.steps).
 AGENT, CALLEE, OTHER = 'agent', 'callee', 'other'
 
-#: Words of a menu, a queue or a transfer. After one of these, whoever speaks
-#: next may be someone new. A person who says one ("hold on") is flagged too.
+#: Words of a menu, a queue or a handoff: an extra signal, never the only
+#: one. After one of these the notice must be said again.
 _MACHINE = re.compile(
     r'\b(press\w*|dial\w*|options?|menu|extension|keypad|pound|star|'
     r'hold|holding|queue|transfer\w*|connect\w*|forward\w*|representative|'
     r'operator|automated|listen|voicemail|mailbox|tone|beep|'
-    r'oprima|marque|presione)\b')
+    r'moment|put you through|let me get|oprima|marque|presione)\b')
+#: Anything that may end one sentence inside a turn.
+_BREAK = re.compile(r'[.?!;\n\u2013\u2014\u2026]')
 #: What MENU_RULE has the agent say to a menu that takes only speech.
 _TO_A_MENU = re.compile(r'\brepresentative\b')
 #: The two halves of render.DISCLOSURE, both wanted in one agent turn.
@@ -50,21 +56,28 @@ def _is_a_person(text):
             and not any(ch.isalpha() and not ch.isascii() for ch in text))
 
 
-def notice_unconfirmed(steps):
-    """True unless `steps` shows the notice reaching whoever came on last.
+def _may_be_two(text):
+    """Whether one turn holds more than one sentence. A report can join what
+    two people say, one after the other, into one turn."""
+    return bool(_BREAK.search(text.strip().rstrip('.?!')))
 
-    With no sign of a menu, the notice said at any point is enough. After
-    one, someone must speak first and the agent must say it after that: a
-    notice said before anyone answers may have played to the hold music."""
-    if not steps:
-        return True
-    menu = heard = answered = False
-    for kind, text in steps:
+
+def notice_unconfirmed(steps):
+    """False only if `steps` shows, after the last sign of a menu: someone
+    speaking, then the whole notice, then exactly one reply of one sentence.
+    That reply is the person who was told. True for anything else.
+
+    Someone must speak first because a notice said before anyone answers may
+    have played to hold music, or to nobody."""
+    answered = heard = False
+    replies = 0
+    for kind, text in steps or ():
         if kind == AGENT and not _TO_A_MENU.search(_plain(text)):
-            if _is_notice(text) and (answered or not menu):
-                heard = True
+            if _is_notice(text):
+                heard, replies = answered, 0
         elif kind == CALLEE and _is_a_person(text):
             answered = True
+            replies += 2 if _may_be_two(text) else 1
         else:   # a key press, a menu's words, or anything that may be one
-            menu, heard, answered = True, False, False
-    return not heard
+            answered = heard = False
+    return not (heard and replies == 1)
