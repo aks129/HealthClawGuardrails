@@ -133,7 +133,8 @@ def _handle_export_success(payload: dict) -> None:
         if (d.get('url') if isinstance(d, dict) else d)
     ]
 
-    if not task_id or not org_connection_id or not download_links:
+    empty = _is_empty_export(payload)
+    if not task_id or not org_connection_id or not (download_links or empty):
         logger.warning('Fasten export_success: missing required fields')
         return
 
@@ -169,7 +170,15 @@ def _handle_export_success(payload: dict) -> None:
     # failed one is reset and re-run — otherwise the records are stuck forever.
     existing = FastenJob.query.filter_by(task_id=task_id).first()
     if existing:
-        if existing.status == 'complete':
+        if empty and not (existing.status == 'pending'
+                          and not existing.download_links_json):
+            # Only a job still waiting for its links is finished by an empty
+            # delivery. One that had links, or failed, keeps what it says.
+            logger.info('Fasten: empty delivery for job %s in state %s — '
+                        'skipping', task_id, existing.status)
+            return
+        # '[]' is an export that was empty: links that come later still run.
+        if existing.status == 'complete' and existing.download_links_json != '[]':
             logger.info('Fasten: job %s complete — skipping (idempotent)', task_id)
             return
         logger.info('Fasten: job %s in state %s — reprocessing',
@@ -200,6 +209,26 @@ def _handle_export_success(payload: dict) -> None:
     db.session.commit()
 
     _launch_ingest(job.id, download_links, conn.tenant_id, task_id)
+
+
+def _is_empty_export(payload: dict) -> bool:
+    """True when a success event says plainly that there is nothing to fetch.
+
+    Without a job a client that polls job status waits forever, so an empty
+    export runs the ordinary ingest with no links and finishes with zero
+    records. `download_links` must be there, as [] or null: a missing or
+    unreadable field may be a changed payload, and reading that as "no
+    records" would be false. So would a total that counts some.
+    """
+    if 'download_links' not in payload or payload.get('download_link'):
+        return False
+    if payload['download_links'] not in ([], None):
+        return False
+    if not all(isinstance(payload.get(k), str)
+               for k in ('task_id', 'org_connection_id')):
+        return False
+    stats = payload.get('stats')
+    return not (isinstance(stats, dict) and stats.get('total_resources'))
 
 
 def _launch_ingest(job_id, download_links, tenant_id, task_id):
