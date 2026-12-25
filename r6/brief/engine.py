@@ -391,7 +391,7 @@ def _blood_pressure(obs: dict) -> str:
     brief does not recognise, or ""."""
     values = {}
     unit = ""
-    for comp in obs.get("component") or []:
+    for comp in as_list(obs.get("component")):
         if not isinstance(comp, dict):
             continue
         comp_codes = codes(comp.get("code"))

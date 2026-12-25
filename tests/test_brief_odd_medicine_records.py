@@ -486,3 +486,20 @@ def test_ingest_stores_the_odd_records_and_the_brief_still_answers(
     assert ("Penicillin", _UNCLEAR) in shown
     assert ("Order not to use: Penicillin", _NOT_TO_USE) in shown
     assert shown.count(("Penicillin", DOSE_NOT_LISTED)) == 1
+
+
+@pytest.mark.parametrize("odd", [5, True, 1.5, "x", {"a": 1}, [5]])
+def test_an_older_blood_pressure_we_cannot_read_takes_nothing_down(odd):
+    """The ten are chosen from every result, so an old odd one is read too.
+    MUTATION: loop over `component` whatever it is -> red."""
+    labs = [{"resourceType": "Observation", "id": f"l{i}",
+             "effectiveDateTime": f"2026-02-{i + 1:02d}",
+             "code": {"coding": [{"system": "http://loinc.org",
+                                  "code": "4548-4"}]},
+             "valueQuantity": {"value": 6.1, "unit": "%"}} for i in range(10)]
+    old = {"resourceType": "Observation", "id": "bp", "component": odd,
+           "effectiveDateTime": "2020-01-01",
+           "code": {"coding": [{"system": "http://loinc.org",
+                                "code": "85354-9"}]}}
+    rows = build_labs(labs + [old])
+    assert [r.source_id for r in rows] == [f"l{i}" for i in range(9, -1, -1)]
