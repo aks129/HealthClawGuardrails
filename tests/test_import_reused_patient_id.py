@@ -1,14 +1,15 @@
 """An import whose Patient would replace another person's Patient under the same
 id is refused whole (#1321).
 
-Not covered, as r6/patient_identity.py says: an import that carries no Patient,
+Not covered, as r6/reused_patient_id.py says: an import that carries no Patient,
 identical thin details, and two people on one channel with one full birth date.
+A portal import that meets the clash only while storing, because another import
+stored the Patient in the meantime, keeps what it had committed and says so.
 
 Rows are keyed by (tenant, type, id). A Patient id is only unique inside the
 system that issued it, so two sources can each hold a Patient "1". The second
 import used to overwrite the first person's Patient and leave both people's
-records pointing at it. Now the whole import is refused and nothing of it is
-stored. All people here are made up.
+records pointing at it. All people here are made up.
 """
 import json
 import logging
@@ -19,9 +20,9 @@ from models import db
 from r6.fasten import ingester
 from r6.fasten.models import FastenJob
 from r6.models import AuditEventRecord, ContextEnvelope, R6Resource
-from r6.patient_identity import (REFUSED_CODE, REFUSED_MESSAGE,
-                                 STOPPED_PARTWAY_MESSAGE, ReusedPatientId,
-                                 same_person_refresh)
+from r6.reused_patient_id import (REFUSED_CODE, REFUSED_MESSAGE,
+                                  STOPPED_PARTWAY_MESSAGE, ReusedPatientId,
+                                  same_person_refresh)
 
 SECRET = 'reused-id-secret'
 PID = '1'
@@ -326,6 +327,37 @@ def test_a_numeric_zero_id_is_checked_before_storing(
     assert by_portal(client, tenant_id, [*records, {**BEN, 'id': 0}],
                      monkeypatch) is True
     assert set(rows(tenant_id)) == {('Patient', '0')}
+    assert told == [REFUSED_MESSAGE]
+
+
+@pytest.mark.parametrize('bad', ['patient_1', True, ['1']])
+@pytest.mark.parametrize('way', [by_file, by_connected_app, by_portal],
+                         ids=['file', 'connected-app', 'portal'])
+def test_an_id_that_is_never_stored_cannot_clash(
+        client, tenant_id, monkeypatch, way, bad):
+    """Both Patients are dropped as invalid, as before; the reading stays."""
+    store(tenant_id, {**ANN, 'id': 'True'})
+    resources = [{**ANN, 'id': bad}, {**BEN, 'id': bad}, reading('a')]
+    assert way(client, tenant_id, resources, monkeypatch) is False
+    assert set(rows(tenant_id)) == {('Patient', 'True'), ('Observation', 'a')}
+
+
+def test_records_lost_with_a_failed_one_are_not_counted_as_kept(
+        client, tenant_id, monkeypatch, told):
+    store(tenant_id, ANN)
+    monkeypatch.setattr(ingester, 'refuse_reused_ids', lambda *a: 0)
+    real = ingester._ingest_one
+
+    def ingest_one(resource, *a, **k):
+        if resource['id'] == 'bad':
+            raise RuntimeError
+        return real(resource, *a, **k)
+    monkeypatch.setattr(ingester, '_ingest_one', ingest_one)
+    records = [reading(f'b-{n}') for n in range(9)]
+    assert by_portal(client, tenant_id, [*records, reading('bad'), BEN],
+                     monkeypatch) is True
+    assert rows(tenant_id) == {('Patient', PID): ANN}
+    assert told == [REFUSED_MESSAGE]
 
 
 def test_an_export_too_large_for_memory_is_stored_whole(

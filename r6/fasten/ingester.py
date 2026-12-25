@@ -6,7 +6,8 @@ into the HealthClaw Guardrails resource store with full audit trail.
 
 Design:
 - Streams downloads (httpx streaming) to handle 30MB–3GB files without OOM,
-  into a temporary file, so the whole export is checked before any is stored
+  into a temporary file, so the whole export is checked before any is stored.
+  Past _EXPORT_IN_MEMORY that needs a disk-backed TMPDIR with room for it
 - Runs in a daemon thread so the webhook handler returns 200 immediately
 - Commits progress every _PROGRESS_BATCH resources (avoids long DB locks)
 - Skips unsupported resource types gracefully (no crash, counted per type
@@ -31,9 +32,9 @@ from r6.audit import add_audit_event
 from r6.fasten.models import connection_revoked, tenant_closed
 from r6.log_safety import loggable_id
 from r6.models import RECORD_SOURCES, R6Resource
-from r6.patient_identity import (REFUSED_CODE, REFUSED_MESSAGE,
-                                 STOPPED_PARTWAY_MESSAGE, ReusedPatientId,
-                                 refuse_reused_id, refuse_reused_ids)
+from r6.reused_patient_id import (REFUSED_CODE, REFUSED_MESSAGE,
+                                  STOPPED_PARTWAY_MESSAGE, ReusedPatientId,
+                                  refuse_reused_id, refuse_reused_ids)
 
 logger = logging.getLogger(__name__)
 
@@ -280,7 +281,7 @@ def _export_patients(export):
     """Each Patient in the downloaded export, one at a time."""
     for line in export:
         if b'"Patient"' not in line:
-            continue
+            continue  # an escaped spelling is still met by the write's check
         try:
             yield json.loads(line)
         except json.JSONDecodeError:
@@ -378,6 +379,7 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                             db.session.rollback()
                         except Exception:
                             pass
+                        ingested = saved  # the open batch went with it
                         logger.warning('Fasten ingest error: %s',
                                        type(exc).__name__)
 
@@ -521,6 +523,17 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                 pass
 
 
+def storable_id(raw) -> str | None:
+    """The key a caller-supplied id is stored under, or None if refused."""
+    # An int keeps coercing to a string — pre-existing, and live on the
+    # Fasten connector. Any other non-string (bool, float, list, object)
+    # is refused BEFORE str(), because str(True) and str(1.5) both pass
+    # the id pattern. bool is a subclass of int, hence checked first (#286).
+    if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+        return None
+    return str(raw) if _RESOURCE_ID_PATTERN.fullmatch(str(raw)) else None
+
+
 def _ingest_one(resource: dict, tenant_id: str,
                 agent_id: str = 'fasten-connect',
                 detail: str = 'Ingested via Fasten EHI export',
@@ -570,14 +583,8 @@ def _ingest_one(resource: dict, tenant_id: str,
 
     resource_id = resource.get('id')
     if resource_id is not None:
-        # An int keeps coercing to a string — pre-existing, and live on the
-        # Fasten connector. Any other non-string (bool, float, list, object)
-        # is refused BEFORE str(), because str(True) and str(1.5) both pass
-        # the id pattern. bool is a subclass of int, hence checked first (#286).
-        if isinstance(resource_id, bool) or not isinstance(resource_id, (str, int)):
-            return 'invalid_id', None
-        resource_id = str(resource_id)
-        if not _RESOURCE_ID_PATTERN.fullmatch(resource_id):
+        resource_id = storable_id(resource_id)
+        if resource_id is None:
             return 'invalid_id', None
     else:
         resource_id = str(uuid.uuid4())

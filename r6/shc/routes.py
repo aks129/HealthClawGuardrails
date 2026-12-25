@@ -50,8 +50,8 @@ from r6.access import (TenantRejected, TenantSource, require_open_tenant,
                        tenant_from_request)
 from r6.audit import add_audit_event
 from r6.log_safety import loggable_id
-from r6.patient_identity import (REFUSED_CODE, REFUSED_MESSAGE,
-                                 ReusedPatientId, refuse_reused_ids)
+from r6.reused_patient_id import (REFUSED_CODE, REFUSED_MESSAGE,
+                                  ReusedPatientId, refuse_reused_ids)
 
 logger = logging.getLogger(__name__)
 

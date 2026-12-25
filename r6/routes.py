@@ -52,8 +52,8 @@ from r6.access import (Scope, Tenant, TenantRejected, TenantSource,
                        tenant_from_request)
 from r6.stepup import generate_step_up_token
 from r6.oauth import register_oauth_routes
-from r6.patient_identity import (REFUSED_CODE, REFUSED_MESSAGE,
-                                 ReusedPatientId)
+from r6.reused_patient_id import (REFUSED_CODE, REFUSED_MESSAGE,
+                                  ReusedPatientId)
 from r6.read_auth import (
     authenticate_tenant_read,
     read_auth_enabled as _read_auth_enabled,
