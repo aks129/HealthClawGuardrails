@@ -20,9 +20,9 @@ from flask import jsonify, request
 from r6.discovery_paths import _R6_PREFIX
 
 #: A stored resource id, for `fullmatch`: FHIR's charset, at the width of
-#: `R6Resource.id`. Shared by the ingester, the check-in export and the
-#: reference reader (r6/safe_read.py), whose own copy said 128 and lost a
-#: longer id's records (#1316). Not used by client-assigned ids (r6/routes.py)
+#: `R6Resource.id`. Shared by, among others, the ingester, the check-in export
+#: and the reference reader (r6/safe_read.py), whose own copy said 128 and lost
+#: a longer id's records (#1316). Not used by client-assigned ids (r6/routes.py)
 #: or search parameters (r6/search_fidelity.py), which stop at 64.
 RESOURCE_ID = r'[A-Za-z0-9\-.]{1,255}'
 RESOURCE_ID_PATTERN = re.compile(RESOURCE_ID)

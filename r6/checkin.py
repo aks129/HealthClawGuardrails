@@ -302,6 +302,9 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
             ref = next((r.get('reference') for r in (
                 stored.get('subject'), stored.get('patient'),
                 stored.get('beneficiary')) if isinstance(r, dict)), None)
+            # Not counted in X-Records-Held yet (#1322): one that also names
+            # somebody else, or names this patient by an absolute or
+            # versioned reference.
             if ref != own or not is_about_patient(stored, patient_id):
                 continue
         # A record its source withdrew, whose status we cannot read, or

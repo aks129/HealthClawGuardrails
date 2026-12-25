@@ -3404,13 +3404,13 @@ def share_bundle():
     if not people:
         return refused(
             'not-found', 'no such patient record',
-            'There is no patient record to share for, so nothing was shared.')
+            ('No live patient record matches patient_id' if patient_id else
+             'There is no patient record to share') + ', so nothing was shared.')
     [patient_id] = people
 
-    # That Patient, and the records that name them and nobody else. One naming
-    # no patient stays out: a deleted person's leftovers look the same.
-    # `left_out` counts what no live patient can be given. Another live
-    # patient, perhaps the same person from another source, is only counted.
+    # That Patient, and the records naming them and nobody else. One naming no
+    # patient stays out: a deleted person's leftovers look the same. `left_out`
+    # counts what no live patient can be given; another live one's is not in it.
     all_rows, left_out = [], 0
     for row in R6Resource.query.filter(
             R6Resource.tenant_id == tenant_id,

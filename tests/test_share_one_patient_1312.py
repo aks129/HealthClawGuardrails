@@ -213,6 +213,21 @@ def test_with_no_live_patient_nothing_goes(
              tenant_id, "not-found", "no such patient record")
 
 
+@pytest.mark.parametrize("name", ["pt-z", "", None])
+def test_the_refusal_says_the_id_is_what_did_not_match(
+        app, client, auth_headers, tenant_id, name):
+    """"There is no patient record" reads as an empty account when a wrong id
+    is what missed. MUTATION: one sentence for both -> red."""
+    if name:
+        _seed_resource(app, "Patient",
+                       _patient("pt-a", "Zzfirst", "1970-01-01"), tenant_id)
+    resp = client.post(ROUTE, headers=auth_headers, json={"patient_id": name})
+    _refused(resp, tenant_id, "not-found", "no such patient record")
+    assert resp.get_json()["issue"][0]["diagnostics"] == (
+        ("No live patient record matches patient_id" if name else
+         "There is no patient record to share") + ", so nothing was shared.")
+
+
 @pytest.mark.parametrize("odd", [
     ["pt-a"], [], {"id": "pt-a"}, {}, 7, 0, True, False])
 def test_a_patient_id_that_is_not_text_is_refused(
