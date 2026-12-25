@@ -124,7 +124,8 @@ def test_anything_missing_or_different_stays_ambiguous(
 @pytest.mark.parametrize("fields", [
     {"birthDate": None}, {"birthDate": "1970"}, {"birthDate": "1970-05"},
     {"birthDate": "1970-13-45"}, {"gender": "unknown"}, {"gender": None},
-    {"name": []}, {"name": None}])
+    {"name": []}, {"name": None}, {"name": [_name(family=None)]},
+    {"name": [_name(given=[])]}])
 def test_two_rows_missing_the_same_field_do_not_agree(
         app, client, tenant_id, tenant_headers, fields):
     """Two blanks are equal and prove nothing."""
