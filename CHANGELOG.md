@@ -7,6 +7,32 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Visit brief: one odd medicine order no longer takes the brief down or
+  changes what the medicine list says. An order whose `status` is `unknown`,
+  or whose `status` or `doNotPerform` cannot be read, is shown with a note to
+  check with a pharmacist or doctor; before, it caused a 500, was left out,
+  or read as current. An order with `doNotPerform: true` is now named "Order
+  not to use: ..." and no longer reads as a current medicine (#1293, #1297).
+- Visit brief: these malformed fields no longer cause a 500: a medicine's
+  `medicationReference`; the `coding` of a medicine, a condition, a lab, a
+  coded lab result or a visit type; a condition's clinical status,
+  verification status and onset; and a blood pressure's `component`.
+- Visit brief: any other record that fails while it is read, such as a lab
+  with a malformed date or a visit with a malformed period, keeps a row that
+  says we couldn't read all of it. When a list is full, its last row says
+  there are more. It no longer causes a 500. A failed database read or audit
+  write still does.
+- Visit brief: a condition whose clinical status is malformed, `unknown` or a
+  code FHIR does not define is listed and says so, unless another record of
+  the same condition says it is current;
+  before, it caused a 500 or was left out. One with no clinical status at all
+  is still left out (#1306). A malformed onset falls back to the recorded
+  date.
+- Visit brief: a lab or a blood pressure whose number is malformed says we
+  couldn't read the result. Before, it was left off without a word.
+- Visit brief: a lab result sent only as words reads "Result on file". A
+  result that can be shown now takes one of the ten places before one that
+  cannot, and a last row says how many more labs are on file.
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)

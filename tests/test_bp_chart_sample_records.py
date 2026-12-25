@@ -97,8 +97,9 @@ def test_an_unflagged_point_on_a_ranged_series_gets_its_caption():
 
 
 def test_the_brief_still_lists_every_sample_lab_beside_the_bp_history():
-    """QA #1021: the brief's Recent labs is capped at ten readings, newest
-    first. The BP history must not push another test off it."""
+    """QA #1021: the brief's Recent labs shows ten results, those we can
+    show first, and then a count. The BP history must not push another test
+    off it."""
     from r6.brief.engine import build_labs
     observations = [r for r in _built_in_resources()
                     if r["resourceType"] == "Observation"]
