@@ -5,7 +5,7 @@ These are the FHIR routes' refusal and its audit row, kept out of
 r6/routes.py because that file only shrinks.
 """
 
-from flask import request
+from flask import jsonify, request
 
 from models import db
 from r6.audit import add_audit_event
@@ -45,6 +45,7 @@ def audit_refusal(tenant_id, resource_type, resource_id):
 
 
 def _refuse(tenant_id, resource_type, resource_id):
-    from r6.routes import _operation_outcome
     audit_refusal(tenant_id, resource_type, resource_id)
-    return _operation_outcome('error', 'security', LOCKED_RECORD_MESSAGE), 403
+    return jsonify({'resourceType': 'OperationOutcome', 'issue': [{
+        'severity': 'error', 'code': 'security',
+        'diagnostics': LOCKED_RECORD_MESSAGE}]}), 403
