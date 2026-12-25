@@ -20,6 +20,7 @@ Design rules (enforced by tests):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from r6 import terminology
 from r6.labs.interpret import LOINC_RANGES
@@ -183,12 +184,17 @@ def _has_code(concept) -> bool:
 
 
 def _code_text(resource: dict, lookup=None) -> str:
+    """`_concept_text` of a resource's own code element."""
+    return _concept_text(resource.get("code") or resource.get(
+        "medicationCodeableConcept") or {}, lookup)
+
+
+def _concept_text(code, lookup=None) -> str:
     """Best human-readable label from a FHIR code element.
 
     Three outcomes, never two: a label we can stand behind, a code we hold
     but cannot name, or nothing recorded.
     """
-    code = resource.get("code") or resource.get("medicationCodeableConcept") or {}
     label = _concept_label(code, lookup)
     if label:
         return label
@@ -388,14 +394,17 @@ def _blood_pressure(obs: dict) -> str:
 
 
 def _medication_display(resource: dict) -> str:
-    """Human-readable medication name from a MedicationRequest, by code.
+    """Human-readable medication name from a MedicationRequest or
+    MedicationStatement, by code: R4's medicationCodeableConcept, or
+    `medication.concept` as R5 and R6 write it.
 
     medicationReference.display is upstream text with no code behind it, so
     it is never shown (#884 QA F3). A reference or a code we cannot name is
     the plain sentence MEDICINE_UNNAMED, as is a request with nothing to
     name it by (#884 G7).
     """
-    cc = resource.get("medicationCodeableConcept")
+    cc = (resource.get("medicationCodeableConcept")
+          or as_dict(resource.get("medication")).get("concept"))
     label = _concept_label(cc)
     if label:
         return label
@@ -614,16 +623,40 @@ def _has_ended(statement: dict, as_of: str) -> bool:
     return bool(end) and end < as_of[:len(end)]
 
 
+#: MedicationStatement adherence codes (R5 and R6, where `status` says only
+#: that the statement was recorded) for a medicine no longer being taken.
+_NOT_TAKING = ("stopped", "not-taking", "on-hold")
+
+
+def _statement_state(m: dict) -> str:
+    """"taken", "listed" (on the record, not said whether it is taken) or
+    "" for one stopped, never taken, a draft or made in error.
+
+    R4 says it in `status`. R5 and R6 moved it to `adherence.code` and left
+    `recorded` as the status, so `recorded` alone is never read as taken,
+    nor dropped: a list that loses it in silence looks complete."""
+    status = m.get("status")
+    if status == "recorded":
+        adherence = codes(as_dict(m.get("adherence")).get("code"))
+        if any(c.startswith(_NOT_TAKING) for c in adherence):
+            return ""
+        return ("taken" if any(c.startswith("taking") for c in adherence)
+                else "listed")
+    if status not in _ACTIVE_MED_STATUSES:
+        return ""
+    return "taken" if status == "active" else "listed"
+
+
 def build_medication_statements(statements: list[dict],
                                 as_of: str) -> list[BriefField]:
     """Medicines the record says the person takes (MedicationStatement),
     without the ones stopped or already ended on `as_of` (an ISO date)."""
     out = []
     for m in statements:
-        status = m.get("status", "")
-        if status not in _ACTIVE_MED_STATUSES or _has_ended(m, as_of):
+        state = _statement_state(m)
+        if not state or _has_ended(m, as_of):
             continue
-        taken = "Listed as taken. " if status == "active" else ""
+        taken = "Listed as taken. " if state == "taken" else ""
         out.append(BriefField(
             label=_medication_display(m),
             value=taken + DOSE_NOT_LISTED,
@@ -663,7 +696,7 @@ def build_allergies(allergies: list[dict]) -> list[BriefField]:
         status = next(iter(codes(a.get("clinicalStatus"))), "")
         rank, word = _ALLERGY_STATUS.get(status, (1, "Status not listed"))
         rows.append((rank, BriefField(
-            label=_concept_label(a.get("code")) or UNLABELLED,
+            label=_concept_text(a.get("code")),
             value=word,
             source_type="AllergyIntolerance",
             source_id=a.get("id", ""),
@@ -685,7 +718,7 @@ def build_immunizations(immunizations: list[dict]) -> list[BriefField]:
     for i in given:
         date = _date_display(string_field(i, "occurrenceDateTime"))
         out.append(BriefField(
-            label=_concept_label(i.get("vaccineCode")) or UNLABELLED,
+            label=_concept_text(i.get("vaccineCode")),
             value=f"Given {date}" if date else "Date not listed",
             source_type="Immunization",
             source_id=i.get("id", ""),
@@ -871,7 +904,7 @@ def generate_brief(
     allergies: list[dict] | None = None,
     immunizations: list[dict] | None = None,
     medication_statements: list[dict] | None = None,
-    as_of: str = "",
+    as_of: str | None = None,
 ) -> BriefResult:
     """Generate a structured appointment brief from FHIR resource lists.
 
@@ -881,8 +914,8 @@ def generate_brief(
     records', and the care-gaps section reports whether it ran at all, so an
     empty list there is never read back as reassurance (#381). Allergies say
     in words that none are listed, but only when they were read: None (not
-    read) gives no line at all. `as_of` is today's ISO date, for medicines
-    that have ended.
+    read) gives no line at all. `as_of` is the ISO date a medicine must not
+    have ended before: today (UTC) unless given.
     """
     gaps = build_care_gaps(care_gap_result)
     return BriefResult(
@@ -895,7 +928,8 @@ def generate_brief(
         allergies=([] if allergies is None else build_allergies(allergies)),
         immunizations=build_immunizations(immunizations or []),
         medication_statements=build_medication_statements(
-            medication_statements or [], as_of),
+            medication_statements or [],
+            as_of or datetime.now(timezone.utc).date().isoformat()),
         care_gaps_status=gaps.status,
         care_gaps_reason=gaps.reason,
         care_gaps_cause=gaps.cause,

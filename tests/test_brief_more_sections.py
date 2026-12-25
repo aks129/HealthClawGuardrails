@@ -14,6 +14,7 @@ from r6.brief.engine import (
     ALLERGIES_NONE_LISTED,
     DOSE_NOT_LISTED,
     MEDICINE_UNNAMED,
+    UNKNOWN,
     UNLABELLED,
     build_allergies,
     build_immunizations,
@@ -97,7 +98,8 @@ def test_a_refuted_or_mistaken_allergy_is_left_out(verification):
 
 def test_an_allergy_is_never_hidden_for_its_status_or_its_code():
     """Hiding an allergy is the unsafe mistake: a past one, one with no
-    status and one we cannot name are all listed, current ones first."""
+    status and one we cannot name are all listed, current ones first. A code
+    we hold but cannot name stays apart from no code at all."""
     fields = build_allergies([
         _allergy("past", clinical="resolved"),
         _allergy("bare", clinical=None),
@@ -110,8 +112,8 @@ def test_an_allergy_is_never_hidden_for_its_status_or_its_code():
     assert [(f.source_id, f.label, f.value) for f in fields] == [
         ("odd", UNLABELLED, "Active"),
         ("bare", "Allergy to penicillin", "Status not listed"),
-        ("nocode", UNLABELLED, "Status not listed"),
-        ("junk", UNLABELLED, "Status not listed"),
+        ("nocode", UNKNOWN, "Status not listed"),
+        ("junk", UNKNOWN, "Status not listed"),
         ("past", "Allergy to penicillin", "Resolved"),
     ]
 
@@ -126,12 +128,16 @@ def test_a_caller_that_did_not_read_allergies_claims_nothing():
 def test_shots_are_named_by_code_newest_first():
     fields = build_immunizations([
         _shot("old", when="2019"), _shot("new"),
-        _shot("undated", when=None), _shot("odd", code="99999")])
+        _shot("undated", when=None), _shot("odd", code="99999"),
+        {"resourceType": "Immunization", "id": "nocode",
+         "status": "completed"}])
     assert [(f.source_id, f.value) for f in fields] == [
         ("new", "Given Oct 6, 2025"), ("odd", "Given Oct 6, 2025"),
-        ("old", "Given 2019"), ("undated", "Date not listed")]
+        ("old", "Given 2019"), ("undated", "Date not listed"),
+        ("nocode", "Date not listed")]
     assert "vaccine" in fields[0].label.lower()
     assert fields[1].label == UNLABELLED
+    assert fields[-1].label == UNKNOWN
 
 
 @pytest.mark.parametrize("status", ["not-done", "entered-in-error", "", None])
@@ -170,6 +176,41 @@ def test_a_reported_medicine_is_named_by_code_and_says_it_was_reported():
         ("Penicillin", f"Listed as taken. {DOSE_NOT_LISTED}",
          "MedicationStatement", "m1"),
         (MEDICINE_UNNAMED, DOSE_NOT_LISTED, "MedicationStatement", "m2")]
+
+
+def _r5(adherence=None, status="recorded", **extra):
+    """The R5/R6 shape, as tests/test_medication_statement.py stores it."""
+    out = {"resourceType": "MedicationStatement", "id": "m5",
+           "status": status, "medication": {"concept": {
+               "text": _CANARY, "coding": [{
+                   "system": _RXNORM, "code": "7980",
+                   "display": _CANARY}]}}, **extra}
+    if adherence:
+        out["adherence"] = {"code": {"coding": [{"code": adherence}]}}
+    return out
+
+
+@pytest.mark.parametrize("adherence,value", [
+    ("taking", f"Listed as taken. {DOSE_NOT_LISTED}"),
+    ("taking-not-as-directed", f"Listed as taken. {DOSE_NOT_LISTED}"),
+    (None, DOSE_NOT_LISTED), ("unknown", DOSE_NOT_LISTED)])
+def test_a_recorded_r5_statement_is_listed_by_its_code(adherence, value):
+    [field] = build_medication_statements([_r5(adherence)], "2026-06-01")
+    assert (field.label, field.value) == ("Penicillin", value)
+
+
+@pytest.mark.parametrize("statement", [
+    _r5("stopped"), _r5("stopped-as-directed"), _r5("not-taking"),
+    _r5("on-hold"), _r5(status="draft"), _r5(status="entered-in-error"),
+    _r5("taking", effectivePeriod={"end": "2025-01-01"})])
+def test_a_stopped_r5_statement_is_left_out(statement):
+    assert build_medication_statements([statement], "2026-06-01") == []
+
+
+def test_ended_medicines_are_left_out_when_no_date_is_given():
+    ended = _statement("m1", effectivePeriod={"end": "2001-01-01"})
+    assert generate_brief([], [], [], [], {}, medication_statements=[
+        ended]).medication_statements == []
 
 
 # --- the route ----------------------------------------------------------------

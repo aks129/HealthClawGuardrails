@@ -249,7 +249,6 @@ def register_brief_routes(blueprint, deps):
             immunizations=_resources_for(tenant_id, "Immunization"),
             medication_statements=_resources_for(
                 tenant_id, "MedicationStatement"),
-            as_of=datetime.now(timezone.utc).date().isoformat(),
         )
 
         resource = {

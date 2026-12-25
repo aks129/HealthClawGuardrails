@@ -120,8 +120,11 @@ ruling before it changes.
 
 ## Update — the visit brief lists both (2026-12-24)
 
-By product decision the appointment brief now carries statements in a section
-of their own, `medication-statements`, beside the orders in `medications`.
+Product asked on 2026-12-24 for one page that shows a person's conditions,
+medicines, allergies and shots, statements included. The appointment brief now
+carries statements in a section of their own, `medication-statements`, beside
+the orders in `medications`. R4 statuses and the R5/R6 shape (`recorded` with
+`adherence`, `medication.concept`) are both read.
 They are never merged. Stopped ones, and ones whose `effectivePeriod.end` has
 passed, are left out. The intake form, `medication_names` and the greeting
 count are still on `MedicationRequest` only.
