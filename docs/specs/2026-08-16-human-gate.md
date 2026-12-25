@@ -244,7 +244,7 @@ Read from the code on `main` at `4cb3771`, not from the docs describing it.
 |---|---|---|---|
 | propose | `POST /r6/actions/propose` (`routes.py:318`) | write step-up (tenant header only until #1001) | 201, `proposed` |
 | commit | `POST /r6/actions/<id>/commit` (`routes.py:369`) | write step-up | **202, `awaiting_confirmation`** — nothing executes |
-| mint | `POST /r6/actions/<id>/approval-token` (`routes.py:630`) | `X-Internal-Secret` | 403 without it, for public tenants too |
+| mint | `POST /r6/actions/<id>/approval-token` (`routes.py:630`) | `X-Internal-Secret` | 403 without it, for public tenants too. Also mints for a delegated call that has ended, for the person's read of its transcript; such a credential can approve nothing |
 | approve | `POST /r6/actions/<id>/confirm` (`routes.py:462`) | audience + operation + nonce | the only place an executor runs |
 
 Against §2.2 the engine side already satisfies H1, H3 and H4. **H6 it does
@@ -665,6 +665,7 @@ guard written narrower than its property:
    | `POST /r6/actions/callback/<provider>` | 403 | none (webhook secret unmet) |
    | `POST /r6/actions/voice-callback/<provider>` | 401 | none (provider signature unmet) |
    | `GET /<id>/outcome` | 404 | none (no call record before execution) |
+   | `GET /<id>/transcript` | 401 | none (approval credential unmet) |
 
    Every route the enumeration finds gets a row; a route with no row fails the
    test. **`/review` is the row that matters**: it answers 200 on a

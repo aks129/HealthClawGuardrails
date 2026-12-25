@@ -1834,6 +1834,9 @@ _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      # The outcome read: require_grant and audit, from the
                      # start.
                      'r6/actions/call_outcome.py',
+                     # The person's transcript read: the same two, asking
+                     # for the approval credential.
+                     'r6/actions/call_transcript.py',
                      # slice 10a: the four FHIR resource handlers (create,
                      # read, update, search) read the tenant through the
                      # kernel. This is the god module's FIRST kernel import

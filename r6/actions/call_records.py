@@ -2,10 +2,10 @@
 ended. One row per action, tenant-scoped, purged with the tenant.
 
 The transcript and the provider's extracted fields are callee speech,
-untrusted input. No module under r6/ other than this one and
-r6/actions/call_outcome.py names their columns
-(test_only_two_modules_touch_the_call_text); call_outcome.py serves only
-typed values rebuilt from them. They live here and never in
+untrusted input. Two other modules under r6/ name their columns
+(test_only_these_modules_touch_the_call_text): call_outcome.py serves the
+agent only typed values rebuilt from them, and call_transcript.py serves the
+words, to the person's own credential only. They live here and never in
 ProposedAction.outcome_summary, which a tenant-bound token can read. That
 column gets only the fixed code from r6.actions.voice.DISPOSITIONS.
 """
@@ -46,6 +46,15 @@ class CallRecord(db.Model):
     outcome_json = db.Column(db.Text, nullable=False, default='{}')
     flags_json = db.Column(db.Text, nullable=False, default='{}')
     created_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
+
+
+def find_ended_call(action):
+    """The record of a delegated call that has ended, or None. `action` may
+    be None. Both rows must be the same tenant's."""
+    if action is None or action.kind != 'delegated-call':
+        return None
+    return CallRecord.query.filter_by(action_id=action.id,
+                                      tenant_id=action.tenant_id).first()
 
 
 def _duration_s(event):

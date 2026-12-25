@@ -5,9 +5,10 @@ read it. A call's transcript is callee speech: untrusted input that may be
 written to steer a model. The read carries the disposition, the typed fields
 that are quoted (see typed_outcome for what that checks and what it does
 not), the names of the fields that are not, and a fixed caveat. No string
-the callee spoke. No other module under r6/ names the transcript's columns,
-and a test checks that (test_only_two_modules_touch_the_call_text); no
-page shows the transcript to a person yet either.
+the callee spoke. The words go to the person alone, through
+r6/actions/call_transcript.py, which refuses this token. No other module
+under r6/ names the transcript's columns, and a test checks that
+(test_only_these_modules_touch_the_call_text).
 """
 import json
 import re
@@ -300,9 +301,9 @@ def typed_outcome(action, extracted, turns):
     value, not that they spoke them about this field: "Yes, we are open"
     quotes a true callee_advised_urgent_care if the extractor put it there.
     Nothing here checks which question a "yes" answered, that the callee
-    was right, or that the provider read the call correctly. No page
-    shows a person the transcript yet, so a quoted value can only be checked
-    with the business. CAVEAT says so in the answer.
+    was right, or that the provider read the call correctly. The agent
+    never sees the words, so it can check a quoted value only with the
+    business. CAVEAT says so in the answer.
 
     `evaluation` says which case applies, so an empty result is never
     mistaken for "the callee said nothing": no_fields_declared (the plan

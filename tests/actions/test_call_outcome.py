@@ -39,7 +39,7 @@ PYTHONDONTWRITEBYTECODE=1); the PR's mutation table is the full record:
   leave the other yes words out of the caveat -> ..._answer_has_exactly_these_keys
   call any unreadable turn no_readable_callee_speech -> ..._bool_quote_must_carry_the_value
   evaluate only a call that quoted a field -> ..._bool_quote_must_carry_the_value
-  serve call text from another route     -> ..._only_two_modules_touch_the_call_text
+  serve call text from another route     -> ..._only_these_modules_touch_the_call_text
   evaluate despite a playbook mismatch   -> ..._outcome_says_which_case_applies
   report no fields as evaluated          -> ..._outcome_says_which_case_applies
   type only the playbook's own fields    -> ..._engine_fields_are_typed_by_the_one_owner
@@ -565,19 +565,24 @@ def test_no_values_extracted_is_not_evaluated(client, fake, extracted,
         'callee_advised_urgent_care', 'follow_up'}
 
 
-def test_only_two_modules_touch_the_call_text():
-    """The transcript and the raw extracted fields are written by
-    call_records and read only by call_outcome, which serves typed values
-    rebuilt from them. Any other module that names either column is a new
-    reader to check."""
+def test_only_these_modules_touch_the_call_text():
+    """call_records writes the transcript and the raw extracted fields.
+    call_outcome reads both and serves typed values rebuilt from them.
+    call_transcript reads the transcript alone and serves it to the person's
+    own credential (test_call_transcript.py). Any other module that names
+    either column is a new reader to check."""
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[2]
-    touching = sorted(
-        str(path.relative_to(root)) for path in (root / 'r6').rglob('*.py')
-        if 'transcript_json' in path.read_text()
-        or 'outcome_json' in path.read_text())
-    assert touching == ['r6/actions/call_outcome.py',
-                        'r6/actions/call_records.py']
+    files = [root / 'main.py', *(root / 'r6').rglob('*.py')]
+    touching = {column: sorted(str(path.relative_to(root)) for path in files
+                               if column in path.read_text())
+                for column in ('transcript_json', 'outcome_json')}
+    assert touching == {
+        'transcript_json': ['r6/actions/call_outcome.py',
+                            'r6/actions/call_records.py',
+                            'r6/actions/call_transcript.py'],
+        'outcome_json': ['r6/actions/call_outcome.py',
+                         'r6/actions/call_records.py']}
 
 
 def test_outcome_needs_a_tenant_token(client, fake):

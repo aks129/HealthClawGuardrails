@@ -179,9 +179,11 @@ def _tenant_claim_is_authenticated(tenant_id):
         return False
 
 
-#: The endpoints that take the action-approval credential (r6/actions/routes.py).
+#: The endpoints that take the action-approval credential
+#: (r6/actions/routes.py and r6/actions/call_transcript.py).
 _APPROVAL_ENDPOINTS = frozenset({'actions.confirm_action',
-                                 'actions.decline_action'})
+                                 'actions.decline_action',
+                                 'actions.call_transcript'})
 
 
 def rate_limit_key():
