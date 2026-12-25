@@ -11,7 +11,7 @@ Synthetic data only.
 import json
 import pathlib
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -184,3 +184,15 @@ def test_ldl_2089_1_is_scored(client, tenant_headers):
     params = {p["name"]: p for p in r.get_json()["parameter"]}
     [flagged] = json.loads(params["summary"]["valueString"])["flagged"]
     assert flagged["analyte"] == "LDL cholesterol" and flagged["flag"] == "H"
+
+
+def test_the_brief_still_finds_a_creatinine_rise_imported_before_the_vitals(
+        app, client, tenant_id, tenant_headers):
+    """The brief chooses results as the labs check does.
+    MUTATION: read the 200 newest imports in r6/brief/routes.py -> red."""
+    now = datetime.now(timezone.utc)
+    rise = [_obs(f"cr{d}", "2160-0", (now - timedelta(days=d)).isoformat(),
+                 value) for d, value in ((6, 0.8), (0, 1.3))]
+    _store(app, tenant_id, [PATIENT, *rise, *_vitals(250)])
+    r = client.get("/r6/fhir/AppointmentBrief", headers=tenant_headers)
+    assert "Contact your doctor promptly." in r.get_data(as_text=True)
