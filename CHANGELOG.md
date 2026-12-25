@@ -15,8 +15,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   already committed and says so in its message and audit entry (`kept=N`). A
   bundle to `/internal/seed` is checked only before it is stored, so a clash
   that arises after that is not caught: its records are stored under the other
-  person's Patient, and the answer is 201 (#1330). A
-  file upload, a connected app's bundle, a caller's own bundle to
+  person's Patient, and the answer is 201 (#1330).
+  A file upload, a connected app's bundle, a caller's own bundle to
   `/internal/seed` and `Bundle/$ingest-context` answer 409
   (`patient_id_in_use` on the first three); a connected app that has
   already had its 200 is not told, but the person is. A portal import ends as
@@ -24,7 +24,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   file, before any of it is stored, so a download that breaks off keeps
   nothing. An export over 10 GB is refused with a plain message and the job
   ends as `failed` (`export_too_large`). With less than that free in the
-  temporary folder, an import is refused before it downloads
+  temporary folder, an import with files is refused before it downloads
   (`no_room_for_export`), and the person is told to try again later.
 - Portal imports: one that fails partway keeps only the batches it had already
   committed, and ends as `failed` also after a database error. Before, the open

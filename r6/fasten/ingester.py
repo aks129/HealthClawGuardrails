@@ -9,7 +9,8 @@ Design:
   into a temporary file, so the whole export is checked before any is stored.
   Past _EXPORT_IN_MEMORY that needs a disk-backed TMPDIR with room for it.
   An export over _EXPORT_MAX_BYTES is refused, and none of it is stored. So
-  is one with links when that much space is not free.
+  is one with links when that much space is not free. That measures the
+  filesystem, not a platform's disk quota (see stream_ingest)
 - Runs in a daemon thread so the webhook handler returns 200 immediately
 - Commits progress every _PROGRESS_BATCH resources (avoids long DB locks)
 - Skips unsupported resource types gracefully (no crash, counted per type
@@ -350,7 +351,10 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
         curatr_eligible_ids: list[tuple[str, str]] = []  # (resource_type, resource_id)
 
         try:
-            # Before the download: a full disk would end the job there.
+            # Before the download: a full disk would end the job there. This
+            # reads the filesystem, not a platform quota. A quota that several
+            # large exports pass together can stop the whole service, and the
+            # job then stays `downloading` with no message (#1330).
             folder = tempfile.gettempdir()
             free = shutil.disk_usage(folder).free
             logger.info('Fasten: streaming download for job %s; temporary '
