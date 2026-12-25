@@ -556,7 +556,8 @@ def _ingest_one(resource: dict, tenant_id: str,
     with no default, so a new caller cannot forget it; each caller passes a
     literal, never a request field. An off-list value raises ValueError
     before anything is written. Both the new-row and the upsert branch set
-    it: the latest channel wins, as the content does.
+    it: the latest channel wins, as the content does, except for a Patient,
+    where another recorded channel is refused.
     """
     if source is not None and source not in RECORD_SOURCES:
         raise ValueError('source must be one of RECORD_SOURCES or None')

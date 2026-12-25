@@ -239,14 +239,14 @@ def ingest():
     job_id = str(uuid.uuid4())[:8]
     # Checked before the 200, so the sender hears about it (#1321).
     try:
-        refuse_reused_ids(tenant_id, entries, 'connected-app')
+        patients = refuse_reused_ids(tenant_id, entries, 'connected-app')
     except ReusedPatientId:
         _audit_reused_patient_id(tenant_id, source, job_id)
         return jsonify({'error': REFUSED_CODE,
                         'message': REFUSED_MESSAGE}), 409
-    logger.info('SHC ingest: source=%s tenant=%s entries=%d job=%s',
+    logger.info('SHC ingest: source=%s tenant=%s entries=%d patients=%d job=%s',
                 loggable_id(source), loggable_id(tenant_id), len(entries),
-                job_id)
+                patients, job_id)
 
     app = current_app._get_current_object()
     t = threading.Thread(

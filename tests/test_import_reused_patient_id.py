@@ -1,4 +1,8 @@
-"""An import never joins two people who share a Patient id (#1321).
+"""An import whose Patient would replace another person's Patient under the same
+id is refused whole (#1321).
+
+Not covered, as r6/patient_identity.py says: an import that carries no Patient,
+identical thin details, and two people on one channel with one full birth date.
 
 Rows are keyed by (tenant, type, id). A Patient id is only unique inside the
 system that issued it, so two sources can each hold a Patient "1". The second
@@ -267,9 +271,12 @@ def test_a_deleted_person_is_not_brought_back_as_someone_else(
 @every_way
 def test_other_ids_and_other_tenants_are_untouched(
         client, tenant_id, monkeypatch, way):
-    store('someone-elses-tenant', BEN)
+    other = f'{tenant_id}-other'
+    store(other, BEN)
     store(tenant_id, {**BEN, 'id': '2'})
     assert way(client, tenant_id, [ANN, reading('a')], monkeypatch) is False
+    assert rows(other) == {('Patient', PID): BEN}
+    assert rows(tenant_id)[('Patient', '2')] == {**BEN, 'id': '2'}
 
 
 @pytest.fixture
@@ -310,6 +317,26 @@ def test_a_portal_import_that_meets_the_clash_late_says_what_it_kept(
     refused = [a for a in audits(tenant_id)
                if a.event_type == 'fasten_import_refused']
     assert [a.detail.split()[-1] for a in refused] == [f'kept={kept}']
+
+
+def test_a_numeric_zero_id_is_checked_before_storing(
+        client, tenant_id, monkeypatch, told):
+    store(tenant_id, {**ANN, 'id': '0'})
+    records = [reading(f'b-{n}') for n in range(25)]
+    assert by_portal(client, tenant_id, [*records, {**BEN, 'id': 0}],
+                     monkeypatch) is True
+    assert set(rows(tenant_id)) == {('Patient', '0')}
+
+
+def test_an_export_too_large_for_memory_is_stored_whole(
+        client, tenant_id, monkeypatch):
+    """Past the limit the copy moves to a real file, and is read twice."""
+    monkeypatch.setattr(ingester, '_EXPORT_IN_MEMORY', 64)
+    records = [reading(f'a-{n}') for n in range(25)]
+    assert by_portal(client, tenant_id, [*records, ANN], monkeypatch) is False
+    assert len(rows(tenant_id)) == 26
+    assert by_portal(client, tenant_id, [*records, BEN], monkeypatch,
+                     task='job-2') is True
 
 
 def test_each_link_is_downloaded_once(client, tenant_id, monkeypatch):
@@ -454,6 +481,6 @@ def test_a_badly_formed_patient_is_not_an_error(broken):
     assert same_person_refresh(ANN, None, {**BARE, **broken}, None) is False
 
 
-def test_the_message_names_no_cause_we_cannot_know():
+def test_the_message_says_nothing_was_saved():
     assert str(ReusedPatientId()) == REFUSED_MESSAGE
     assert 'Nothing from this import was saved' in REFUSED_MESSAGE

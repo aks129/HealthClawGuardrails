@@ -2273,9 +2273,9 @@ def ingest_bundle():
       - not a FHIR Bundle, or entry count over INGEST_BUNDLE_MAX_ENTRIES (400)
       - legacy `tenant_id` in body (400); closed tenant, `patient_id_in_use` (409)
 
-    Per-entry failures are ATOMIC per-entry via SAVEPOINT: a failure rolls
-    back only that row, so a mid-Bundle DB exception can never delete
-    earlier successes while still counting them as ingested. Every failure
+    Per-entry failures are ATOMIC via SAVEPOINT: a failure rolls back only that
+    row (`patient_id_in_use` alone drops them all), so a DB exception can never
+    delete earlier successes still counted as ingested. Every failure
     is surfaced in `errors[]` with a stable code; exception text is NEVER
     returned to the caller (SQL/driver messages can carry PHI). Instead a
     correlation id is logged server-side and returned as an opaque handle.

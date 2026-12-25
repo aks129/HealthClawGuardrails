@@ -9,6 +9,11 @@ that would do it is refused whole.
 The recorded channel (`R6Resource.source`) is unknown on older rows and is the
 same for two portals or two connected apps, so the people are compared too.
 The details are compared in memory only: never log, audit or return them.
+
+Not covered: an import that carries no Patient, or a reading that reuses
+another reading's id, goes through unchecked. Two people under one id with
+identical thin details (say, only a birth year), or with one recorded channel
+and the same full birth date, still count as one person.
 """
 import json
 
@@ -29,7 +34,7 @@ STOPPED_PARTWAY_MESSAGE = (
 
 
 class ReusedPatientId(Exception):
-    """The import must stop, and the caller must keep none of it."""
+    """The import must stop; keep nothing that is not already committed."""
 
     def __init__(self):
         super().__init__(REFUSED_MESSAGE)
@@ -67,6 +72,8 @@ def same_person_refresh(stored, stored_source, incoming, incoming_source):
         return False
     old, new = _details(stored), _details(incoming)
     if old == new:
+        # Even when thin or empty, or such a file could never be refreshed. Two
+        # people whose files say equally little are not told apart here.
         return True
     old_birth, old_sex, old_given, old_family = old
     new_birth, new_sex, new_given, new_family = new
@@ -102,9 +109,10 @@ def refuse_reused_ids(tenant_id, resources, source):
         if not isinstance(patient, dict) or (
                 patient.get('resourceType') != 'Patient'):
             continue
-        patient_id = str(patient.get('id') or '')
-        if not patient_id:
+        patient_id = patient.get('id')
+        if patient_id is None:
             continue  # stored under a new id of our own
+        patient_id = str(patient_id)  # as `_ingest_one` stores it
         compared += 1
         row = R6Resource.query.filter_by(
             tenant_id=tenant_id, resource_type='Patient',
