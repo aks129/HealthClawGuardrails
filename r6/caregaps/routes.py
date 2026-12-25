@@ -9,7 +9,6 @@ and Procedures. The `subjectResolution` parameter reports which of those
 happened, and names the failure when neither could.
 """
 import logging
-import re
 from datetime import datetime, timezone
 
 from flask import request, jsonify
@@ -20,7 +19,7 @@ from r6.models import R6Resource
 from r6.audit import add_audit_event
 from r6.caregaps.evaluate import evaluate_care_gaps
 from r6.caregaps.report import build_caregaps_summary, build_consumer_summary
-from r6.safe_read import as_dict, strict_dumps
+from r6.safe_read import as_dict, referenced_patient_id, strict_dumps
 
 logger = logging.getLogger(__name__)
 
@@ -92,49 +91,6 @@ def patient_for(subject, tenant_id):
         resource_type="Patient", id=subject.split("/", 1)[1],
         tenant_id=tenant_id, is_deleted=False).first()
     return row.to_fhir_json() if row else None
-
-#: A resource id: the FHIR charset, up to 128 characters. Live Epic Patient
-#: ids reach 109 (#878), past FHIR's nominal 64.
-_ID = r"[A-Za-z0-9\-.]{1,128}"
-_VERSION = rf"(?:/_history/{_ID})?"
-#: Each is matched in full (`fullmatch`): nothing before, nothing after, not
-#: even a trailing newline. A relative reference is exactly Patient/<id>; an
-#: absolute one is a URL whose path ENDS in /Patient/<id>.
-_RELATIVE = re.compile(rf"Patient/({_ID}){_VERSION}")
-_ABSOLUTE = re.compile(rf"https?://[^/\s?#]+(?:/[^/\s?#]+)*/Patient/({_ID}){_VERSION}")
-_URN_UUID = re.compile(rf"urn:uuid:({_ID})")
-
-
-def referenced_patient_id(ref):
-    """The Patient id a reference names, or None.
-
-    Three forms, because real feeds use all three and an exact string test
-    against `Patient/<id>` silently dropped the other two (#867):
-
-      Patient/<id>                     relative, optionally /_history/<v>
-      https://host/.../Patient/<id>    absolute; the id decides, not the host
-      urn:uuid:<id>                    a bundle-local id. The Fasten ingester
-                                       and the upload path keep the upstream
-                                       id as the row id and store no fullUrl,
-                                       so it resolves against that id.
-
-    A `urn:uuid:` names no type, so it is a Patient only when the caller
-    compares it with a Patient's id. Every tenant's rows are already scoped
-    by tenant_id; the host of an absolute URL widens nothing.
-    """
-    if not isinstance(ref, str):
-        return None
-    # A dot-segment can walk a path anywhere ("Patient/../Patient/x",
-    # "https://h/a/../Patient/x"), and "." or ".." is no one's id.
-    if "." in ref and any(seg in (".", "..") for seg in ref.split("/")):
-        return None
-    m = (_RELATIVE.fullmatch(ref) or _ABSOLUTE.fullmatch(ref)
-         or _URN_UUID.fullmatch(ref))
-    # The split above cannot see a `urn:uuid:` form, which has no "/", so
-    # "urn:uuid:.." resolved to the id "..". Refuse it on the captured id,
-    # which covers every form.
-    pid = m.group(1) if m else None
-    return None if pid in (".", "..") else pid
 
 
 def sole_patient_id(tenant_id):

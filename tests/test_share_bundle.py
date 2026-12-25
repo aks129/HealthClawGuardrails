@@ -209,6 +209,7 @@ def test_share_bundle_rejects_unknown_type(client, auth_headers):
 
 def test_share_bundle_tenant_isolation(client, auth_headers, app):
     """Resource belonging to a different tenant must not appear in the bundle."""
+    _seed_resource(app, 'Patient', PATIENT_RESOURCE)
     # Seed a condition under a different tenant
     _seed_resource(app, 'Condition', OTHER_TENANT_CONDITION, tenant_id='other-tenant')
 
@@ -220,7 +221,7 @@ def test_share_bundle_tenant_isolation(client, auth_headers, app):
     assert resp.status_code == 200
     bundle = json.loads(resp.data)
     ids = [e['resource'].get('id') for e in bundle['entry']]
-    assert 'other-tenant-cond' not in ids
+    assert ids == []
 
 
 def test_share_bundle_emits_audit(client, auth_headers, app):
@@ -248,12 +249,14 @@ def test_share_bundle_emits_audit(client, auth_headers, app):
         assert 'Eugene' not in detail
 
 
-def test_share_bundle_empty_ok(client, auth_headers):
-    """When no resources match, return an empty collection Bundle (200)."""
+def test_share_bundle_empty_ok(client, auth_headers, app):
+    """When the patient has none of the types asked for, return an empty
+    collection Bundle (200)."""
+    _seed_resource(app, 'Patient', PATIENT_RESOURCE)
     resp = client.post(
         '/r6/fhir/$share-bundle',
         headers=auth_headers,
-        json={'resource_types': ['Coverage']},  # nothing seeded
+        json={'resource_types': ['Coverage']},  # none seeded
     )
     assert resp.status_code == 200
     bundle = json.loads(resp.data)
@@ -264,6 +267,8 @@ def test_share_bundle_empty_ok(client, auth_headers):
 
 def test_share_bundle_default_types(client, auth_headers, app):
     """Omitting resource_types uses the default SHL intake set (no 400)."""
+    _seed_resource(app, 'Patient', PATIENT_RESOURCE)
+    _seed_resource(app, 'Condition', CONDITION_RESOURCE)
     resp = client.post(
         '/r6/fhir/$share-bundle',
         headers=auth_headers,
@@ -273,6 +278,8 @@ def test_share_bundle_default_types(client, auth_headers, app):
     bundle = json.loads(resp.data)
     assert bundle['resourceType'] == 'Bundle'
     assert bundle['type'] == 'collection'
+    assert {e['resource']['resourceType'] for e in bundle['entry']} == {
+        'Patient', 'Condition'}
 
 
 def test_share_bundle_invalid_resource_types_not_list(client, auth_headers):
@@ -428,6 +435,7 @@ def test_intake_profile_drops_diagnostic_report_conclusion(
         'subject': {'reference': f'Patient/{PATIENT_ID}'},
         'conclusion': 'Discussed with daughter Mary; elevated LDL',
     }
+    _seed_resource(app, 'Patient', PATIENT_RESOURCE)
     _seed_resource(app, 'DiagnosticReport', report)
 
     resp = client.post(

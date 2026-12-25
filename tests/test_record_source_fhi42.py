@@ -367,7 +367,7 @@ def test_an_upload_cannot_choose_its_own_source(client, tenant_headers,
     channel is still `upload`, and the output carries exactly our one tag:
     no upstream `meta.source`, tag display or security label reaches read,
     search, or the share bundle."""
-    _upload(client, [_condition(meta=_hostile_meta())],
+    _upload(client, [_condition(meta=_hostile_meta()), {"resourceType": "Patient", "id": "src-p-1"}],
             source="fasten", meta={"tag": [_tag("fasten")]})
 
     assert _row("test-tenant", "Condition", "src-c-1").source == "upload"
@@ -652,7 +652,7 @@ def test_the_stamp_survives_redaction_only_from_the_store(app):
 
 
 def test_the_intake_share_keeps_the_stamp(client, auth_headers):
-    _upload(client, [_condition()])
+    _upload(client, [_condition(), {"resourceType": "Patient", "id": "src-p-1"}])
     share = client.post("/r6/fhir/$share-bundle",
                         json={"resource_types": ["Condition"]},
                         headers=auth_headers)

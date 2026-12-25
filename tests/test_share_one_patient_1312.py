@@ -9,6 +9,7 @@ import pytest
 
 from models import db
 from r6.models import AuditEventRecord, R6Resource
+from r6.safe_read import is_about_patient
 from tests.test_share_bundle import _seed_resource
 
 ROUTE = "/r6/fhir/$share-bundle"
@@ -40,7 +41,7 @@ def two_people(app, tenant_id):
 
 @pytest.mark.parametrize("body", [
     None, {}, {"profile": "intake"}, {"profile": "deidentified"},
-    {"patient_id": ""}, {"patient_id": None}, {"patient_id": []},
+    {"patient_id": ""}, {"patient_id": None},
     # Asking for no Patient still mixes two people's records.
     {"resource_types": ["Condition"]},
     {"profile": "deidentified", "resource_types": ["Condition"]}])
@@ -118,3 +119,139 @@ def test_without_a_token_nobody_learns_there_is_more_than_one(
     resp = client.post(ROUTE, json={}, headers=tenant_headers)
     assert resp.status_code == 401
     assert "more than one" not in resp.get_data(as_text=True)
+
+
+# --- one live patient, and what is left of the others -------------------------
+
+def _delete(tenant_id, rid):
+    R6Resource.query.filter_by(
+        resource_type="Patient", id=rid,
+        tenant_id=tenant_id).one().is_deleted = True
+    db.session.commit()
+
+
+def _refused(resp, tenant_id, code, reason, profile="intake"):
+    """A 400 with this code, no word about anyone, and one audit entry."""
+    text = resp.get_data(as_text=True)
+    assert resp.status_code == 400, text
+    assert [i["code"] for i in resp.get_json()["issue"]] == [code]
+    assert [w for w in WORDS if w in text] == []
+    [row] = AuditEventRecord.query.filter_by(
+        resource_id="share-bundle", tenant_id=tenant_id).all()
+    assert (row.outcome, row.detail) == (
+        "failure", f"share-bundle export (profile={profile}) refused: {reason}")
+
+
+@pytest.fixture
+def leftovers(app, tenant_id, two_people):
+    """pt-a lives. pt-b is deleted and their Condition is not. The rest name
+    a patient never stored, nobody, or somebody we cannot read."""
+    _delete(tenant_id, "pt-b")
+    for rid, extra in {
+            "c-never-stored": {"subject": {"reference": "Patient/pt-z"}},
+            "c-names-nobody": {},
+            "c-display-only": {"subject": {"display": "Zzsecond"}},
+            "c-odd-subject": {"subject": "Patient/pt-a"},
+            "c-another-type": {"subject": {"reference": "Group/pt-a"}},
+            "c-names-both": {"subject": {"reference": "Patient/pt-a"},
+                             "patient": {"reference": "Patient/pt-b"}},
+    }.items():
+        _seed_resource(app, "Condition", {
+            "resourceType": "Condition", "id": rid, **extra}, tenant_id)
+
+
+@pytest.mark.parametrize("profile", ["intake", "deidentified"])
+@pytest.mark.parametrize("named", [{}, {"patient_id": "pt-a"}])
+def test_only_the_live_patients_own_records_go(
+        client, auth_headers, leftovers, profile, named):
+    """MUTATION: filter only when patient_id is given; share a record that
+    names nobody; or let any one matching reference do -> red."""
+    resp = client.post(ROUTE, headers=auth_headers,
+                       json={"profile": profile, **named})
+    assert resp.status_code == 200
+    assert sorted(e["resource"]["id"] for e in resp.get_json()["entry"]) == [
+        "c-a", "pt-a"]
+    text = resp.get_data(as_text=True)
+    assert "38341003" in text
+    for word in ("Zzsecond", "pt-b", "1980-02-02", "44054006"):
+        assert word not in text, word
+
+
+@pytest.mark.parametrize("profile", ["intake", "deidentified"])
+@pytest.mark.parametrize("body", [
+    {"patient_id": "pt-b"}, {"patient_id": "pt-z"},
+    {"patient_id": "Patient/pt-a"},
+    # Text a database driver will not take: a miss, not a 500.
+    {"patient_id": "pt-a\x00"}, {"patient_id": "\ud800"}])
+def test_naming_a_deleted_or_unknown_patient_is_refused(
+        client, auth_headers, tenant_id, leftovers, profile, body):
+    """Their leftover records are not shared either. MUTATION: look the named
+    patient up without is_deleted, or not at all -> red."""
+    _refused(client.post(ROUTE, headers=auth_headers,
+                         json={"profile": profile, **body}),
+             tenant_id, "not-found", "no such patient record", profile)
+
+
+@pytest.mark.parametrize("body", [{}, {"resource_types": ["Condition"]},
+                                  {"patient_id": "pt-a"}])
+@pytest.mark.parametrize("deleted", [True, False])
+def test_with_no_live_patient_nothing_goes(
+        app, client, auth_headers, tenant_id, body, deleted):
+    """Deleted, or never stored; the Condition is still here. MUTATION: share
+    when there is no live Patient -> red."""
+    _seed_resource(app, "Condition", _condition("c-a", "pt-a", "38341003"),
+                   tenant_id)
+    if deleted:
+        _seed_resource(app, "Patient",
+                       _patient("pt-a", "Zzfirst", "1970-01-01"), tenant_id)
+        _delete(tenant_id, "pt-a")
+    _refused(client.post(ROUTE, json=body, headers=auth_headers),
+             tenant_id, "not-found", "no such patient record")
+
+
+@pytest.mark.parametrize("odd", [
+    ["pt-a"], [], {"id": "pt-a"}, {}, 7, 0, True, False])
+def test_a_patient_id_that_is_not_text_is_refused(
+        app, client, auth_headers, tenant_id, odd):
+    """It was an empty 200, which reads as "no records". MUTATION: take a
+    falsy one as not given, or look an odd one up -> red."""
+    _seed_resource(app, "Patient", _patient("pt-a", "Zzfirst", "1970-01-01"),
+                   tenant_id)
+    _refused(client.post(ROUTE, json={"patient_id": odd}, headers=auth_headers),
+             tenant_id, "value", "patient_id is not text")
+
+
+@pytest.mark.parametrize("ref,mine", [
+    ("Patient/pt-a", True), ("Patient/pt-a/_history/2", True),
+    ("https://ehr.example/fhir/Patient/pt-a", True),
+    ("urn:uuid:pt-a", True), ("Patient/pt-ab", False), ("pt-a", False),
+    ("Group/pt-a", False), ("", False), (None, False)])
+@pytest.mark.parametrize("field", ["subject", "patient", "beneficiary"])
+def test_the_reference_forms_that_name_the_patient(field, ref, mine):
+    """The forms every other reader takes (#867), so a share does not lose
+    records labs shows. MUTATION: compare with Patient/<id> exactly -> red."""
+    assert is_about_patient({field: {"reference": ref}}, "pt-a") is mine
+
+
+# --- the profiles with their own tokens ---------------------------------------
+
+@pytest.mark.parametrize("case,ids", [
+    ("live", ["ci-cond", "ci-pt-1"]), ("two-names", ["ci-pt-1"]),
+    ("deleted", [])])
+def test_checkin_shares_only_a_live_patients_own(app, client, case, ids):
+    """ktc sends what the same `collect` gives it. MUTATION: drop collect's live-Patient check, or let its first matching
+    reference do -> red."""
+    from tests import checkin_fixtures as f
+    f.seed(app, f.patient())
+    cond = f.condition()
+    cond["id"] = "ci-cond"
+    if case == "two-names":
+        cond["patient"] = {"reference": f"Patient/{f.SIBLING}"}
+    f.seed(app, cond)
+    if case == "deleted":
+        _delete(f.TENANT, f.PT)
+    types = ["Condition", "Patient"]
+    resp = f.export(client, f.token(client, types), types)
+    assert resp.status_code == 200
+    assert sorted(r["id"] for r in f.resources(resp)) == [
+        i.replace("ci-pt-1", f.PT) for i in ids]

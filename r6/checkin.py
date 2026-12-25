@@ -30,6 +30,7 @@ from r6 import us_core_profiles as _us_core_profiles
 from r6.audit import add_audit_event
 from r6.models import R6Resource
 from r6.runtime_config import resolve_app_env
+from r6.safe_read import is_about_patient
 
 #: The six items a check-in may ask for. Organization is deliberately absent:
 #: payor Organizations are fetched by the ids the exported Coverage
@@ -247,7 +248,9 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
     the records kept home, by (type, reason).
 
     Only `types`, only rows of the one patient (a Patient by id, anything
-    else by its subject/patient/beneficiary reference), not deleted. Each
+    else by its subject/patient/beneficiary reference, none of them
+    naming anyone else: is_about_patient), not deleted, and nothing at
+    all when that patient has no live Patient record (#1312). Each
     row goes through `profile`, then the payor Organizations its Coverage
     references are fetched by id in this tenant, never by type. An entry
     without a fullUrl we would serve is not sent.
@@ -270,6 +273,11 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
     `classify`, one claimed on arrival for the required elements and
     references the export's drops and strips could take (`lost_required`),
     so no claim goes out on a record the export broke."""
+    if R6Resource.query.filter_by(
+            resource_type='Patient', id=patient_id, tenant_id=tenant.id,
+            is_deleted=False).first() is None:
+        return [], set(), {}
+
     rows = R6Resource.query.filter(
         R6Resource.tenant_id == tenant.id,
         R6Resource.is_deleted == False,  # noqa: E712
@@ -292,7 +300,7 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
             ref = next((r.get('reference') for r in (
                 stored.get('subject'), stored.get('patient'),
                 stored.get('beneficiary')) if isinstance(r, dict)), None)
-            if ref != own:
+            if ref != own or not is_about_patient(stored, patient_id):
                 continue
         # A record its source withdrew, whose status we cannot read, or
         # that carries a modifier we would drop, is never sent, claimed or
