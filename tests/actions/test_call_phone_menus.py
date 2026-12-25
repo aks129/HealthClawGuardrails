@@ -292,7 +292,7 @@ def test_the_record_and_audit_say_how_many_keys_never_which(app):
     assert json.loads(record.flags_json) == {
         'keys_reported': True, 'tool_calls_seen': 1,
         'tool_calls_unrecognised': 0, 'keys_pressed': 8, 'long_key_run': True,
-        'keys_unread': False}
+        'keys_unread': False, 'notice_unconfirmed': True}
     details = [a.detail for a in AuditEventRecord.query.filter_by(
         tenant_id='tenant-menu') if 'call ended' in (a.detail or '')]
     assert len(details) == 1

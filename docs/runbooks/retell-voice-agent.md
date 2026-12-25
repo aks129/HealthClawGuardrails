@@ -125,6 +125,12 @@ row say:
 | `keys_pressed` | How many keys were recognised in the report. Never which. |
 | `long_key_run` | `LONG_KEY_RUN` (`r6/actions/voice/__init__.py`) or more keys with nothing said between them: it may have entered data. A menu that speaks after each key splits the run, so read `keys_pressed` too. |
 | `keys_unread` | At least one press whose keys could not be read. Each counts as one key, its least, so `long_key_run` false then proves nothing. |
+| `notice_unconfirmed` | The report does not show that whoever came on after the last sign of a menu was told it is an AI assistant and a recorded call. A sign of a menu is a key press, a tool call or turn this code does not know, "representative", or menu, hold or transfer words from the other side. True when it cannot tell, and always when the report has no readable `transcript_with_tool_calls`. False only for a call that never connected or a report that shows the notice in time. |
+
+`GET /r6/actions/<id>/outcome` also gives `notice_unconfirmed`, and `true` for a
+record made before the flag. **Read the transcript of every call that has it.**
+It does not make the assistant repeat the notice, and it cannot see a recording
+that uses no menu words: such a menu is taken for a person. False is not proof.
 
 No page shows these flags yet (#1279); until one does, read them in the audit
 trail.

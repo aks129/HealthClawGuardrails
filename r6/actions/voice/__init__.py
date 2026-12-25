@@ -97,6 +97,11 @@ class CallEvent:
     #: the provider did not say. Never stored: call_records keeps only what
     #: keypad_flags makes of it.
     key_runs: Optional[tuple] = None
+    #: What was said and done, in order: ('agent' | 'callee', words) or
+    #: ('other', '') for a key press or anything not known. None: the
+    #: provider did not say. Never stored: call_records keeps only
+    #: notice_unconfirmed (r6/actions/voice/menu_notice.py).
+    steps: Optional[tuple] = None
     #: How many tool calls of any kind the same report listed.
     tool_calls_seen: int = 0
     #: How many of those were neither a press nor ending the call.
