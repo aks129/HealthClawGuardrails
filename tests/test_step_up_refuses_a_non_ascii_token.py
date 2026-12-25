@@ -250,6 +250,22 @@ def test_a_non_ascii_token_is_refused_exactly_as_ascii_garbage_is(
         f'{ascii_resp.get_data(as_text=True)!r}')
 
 
+@pytest.mark.parametrize('row_id, expected', [
+    ('actions-review-post', 404), ('actions-review-post-form', 401)])
+def test_the_two_review_post_rows_reach_different_gates(
+        client, tenant_id, step_up_token, row_id, expected):
+    """The rows share a route and a refusal body, so only a VALID write token
+    tells which gate each reaches: the write-token gate lets it through to
+    the 404 for an unknown action, the approval gate refuses it (#1116).
+
+    MUTATION: gate the form-fill POST with _require_step_up -> red."""
+    row = next(r for r in ROWS if r.id == row_id)
+    if row.seed is not None:
+        row.seed(client, tenant_id, step_up_token)
+    assert _call(client, row, tenant_id,
+                 step_up_token).status_code == expected
+
+
 def test_the_refusal_does_not_name_the_encoding(client, tenant_id,
                                                 step_up_token):
     """One refusal path, not two.

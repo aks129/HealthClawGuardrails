@@ -6,6 +6,8 @@ pin the safety contract branch-by-branch (fail loud, never fabricate a
 completed form) plus one full propose -> review -> confirm -> download
 integration path on synthetic data with the allergy attestation satisfied.
 """
+import hashlib
+import hmac
 import json
 
 from models import db
@@ -175,9 +177,16 @@ def test_execute_happy_path_renders_persists_and_links(app, tenant_id,
 # The answers rendered are the answers reviewed (#1163)
 # ---------------------------------------------------------------------------
 
-def _not_rendered(result):
+#: The two reasons. No digest shows only that none was recorded; only a
+#: mismatch shows the answers are not the reviewed ones.
+NO_RECORD = 'there is no record of which answers were reviewed'
+NOT_THE_REVIEWED = 'the answers on file are not the ones that were reviewed'
+
+
+def _not_rendered(result, reason=NOT_THE_REVIEWED):
     assert result.status == 'needs_review', (result.status, result.outcome)
     assert result.provider_ref is None
+    assert result.outcome['reason'].startswith(reason), result.outcome
 
 
 def test_a_response_rewritten_after_review_is_not_rendered(
@@ -205,17 +214,52 @@ def test_a_planted_response_id_without_a_digest_is_not_rendered(
         qr_id = _persist_qr(tenant_id, _reviewed_qr())
         _not_rendered(FormFillExecutor().execute(_action(
             tenant_id, {'questionnaire': 'healthclaw-intake', 'body': 'x',
-                        'reviewed_qr_id': qr_id})))
+                        'reviewed_qr_id': qr_id})), NO_RECORD)
         _not_rendered(FormFillExecutor().execute(_action(
             tenant_id, {'questionnaire': 'healthclaw-intake', 'body': 'x',
                         'reviewed_qr_id': qr_id,
                         'reviewed_qr_digest': 'f' * 64})))
 
 
+def test_a_digest_made_without_the_key_is_not_rendered(
+        app, tenant_id, monkeypatch):
+    """Everything the digest covers is readable or guessable; the key is
+    what a caller lacks.
+
+    MUTATION: make reviewed_answers_digest a plain sha256 of its message
+    -> red."""
+    from r6.actions.confirmations import reviewed_answers_digest
+    monkeypatch.setenv('PUBLIC_BASE_URL', BASE_URL)
+    with app.app_context():
+        qr_id = _persist_qr(tenant_id, _reviewed_qr())
+        action = _reviewed_action(tenant_id, qr_id)
+        stored = db.session.get(
+            R6Resource, (tenant_id, 'QuestionnaireResponse', qr_id))
+        message = ('reviewed-answers:' + action.id + ':' + json.dumps(
+            json.loads(stored.resource_json), sort_keys=True,
+            separators=(',', ':'), ensure_ascii=False)).encode('utf-8')
+        # The message is the one the real digest is made over, so only the
+        # key separates the forgeries below from it.
+        from r6.actions import confirmations
+        assert reviewed_answers_digest(
+            action.id, stored.resource_json) == hmac.new(
+                confirmations._digest_key(), message,
+                hashlib.sha256).hexdigest()
+        for forged in (hashlib.sha256(message).hexdigest(),
+                       hmac.new(b'another-key', message,
+                                hashlib.sha256).hexdigest()):
+            _not_rendered(FormFillExecutor().execute(_action(
+                tenant_id, dict(action.payload, reviewed_qr_digest=forged))))
+        # Positive control: the real digest renders.
+        assert FormFillExecutor().execute(action).status == 'completed'
+
+
 def test_another_actions_digest_does_not_carry_over(
         app, tenant_id, monkeypatch):
     """The digest names the action, so a real review's id and digest copied
-    into a second action's payload do not render there."""
+    into a second action's payload do not render there.
+
+    MUTATION: drop the action id from the digest's message -> red."""
     monkeypatch.setenv('PUBLIC_BASE_URL', BASE_URL)
     with app.app_context():
         qr_id = _persist_qr(tenant_id, _reviewed_qr())

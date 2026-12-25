@@ -105,6 +105,7 @@ def _require(cond, msg):
 
 def test_a_write_token_cannot_submit_attested_answers(
         client, app, tenant_headers, auth_headers, tenant_id):
+    """MUTATION: gate the form-fill POST with _require_step_up -> red."""
     _seed(app, tenant_id, [PATIENT])
     action_id = _staged_form_fill(client, tenant_headers, auth_headers)
     # Reach proof: a form-fill action awaiting review, with no answers and

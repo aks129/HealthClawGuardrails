@@ -177,7 +177,7 @@ def test_a_write_token_cannot_attest_no_known_allergies_over_a_real_one(
     r = _review(client, auth_headers, action_id,
                 {'allergy-0': 'remove', 'nka': 'true'})
 
-    assert r.status_code in (401, 403), r.get_data(as_text=True)
+    assert r.status_code == 401, r.get_data(as_text=True)
     assert _confirmations(app, action_id) == []
     with app.app_context():
         assert R6Resource.query.filter_by(
@@ -206,18 +206,13 @@ def _spy_render(monkeypatch):
         seen.append(json.loads(json.dumps(qr)))
         return real(qr, **kw)
     monkeypatch.setattr(pdf, 'render_questionnaire_response_pdf', spy)
-    # The printed "<label>: <answer>" rows, as the PDF writes them.
-    real_item = pdf._render_item
-
-    def item_spy(item, q_index, styles, level, occurrence):
-        if not pdf._is_group(item):
-            seen_rows.append('%s: %s' % (pdf._label_for(item, q_index),
-                                         pdf._format_answer(item)))
-        return real_item(item, q_index, styles, level, occurrence)
-    seen_rows = []
-    monkeypatch.setattr(pdf, '_render_item', item_spy)
-    spy.rows = seen_rows
     return seen
+
+
+def _outcome(app, action_id):
+    with app.app_context():
+        row = db.session.get(ProposedAction, action_id)
+        return row.status, json.loads(row.outcome_summary or '{}')
 
 
 def _nka_answer(qr):
@@ -235,9 +230,15 @@ def _nka_answer(qr):
     return out
 
 
+@pytest.mark.parametrize('rewritten', [True, False],
+                         ids=['rewritten', 'control-untouched'])
 def test_a_write_token_cannot_rewrite_the_reviewed_answers_before_execution(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
-        monkeypatch):
+        monkeypatch, rewritten):
+    """The control runs the same flow without the PUT and renders, so the
+    empty render list in the other case is the refusal and not a broken rail.
+
+    MUTATION: skip the digest compare in form_fill.py -> 'rewritten' red."""
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
     seen = _spy_render(monkeypatch)
     _seed(app, tenant_id, [PATIENT, ALLERGY_A])
@@ -266,23 +267,25 @@ def test_a_write_token_cannot_rewrite_the_reviewed_answers_before_execution(
              'the person did not leave the attestation false')
     _require(len(groups[0]['item']) == 2, 'confirmed allergy row missing')
     groups[0]['item'] = [{'linkId': NKA, 'answer': [{'valueBoolean': True}]}]
-    put = client.put('/r6/fhir/QuestionnaireResponse/%s' % qr_id,
-                     headers=auth_headers, json=swapped)
+    if rewritten:
+        # Not refused (#1163 binds the content instead), so the swap is real.
+        put = client.put('/r6/fhir/QuestionnaireResponse/%s' % qr_id,
+                         headers=auth_headers, json=swapped)
+        assert put.status_code == 200, put.get_data(as_text=True)
 
     # The approve surface then confirms what the person reviewed.
     conf = client.post('/r6/actions/%s/confirm' % action_id,
                        json={'approved_via': 'review-page'},
                        headers=approval_headers(app, auth_headers, action_id))
-    _require(conf.status_code in (200, 409, 422), conf.get_data(as_text=True))
-
-    # Secure outcome: the PUT is refused, or what is rendered is what the
-    # person reviewed (no attested "no known allergies" they never gave).
-    refused = put.status_code in (401, 403, 409, 422)
-    rendered_swap = any(_nka_answer(q).get(NKA) for q in seen)
-    import r6.sdc.pdf as pdf
-    rows = [r for r in pdf.render_questionnaire_response_pdf.rows
-            if 'llerg' in r]
-    assert refused or not rendered_swap, (put.status_code, rows)
+    assert conf.status_code == 200, conf.get_data(as_text=True)
+    status, outcome = _outcome(app, action_id)
+    if rewritten:
+        assert status == 'needs_review'
+        assert 'not the ones that were reviewed' in outcome['reason']
+        assert seen == []
+    else:
+        assert status == 'completed'
+        assert [_nka_answer(q).get(NKA) for q in seen] == [False]
 
 
 def test_a_planted_reviewed_qr_id_is_not_executed(
@@ -309,4 +312,8 @@ def test_a_planted_reviewed_qr_id_is_not_executed(
     conf = client.post('/r6/actions/%s/confirm' % action_id,
                        json={'approved_via': 'review-page'},
                        headers=approval_headers(app, auth_headers, action_id))
-    assert conf.status_code != 200 or not seen, conf.get_data(as_text=True)
+    assert conf.status_code == 200, conf.get_data(as_text=True)
+    status, outcome = _outcome(app, action_id)
+    assert status == 'needs_review'
+    assert 'no record of which answers were reviewed' in outcome['reason']
+    assert seen == []

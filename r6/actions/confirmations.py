@@ -80,8 +80,9 @@ def reviewed_answers_digest(action_id, resource_json):
     the answers themselves. The review route stores this digest in the
     payload before it is sealed, so the confirmation and the approval
     credential cover it, and the executor recomputes it from the row before
-    rendering. Keyed with the confirmation key, so it cannot be planted at
-    propose. The action id is inside it, so another action's digest does not
+    rendering. Keyed with the confirmation key, so knowing the stored
+    response and the action id is not enough to compute it. The action id is
+    inside it, so another action's digest does not
     carry over.
     """
     canonical = json.dumps(json.loads(resource_json), sort_keys=True,
