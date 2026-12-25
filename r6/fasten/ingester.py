@@ -340,7 +340,8 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                 patients = refuse_reused_ids(
                     tenant_id, _export_patients(export), 'fasten')
                 logger.info('Fasten job %s: compared %d Patient(s) before '
-                            'storing', task_id, patients)
+                            'storing; temporary directory %s', task_id,
+                            patients, tempfile.gettempdir())
                 export.seek(0)
 
                 for raw_line in export:

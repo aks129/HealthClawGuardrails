@@ -189,6 +189,8 @@ def test_the_refusal_is_audited_without_health_details(
     failures = [a for a in audits(tenant_id) if a.outcome == 'failure']
     assert len(failures) == 1
     assert REFUSED_CODE in failures[0].detail
+    if way in (by_portal, by_connected_app):  # the two that log a refusal
+        assert REFUSED_CODE in caplog.text
     said = failures[0].detail + caplog.text + REFUSED_MESSAGE
     for private in ('Testa', 'Ann', 'Sample', 'Ben', '1950', '1988'):
         assert private not in said
@@ -340,6 +342,44 @@ def test_an_id_that_is_never_stored_cannot_clash(
     resources = [{**ANN, 'id': bad}, {**BEN, 'id': bad}, reading('a')]
     assert way(client, tenant_id, resources, monkeypatch) is False
     assert set(rows(tenant_id)) == {('Patient', 'True'), ('Observation', 'a')}
+
+
+@every_way
+def test_each_patient_is_compared_with_the_one_before_it(
+        client, tenant_id, monkeypatch, told, way):
+    """The third agrees with the first and not with the second, which is what
+    the write would find stored by then.
+
+    MUTATION: compare with the first one instead -> red, records are kept."""
+    third = person('1950')
+    assert same_person_refresh(ANN, 'fasten', third, 'fasten') is True
+    resources = [ANN, *(reading(f'a-{n}') for n in range(25)),
+                 person('1950-03-04', 'Zed', 'New'),
+                 *(reading(f'b-{n}') for n in range(25)), third]
+    assert way(client, tenant_id, resources, monkeypatch) is True
+    assert rows(tenant_id) == {}
+    assert told == ([REFUSED_MESSAGE] if way is by_portal else [])
+
+
+def test_a_finished_import_counts_only_what_it_stored(
+        client, tenant_id, monkeypatch, told):
+    real = ingester._ingest_one
+
+    def ingest_one(resource, *a, **k):
+        if resource['id'] == 'bad':
+            raise RuntimeError
+        return real(resource, *a, **k)
+    monkeypatch.setattr(ingester, '_ingest_one', ingest_one)
+    records = [*(reading(f'a-{n}') for n in range(9)), reading('bad'),
+               *(reading(f'b-{n}') for n in range(5))]
+    assert by_portal(client, tenant_id, records, monkeypatch) is False
+    assert len(rows(tenant_id)) == 5
+    assert FastenJob.query.filter_by(
+        tenant_id=tenant_id).one().ingested_resources == 5
+    done = [a.detail for a in audits(tenant_id)
+            if a.event_type == 'fasten_import_complete']
+    assert len(done) == 1 and 'ingested=5 ' in done[0]
+    assert '5 resources ingested' in told[0]
 
 
 def test_records_lost_with_a_failed_one_are_not_counted_as_kept(

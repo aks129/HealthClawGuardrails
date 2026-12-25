@@ -4,7 +4,7 @@ A row is keyed by (tenant, type, id), and a Patient id is unique only inside
 the system that issued it. Small FHIR servers and hand-made files use ids like
 "1", so two people can arrive with the same one. Overwriting the first with
 the second leaves both people's readings pointing at one Patient, so an import
-that would do it is refused whole.
+that would do it is refused, and nothing it has not yet committed is kept.
 
 The recorded channel (`R6Resource.source`) is unknown on older rows and is the
 same for two portals or two connected apps, so the people are compared too.
@@ -120,7 +120,10 @@ def refuse_reused_ids(tenant_id, resources, source):
             id=patient_id).first()
         if row is not None:
             refuse_reused_id(row, patient, source)
-        first = seen.setdefault(patient_id, patient)
-        if not same_person_refresh(first, source, patient, source):
+        # With the one before it, not the first: that is what the write meets.
+        previous = seen.get(patient_id)
+        if previous is not None and not same_person_refresh(
+                previous, source, patient, source):
             raise ReusedPatientId()
+        seen[patient_id] = patient
     return compared

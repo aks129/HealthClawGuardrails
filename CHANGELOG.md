@@ -19,6 +19,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   `failed` with that reason. A portal export is now downloaded whole, into a temporary
   file, before any of it is stored, so a download that breaks off keeps
   nothing.
+- Portal imports: records lost because another entry in their batch failed
+  are no longer counted as ingested in the job, its audit entry and the
+  message to the person.
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)
