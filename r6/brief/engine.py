@@ -538,10 +538,11 @@ def _earlier_onset(mine: str, theirs: str) -> bool:
 
 def _first_of_each(conditions: list[tuple[dict, str]]
                    ) -> list[tuple[dict, str]]:
-    """One entry per condition: entries whose full set of real codings
-    (`_identity`) and clinical status match are one problem written down
-    more than once (visit brief, 2026-10-26, item 1: one condition listed
-    three times).
+    """One entry per condition: entries with the same full set of real
+    codings (`_identity`) are one problem written down more than once when
+    they give the same current status, or when none of them says if it is
+    current (visit brief, 2026-10-26, item 1: one condition listed three
+    times).
 
     The EARLIEST onset stands for them: "Active since" the first time it was
     recorded is the date a clinician wants (#1038 ruling). Only an exact key
@@ -550,7 +551,8 @@ def _first_of_each(conditions: list[tuple[dict, str]]
 
     An entry that does not say whether the condition is current gives way to
     one that says it is, and lends it no date: the condition is listed once,
-    as current.
+    as current. When none says so and we could not read one of them, the
+    entry kept says we could not read it all, whichever came first.
     """
     kept: list[tuple[dict, str]] = []
     slot: dict[tuple, int] = {}
@@ -564,8 +566,12 @@ def _first_of_each(conditions: list[tuple[dict, str]]
             slot[key] = len(kept)
             kept.append((c, status))
             continue
-        if _earlier_onset(_onset_key(c), _onset_key(kept[slot[key]][0])):
-            kept[slot[key]] = (c, status)
+        first, first_status = kept[slot[key]]
+        if _earlier_onset(_onset_key(c), _onset_key(first)):
+            first = c
+        # "" is a status we could not read; only it and "unknown" can differ
+        # here.
+        kept[slot[key]] = (first, status if status == first_status else "")
     current = {ident for status, ident in slot if status}
     return [(c, status) for c, status in kept
             if status in _ACTIVE_CONDITION_STATUSES
@@ -594,8 +600,9 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
     active = []
     for c in conditions:
         clinical = c.get("clinicalStatus")
-        # The first code FHIR defines, so an unrecognised one listed before
-        # it hides nothing. When there is none, "unknown" if it says so.
+        # The first current or past status, so an unrecognised code listed
+        # before it hides nothing. When there is none, "unknown" if it says
+        # so.
         said = codes(clinical)
         status = next((s for s in said if s in _ACTIVE_CONDITION_STATUSES
                        or s in _PAST_CONDITION_STATUSES),
@@ -702,9 +709,10 @@ def build_labs(observations: list[dict],
 
     A result we can name and show takes a place before one we cannot, however
     much older it is; the ten then read newest first. Vitals can take a place
-    but are not counted in the last row, which is about labs. A lab with no value element, or a null one, is left off; an
-    empty or unreadable coded value keeps its row. `voice` words the rows
-    about the sample person on made-up records."""
+    but are not counted in the last row, which is about labs. A lab with no
+    value element, or a null one, is left off; an empty or unreadable coded
+    value keeps its row. `voice` words the rows about the sample person on
+    made-up records."""
 
     def _sort_key(obs: dict) -> str:
         return (

@@ -12,6 +12,8 @@ import pytest
 
 from r6.voice import SAMPLE
 from r6.brief.engine import (
+    CONDITION_NOT_STATED,
+    CONDITION_UNCLEAR,
     DOSE_NOT_LISTED,
     build_labs,
     build_medications,
@@ -342,10 +344,27 @@ def test_an_unrecognised_status_code_does_not_hide_one_we_know():
     assert (row.source_id, row.value) == ("c-1", "Active")
 
 
-def test_one_condition_with_odd_statuses_is_listed_once():
-    assert len(build_problems([
-        _condition(clinicalStatus=_status("Active")),
-        _condition(id="c-2", clinicalStatus=_status("unknown"))])) == 1
+@pytest.mark.parametrize("odd,other,value", [
+    ("Active", "unknown", CONDITION_UNCLEAR),
+    ("Active", "Active", CONDITION_UNCLEAR),
+    ("unknown", "unknown", CONDITION_NOT_STATED)])
+@pytest.mark.parametrize("dates", [
+    (None, None), ("2019-01-01", "2021-01-01"), ("2021-01-01", "2019-01-01")])
+def test_one_condition_with_odd_statuses_is_listed_once(
+        odd, other, value, dates):
+    """When we could not read one of them, the row says so, in either order
+    and whichever is older. MUTATION: say what the entry kept says, or what
+    the last one says -> red."""
+    rows = [_condition(id="c-1", clinicalStatus=_status(odd),
+                       onsetDateTime=dates[0]),
+            _condition(id="c-2", clinicalStatus=_status(other),
+                       onsetDateTime=dates[1])]
+    earliest = "c-2" if dates[1] == "2019-01-01" else "c-1"
+    for records in (rows, rows[::-1]):
+        [row] = build_problems(records)
+        assert row.value == value
+        if dates[0]:
+            assert row.source_id == earliest
 
 
 @pytest.mark.parametrize("odd", [
