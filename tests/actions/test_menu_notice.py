@@ -92,6 +92,8 @@ def _flag(turns, reason='agent_hangup'):
     # No key press and no menu: the opening line was the person's to hear.
     [PERSON, OPEN, ASK, END], [OPEN, PERSON, ASK],
     [PERSON, OPEN, dict(END, type=None)],
+    # A tool's answer is not a sign of a menu.
+    [PERSON, OPEN, RESULT, ASK],
 ])
 def test_a_report_with_the_notice_in_time_is_not_flagged(app, turns):
     assert _flag(turns) is False
