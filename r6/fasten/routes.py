@@ -162,17 +162,7 @@ def _handle_export_success(payload: dict) -> None:
     # for this one connection (security review of #904, F2). Acknowledged
     # and dropped, so Fasten stops redelivering.
     if tenant_closed(conn.tenant_id) or conn.connection_status == 'revoked':
-        add_audit_event(
-            event_type='fasten_import_refused',
-            agent_id='fasten-connect',
-            tenant_id=conn.tenant_id,
-            outcome='failure',
-            # task_id is not type-checked yet here; only a string id
-            # reaches the audit row, never a payload object.
-            detail=('job=' + (task_id[:64] if isinstance(task_id, str)
-                              else '<invalid>') + ' connection revoked'),
-        )
-        db.session.commit()
+        _refuse_import(conn.tenant_id, task_id, 'connection revoked')
         return
 
     # Idempotency with recovery. An event with links skips a COMPLETED job,
@@ -182,6 +172,9 @@ def _handle_export_success(payload: dict) -> None:
     # stuck forever. An empty event finishes only a pending job with no stored
     # links (the boot reaper leaves those), and no other existing job.
     existing = FastenJob.query.filter_by(task_id=task_id).first()
+    if existing and _of_another_connection(existing, org_connection_id, conn):
+        _refuse_import(conn.tenant_id, task_id, 'other connection')
+        return
     if existing:
         if empty and not (existing.status == 'pending'
                           and not existing.download_links_json):
@@ -219,6 +212,35 @@ def _handle_export_success(payload: dict) -> None:
     db.session.commit()
 
     _launch_ingest(job.id, download_links, conn.tenant_id, task_id)
+
+
+def _of_another_connection(job, org_connection_id, conn) -> bool:
+    """True when an event's connection is not the one this job was made for.
+
+    The job is found by task_id alone. Acting on it anyway would import into
+    one tenant while finishing, or failing, another tenant's job (#1326).
+    `conn` is None when the event names no registered connection. An event
+    that names no connection at all has nothing to compare.
+    """
+    if conn is not None and job.tenant_id != conn.tenant_id:
+        return True
+    return bool(org_connection_id) \
+        and job.org_connection_id != org_connection_id
+
+
+def _refuse_import(tenant_id, task_id, reason) -> None:
+    """Record that an event was refused, and nothing else."""
+    add_audit_event(
+        event_type='fasten_import_refused',
+        agent_id='fasten-connect',
+        tenant_id=tenant_id,
+        outcome='failure',
+        # task_id may not be type-checked yet; only a string id reaches the
+        # audit row, never a payload object.
+        detail=('job=' + (task_id[:64] if isinstance(task_id, str)
+                          else '<invalid>') + f' {reason}'),
+    )
+    db.session.commit()
 
 
 def _is_empty_export(payload: dict) -> bool:
@@ -356,6 +378,9 @@ def _handle_export_failed(payload: dict) -> None:
             # A concurrent delivery inserted it first: use that row.
             db.session.rollback()
             job = FastenJob.query.filter_by(task_id=task_id).first()
+    if job and _of_another_connection(job, org_connection_id, conn):
+        _refuse_import(tenant_id, task_id, 'other connection')
+        return
     if job:
         job.status = 'failed'
         job.failure_reason = failure_reason

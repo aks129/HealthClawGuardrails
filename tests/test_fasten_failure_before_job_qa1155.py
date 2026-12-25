@@ -310,11 +310,6 @@ def test_a_closed_tenant_gets_no_failed_row_and_no_ingest(client):
     assert _rows('task-qa1155-g') == []
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'Pre-existing, not introduced by #1155: the failure handler finds the '
-    'job by task_id alone, so a failure naming connection A with a task id '
-    'of tenant B flips B\'s job and audits it under A (#1156). Goes green '
-    'when the lookup also matches org_connection_id.'))
 def test_a_failure_on_one_connection_leaves_another_tenants_job_alone(
         client):
     _connection('qa1155-h1', 'oc-qa1155-h1')
