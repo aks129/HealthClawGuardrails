@@ -1,4 +1,5 @@
-"""The person's read of what was said on a delegated call.
+"""The read of what was said on a delegated call, for the client to show
+the person.
 
 Every record is written by the signed webhook through the fake adapter, and
 every credential comes from the real mint route unless a test says it forges
@@ -6,7 +7,7 @@ one. Callee speech is SENTINEL or an injection attempt; all of it is made up.
 
 The mutation each test catches, run on a committed tree with
 PYTHONDONTWRITEBYTECODE=1, each replacement asserted to apply once. The
-number is how many mutations the line stands for, 45 in all:
+number is how many mutations the line stands for, 46 in all:
   3 drop the gate, its audience, or its write scope -> ..._any_other_token_is_refused
   1 drop the operation binding             -> ..._credential_for_another_call_is_refused
   1 never spend the credential             -> ..._credential_reads_once
@@ -30,7 +31,7 @@ number is how many mutations the line stands for, 45 in all:
   1 forget the window of a waiting action  -> ..._expired_waiting_action_gets_no_...
   1 read a call that can still be approved -> ..._call_that_can_still_be_approved_...
   1 add an edge back to awaiting           -> ..._no_action_returns_to_awaiting_...
-  4 write the status outside state.py     -> ..._only_the_state_machine_writes_...
+  5 write the status outside state.py     -> ..._only_the_state_machine_writes_...
   1 confirm from any state                 -> ..._reading_credential_never_approves...
   1 relabel an aware time as UTC           -> ..._an_aware_time_is_converted
   1 key the rate limit by address          -> ..._read_counts_against_its_own_tenant
@@ -345,14 +346,20 @@ def _status_writes(tree):
 
 
 def test_only_the_state_machine_writes_an_actions_status():
-    """The table above binds only writers that go through it. Covers the
-    action modules and any other that names the model or its table; a column
-    name built at run time would pass."""
+    """The table above binds only writers that go through it. Reads
+    every tracked Python file outside tests/, migrations included, that is in
+    r6/actions/ or names the model or its table. Two things would pass: a
+    file elsewhere that is handed an action and names neither, and a column
+    name built at run time."""
     root = pathlib.Path(__file__).resolve().parents[2]
+    listed = subprocess.run(['git', 'ls-files', '-z', '*.py'], cwd=root,
+                            check=True, capture_output=True, text=True).stdout
     found = set()
-    for path in [root / 'main.py', *(root / 'r6').rglob('*.py'),
-                 *(root / 'scripts').rglob('*.py')]:
-        text, name = path.read_text(), str(path.relative_to(root))
+    for name in listed.split('\0'):
+        if (not name or name.startswith('tests/')
+                or not (root / name).is_file()):
+            continue
+        text = (root / name).read_text()
         if (name.startswith('r6/actions/')
                 or re.search('ProposedAction|proposed_actions', text)):
             found |= {(name, w) for w in _status_writes(ast.parse(text))}

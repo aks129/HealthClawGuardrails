@@ -244,7 +244,7 @@ Read from the code on `main` at `4cb3771`, not from the docs describing it.
 |---|---|---|---|
 | propose | `POST /r6/actions/propose` (`routes.py:318`) | write step-up (tenant header only until #1001) | 201, `proposed` |
 | commit | `POST /r6/actions/<id>/commit` (`routes.py:369`) | write step-up | **202, `awaiting_confirmation`** — nothing executes |
-| mint | `POST /r6/actions/<id>/approval-token` (`routes.py:630`) | `X-Internal-Secret` | 403 without it, for public tenants too. Also mints for a delegated call that has ended, for the person's read of its transcript, with no approval window: such a credential can approve nothing, because no action returns to `awaiting_confirmation` |
+| mint | `POST /r6/actions/<id>/approval-token` (`routes.py:630`) | `X-Internal-Secret` | 403 without it, for public tenants too. Also mints for a delegated call that has ended, for the read of its transcript, with no approval window: such a credential can approve nothing, because no action returns to `awaiting_confirmation` |
 | approve | `POST /r6/actions/<id>/confirm` (`routes.py:462`) | audience + operation + nonce | the only place an executor runs |
 
 Against §2.2 the engine side already satisfies H1, H3 and H4. **H6 it does

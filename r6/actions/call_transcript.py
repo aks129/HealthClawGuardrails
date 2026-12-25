@@ -1,4 +1,5 @@
-"""The person's read of what was said on a delegated call.
+"""The read of what was said on a delegated call, for the client to show
+the person.
 
 GET /r6/actions/<id>/transcript serves the words themselves. They are callee
 speech: untrusted input that may be written to steer a model, so no model may
