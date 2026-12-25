@@ -172,6 +172,15 @@ def test_no_cadence_is_claimed_that_the_rule_does_not_have():
             f"months, which the rule does not use (it uses {sorted(allowed)})")
 
 
+def test_the_rules_that_say_due_are_the_ones_listed():
+    """MUTATION: drop `unread_evidence` from a rule, or leave a rule out of
+    the list -> red."""
+    text = REGISTER.read_text(encoding="utf-8")
+    bullet = text.split('- The rules that still say "due"')[1].split("Their")[0]
+    assert set(re.findall(r"`([^`]+)`", bullet)) == {
+        r["id"] for r in CARE_GAP_RULES if not r.get("unread_evidence")}
+
+
 def test_every_code_that_closes_a_gap_is_listed_against_its_own_rule():
     """The column a reviewer checks hardest: what actually counts as done.
 

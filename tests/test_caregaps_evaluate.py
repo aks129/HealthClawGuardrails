@@ -23,8 +23,10 @@ def _obs(loinc, date):
 
 
 def test_every_rule_has_a_cited_source():
+    """MUTATION: misspell a rule's `source` or `code_source` -> red."""
     for r in CARE_GAP_RULES:
         assert r.get("source") in REFERENCES, r.get("id")
+        assert r["satisfied_by"].get("code_source") in (None, *REFERENCES)
 
 
 def test_core_rules_present():
@@ -146,9 +148,8 @@ def test_a_rule_with_no_blind_spot_still_reports_a_real_gap():
     Blood pressure and cholesterol have no kind of evidence we know we do not
     read, so they still say "due" when nothing is found. (A result under a
     clinic's own code is a limit every rule shares; the register says so.)
-    If this goes
-    indeterminate too, the guard above has been over-applied and the report
-    has stopped being useful.
+    If this goes indeterminate too, the guard above has been over-applied and
+    the report has stopped being useful.
 
     MUTATION: return indeterminate for every unsatisfied rule -> red.
     """

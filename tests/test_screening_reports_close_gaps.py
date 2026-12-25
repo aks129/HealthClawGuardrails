@@ -111,12 +111,16 @@ def test_text_is_never_read_as_a_code(rule, code):
     assert _evaluate(rule, named)["status"] == "indeterminate"
 
 
-def test_the_finding_is_never_repeated():
-    """A report proves the test was done, never what it found.
-    MUTATION: put the report's `conclusion` in the row's note -> red."""
-    got = _evaluate("mammography", _doc(
-        "DiagnosticReport", "24606-6", conclusion="CANARY-FINDING",
-        conclusionCode=[{"text": "CANARY-CODE"}]))
+@pytest.mark.parametrize("rtype, finding", [
+    ("DiagnosticReport", {"conclusion": "CANARY-FINDING",
+                          "conclusionCode": [{"text": "CANARY-CODE"}]}),
+    ("Observation", {"valueString": "CANARY-FINDING",
+                     "interpretation": [{"text": "CANARY-CODE"}]}),
+])
+def test_the_finding_is_never_repeated(rtype, finding):
+    """A report or result proves the test was done, never what it found.
+    MUTATION: put `conclusion`, or `valueString`, in the note -> red."""
+    got = _evaluate("mammography", _doc(rtype, "24606-6", **finding))
     summary = build_consumer_summary([got])
     assert "CANARY" not in json.dumps([got, summary])
     assert "not what it showed" in summary["lines"][0]["message"]
