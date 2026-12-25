@@ -607,9 +607,10 @@ def test_the_screening_line_reads_as_sentences():
     cervical = next(line for line in lines
                     if line["rule_id"] == "cervical-screening")
     assert cervical["message"] == (
-        "You may be due for a cervical cancer screening (Pap test, every 3 "
-        "years). We didn't find one in your records. You may already have "
-        "had it elsewhere, so check with your doctor.")
+        "We could not check whether you are due for a cervical cancer "
+        "screening (Pap test, every 3 years). We don't read Pap results with "
+        "no standard code (or any HPV test) yet, so we can't tell whether "
+        "this is up to date. Ask your doctor about it.")
     for line in lines:
         assert "clinician" not in line["message"]
         assert " — " not in line["message"]

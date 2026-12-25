@@ -136,10 +136,10 @@ telling them to raise it with their clinician (#425, #428, #436).
 | Population | **Female**, ages 21–65 |
 | Cadence | Every 36 months |
 | Source | `uspstf`. Guideline year: **not encoded** |
-| What closes the gap | `Procedure` with code `88175`, `88164` or `88142` |
-| What is NOT read | Which test was done. The 36-month interval is applied to any match, so cytology and co-testing are not distinguished, and hysterectomy history is not read at all |
+| What closes the gap | A `Procedure`, `DiagnosticReport` or `Observation` with code `88175`, `88164` or `88142`, or one of the LOINC codes in the NLM value set "Pap Test" (`vsac-pap`): `10524-7`, `18500-9`, `19762-4`, `19764-0`, `19765-7`, `19766-5`, `19774-9`, `33717-0`, `47527-7`, `47528-5` |
+| What is NOT read | **Pap results with no standard code (or any HPV test)**, so a test filed under a clinic's own code is not seen. What the result showed. Which test was done. The 36-month interval is applied to any match, so cytology and co-testing are not distinguished, and hysterectomy history is not read at all |
 | Related eCQM | CMS124 (related, not implemented) |
-| Status | released |
+| Status | **indeterminate by design when none is found** — awaiting clinician initial: reports and results now count, and the rule no longer says "due" |
 
 ---
 
@@ -150,10 +150,10 @@ telling them to raise it with their clinician (#425, #428, #436).
 | Population | **Female**, ages 40–74 |
 | Cadence | Every 24 months |
 | Source | `uspstf`. Guideline year: **not encoded** |
-| What closes the gap | `Procedure` with code `77067`, `77066` or `77065` |
-| What is NOT read | Personal or family history, prior abnormal results, or breast density — none of which the rule reads, so the interval does not shorten for anyone |
+| What closes the gap | A `Procedure`, `DiagnosticReport` or `Observation` with code `77067`, `77066` or `77065`, or one of these LOINC codes from the NLM value set "Mammography" (`vsac-mammography`): `24605-8`, `24606-6`, `26175-0`, `26176-8`, `26177-6`, `26346-7`, `26347-5`, `26348-3`, `36319-2`, `36625-2`, `36626-0`, `36627-8`, `37774-7`, `39152-4`, `39153-2`, `39154-0`, `42168-5`, `42169-3`, `42174-3`, `46339-8`, `46342-2`, `46350-5`, `46354-7`, `46355-4`, `46356-2`, `48475-8`, `48492-3`, `69150-1`, `69259-0`, `72137-3`, `72138-1`, `72139-9`, `72140-7`, `72141-5`, `72142-3`, `86462-9`, `86463-7`, `91517-3`, `91518-1`, `91519-9`, `91520-7`, `91521-5`, `91522-3`. A one-sided or diagnostic study counts, as the CPT codes already did |
+| What is NOT read | **mammogram reports with no standard code**, so one filed under a clinic's own code is not seen. The value set's codes for part of a study (spot, magnified, limited or single views, wire placement). What the report found. Personal or family history, prior abnormal results, or breast density — none of which the rule reads, so the interval does not shorten for anyone |
 | Related eCQM | CMS125 (related, not implemented) |
-| Status | released |
+| Status | **indeterminate by design when none is found** — awaiting clinician initial: reports and results now count, and the rule no longer says "due" |
 
 ---
 
@@ -205,9 +205,13 @@ what a verdict above means.
 
 - An `Immunization` closes a gap only when its `status` is `completed`:
   `not-done` and `entered-in-error` never do (#880).
+- For `cervical-screening` and `mammography`, a `DiagnosticReport` or
+  `Observation` closes the gap only when its `status` is `final`, `amended`,
+  `corrected` or `appended` and it carries no `dataAbsentReason`. It proves
+  the test was done, never what it found.
 - The `status` of every other closing record is **never checked**. A
-  `Procedure` or `Observation` marked `entered-in-error` closes the gap. This
-  applies to the six rules other than `flu-immunization`.
+  `Procedure` marked `entered-in-error` closes the gap, and so does an
+  `Observation` for the blood pressure, cholesterol and A1c rules.
 - Soft-deleted records are excluded (#422).
 
 **Whose record it is** — **awaiting clinician initial** (changed in #880)
@@ -275,7 +279,7 @@ what a verdict above means.
 2. **`diabetes-a1c` is patient-visible and has never been clinically
    reviewed** (#389, PRD 5 §3).
 3. **Resource `status` is ignored on every closing record except an
-   `Immunization`**, so an `entered-in-error` result or procedure can report a
+   `Immunization` and the reports named above**, so an `entered-in-error` result or procedure can report a
    patient as up to date.
 4. **`diabetes-a1c` decides before it knows the patient's age.** The diagnosis
    gate precedes the age gate, so an unknown date of birth yields

@@ -143,8 +143,8 @@ def test_colorectal_with_no_procedure_does_not_claim_the_patient_is_due():
 def test_a_rule_with_no_blind_spot_still_reports_a_real_gap():
     """The disclosure must not become a blanket refusal to answer.
 
-    Mammography reads the evidence that satisfies it, so an absent record
-    means absent, and "due" is the honest answer. If this ever goes
+    Blood pressure and cholesterol read the evidence that satisfies them, so
+    an absent record means absent, and "due" is the honest answer. If this goes
     indeterminate too, the guard above has been over-applied and the report
     has stopped being useful.
 
@@ -152,7 +152,7 @@ def test_a_rule_with_no_blind_spot_still_reports_a_real_gap():
     """
     res = {r["rule_id"]: r for r in evaluate_care_gaps(
         _patient(birth="1968-05-01", gender="female"), as_of="2026-07-01")}
-    assert res["mammography"]["status"] == "due"
+    assert res["lipid-screening"]["status"] == "due"
     assert res["bp-screening"]["status"] == "due"
 
 
