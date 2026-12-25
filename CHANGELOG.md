@@ -7,6 +7,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: an approval counts only for the page the person saw. If their
+  records changed after it was shown, or the submit does not send back the
+  page's `draft_digest`, it answers 422, nothing is recorded, and the person
+  is asked to reload. A client that builds its own submit must copy that field
+  from the page. A name or other detail that is over 64 characters or holds
+  characters the form does not allow is left blank (#1174).
 - Intake form: once a form is being made or is finished, its PDF and the
   answers the person approved cannot be rewritten. A PUT on either answers 403,
   `Bundle/$ingest-context` answers 400, and an import counts the entry as
