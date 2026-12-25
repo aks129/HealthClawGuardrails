@@ -81,7 +81,7 @@ class BriefResult:
     visits: list[BriefField] = field(default_factory=list)
     allergies: list[BriefField] = field(default_factory=list)
     immunizations: list[BriefField] = field(default_factory=list)
-    # What the person is recorded as taking, kept apart from `medications`,
+    # Medicines listed as MedicationStatement, kept apart from `medications`,
     # which lists orders: the same drug may be on both, and merging them by
     # code would hide a dose change
     # (docs/2026-08-05-medicationstatement-support-decision.md).
@@ -394,17 +394,14 @@ def _blood_pressure(obs: dict) -> str:
 
 
 def _medication_display(resource: dict) -> str:
-    """Human-readable medication name from a MedicationRequest or
-    MedicationStatement, by code: R4's medicationCodeableConcept, or
-    `medication.concept` as R5 and R6 write it.
+    """Human-readable medication name from a MedicationRequest, by code.
 
     medicationReference.display is upstream text with no code behind it, so
     it is never shown (#884 QA F3). A reference or a code we cannot name is
     the plain sentence MEDICINE_UNNAMED, as is a request with nothing to
     name it by (#884 G7).
     """
-    cc = (resource.get("medicationCodeableConcept")
-          or as_dict(resource.get("medication")).get("concept"))
+    cc = resource.get("medicationCodeableConcept")
     label = _concept_label(cc)
     if label:
         return label
@@ -618,7 +615,8 @@ def build_medications(medication_requests: list[dict]) -> list[BriefField]:
 
 def _has_ended(statement: dict, as_of: str) -> bool:
     """effectivePeriod.end is before `as_of`, compared at the precision the
-    record gives: an end of "2026" has not passed during 2026."""
+    record gives: an end of "2026" has not passed during 2026. The day is
+    the one written, whatever its time zone, so it can be a day out."""
     end = string_field(statement.get("effectivePeriod"), "end")[:10]
     return bool(end) and end < as_of[:len(end)]
 
@@ -649,8 +647,11 @@ def _statement_state(m: dict) -> str:
 
 def build_medication_statements(statements: list[dict],
                                 as_of: str) -> list[BriefField]:
-    """Medicines the record says the person takes (MedicationStatement),
-    without the ones stopped or already ended on `as_of` (an ISO date)."""
+    """Medicines the record lists for the person (MedicationStatement), and
+    which of them it says are taken, without the ones stopped or already
+    ended on `as_of` (an ISO date). Named by code: R4's
+    medicationCodeableConcept, or `medication.concept` as R5 and R6 write it.
+    """
     out = []
     for m in statements:
         state = _statement_state(m)
@@ -658,7 +659,10 @@ def build_medication_statements(statements: list[dict],
             continue
         taken = "Listed as taken. " if state == "taken" else ""
         out.append(BriefField(
-            label=_medication_display(m),
+            label=_concept_label(
+                m.get("medicationCodeableConcept")
+                or as_dict(m.get("medication")).get("concept"))
+            or MEDICINE_UNNAMED,
             value=taken + DOSE_NOT_LISTED,
             source_type="MedicationStatement",
             source_id=m.get("id", ""),
@@ -708,6 +712,11 @@ def build_allergies(allergies: list[dict]) -> list[BriefField]:
     return [f for _, f in sorted(rows, key=lambda row: row[0])]
 
 
+#: Not "no date": the record may give one in words (occurrenceString),
+#: which are upstream text and never shown.
+DATE_NOT_SHOWN = "Date isn't shown here"
+
+
 def build_immunizations(immunizations: list[dict]) -> list[BriefField]:
     """Shots the record says were given, newest first. Only `completed`: a
     shot refused or entered in error was not given."""
@@ -719,7 +728,7 @@ def build_immunizations(immunizations: list[dict]) -> list[BriefField]:
         date = _date_display(string_field(i, "occurrenceDateTime"))
         out.append(BriefField(
             label=_concept_text(i.get("vaccineCode")),
-            value=f"Given {date}" if date else "Date not listed",
+            value=f"Given {date}" if date else DATE_NOT_SHOWN,
             source_type="Immunization",
             source_id=i.get("id", ""),
         ))

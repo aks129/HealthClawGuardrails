@@ -166,18 +166,15 @@ def test_the_real_care_gap_lines_are_todays(
 
 def test_the_real_caller_reasons_are_todays(
         app, client, tenant_id, tenant_headers):
-    from r6.brief.engine import ALLERGIES_NONE_LISTED
     from r6.caregaps.report import _NOT_EVALUATED_NOTES
     assert _strings(_get(client, tenant_headers)) == [
-        _NOT_EVALUATED_NOTES["no-patient"], "Allergies",
-        ALLERGIES_NONE_LISTED]
+        _NOT_EVALUATED_NOTES["no-patient"]]
 
 
 def test_the_real_demographic_reason_is_todays(
         app, client, tenant_id, tenant_headers):
     _scenario(app, tenant_id, "no-sex")
-    [reason] = [s for s in _strings(_get(client, tenant_headers))
-                if "could not be checked" in s]
+    reason = _strings(_get(client, tenant_headers))[-1]
     assert reason.startswith(
         "1 screening could not be checked because your sex was not recorded "
         "in the records this check can read: ")

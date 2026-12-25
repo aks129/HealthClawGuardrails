@@ -67,7 +67,26 @@ def _field_to_dict(f: BriefField) -> dict:
     }
 
 
-def _brief_to_extension(result: BriefResult) -> list[dict]:
+#: Sections sent only when `?include=` names them (comma-separated), with
+#: the resource type each one reads. A client written before them passes on
+#: every section it gets, and would point a person at a page that does not
+#: show these. Without the parameter the answer is what it was.
+OPTIONAL_SECTIONS = {
+    "allergies": "AllergyIntolerance",
+    "immunizations": "Immunization",
+    "medication-statements": "MedicationStatement",
+}
+
+
+def _included(value: str | None) -> list[str]:
+    """The optional sections asked for, in our order. A name we do not know
+    is ignored, so a newer client still gets its brief."""
+    asked = {name.strip() for name in (value or "").split(",")}
+    return [name for name in OPTIONAL_SECTIONS if name in asked]
+
+
+def _brief_to_extension(result: BriefResult,
+                        included: list[str]) -> list[dict]:
     def _section(name: str, fields: list[BriefField],
                  extra: list[dict] | None = None) -> dict:
         return {
@@ -96,10 +115,8 @@ def _brief_to_extension(result: BriefResult) -> list[dict]:
         _section("lab-trends", result.lab_trends),
         _section("care-gaps", result.care_gaps, care_gap_state),
         _section("visits", result.visits),
-        _section("allergies", result.allergies),
-        _section("immunizations", result.immunizations),
-        _section("medication-statements", result.medication_statements),
-    ]
+    ] + [_section(name, getattr(result, name.replace("-", "_")))
+         for name in included]
 
 
 def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
@@ -237,6 +254,12 @@ def register_brief_routes(blueprint, deps):
 
         care_gap = _care_gap_result(tenant_id, voice)
 
+        included = _included(request.args.get("include"))
+        optional = {
+            name.replace("-", "_"): _resources_for(
+                tenant_id, OPTIONAL_SECTIONS[name])
+            for name in included}
+
         result = generate_brief(
             conditions=conditions,
             medication_requests=medication_requests,
@@ -245,10 +268,7 @@ def register_brief_routes(blueprint, deps):
             care_gap_result=care_gap,
             lab_trends=_lab_trend_lines(tenant_id, voice),
             voice=voice,
-            allergies=_resources_for(tenant_id, "AllergyIntolerance"),
-            immunizations=_resources_for(tenant_id, "Immunization"),
-            medication_statements=_resources_for(
-                tenant_id, "MedicationStatement"),
+            **optional,
         )
 
         resource = {
@@ -266,7 +286,7 @@ def register_brief_routes(blueprint, deps):
                     "display": "Appointment Brief",
                 }]
             },
-            "extension": _brief_to_extension(result),
+            "extension": _brief_to_extension(result, included),
         }
 
         return jsonify(resource)
