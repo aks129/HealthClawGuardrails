@@ -12,10 +12,10 @@ from __future__ import annotations
 
 from r6.runtime_config import is_public_tenant
 
-#: The channels of r6/record_source.py that bring in somebody's records. Not
-#: 'sample', which is made up, and not an untagged row, which is a direct
-#: write or older than the tag.
-IMPORTED = ('fasten', 'upload')
+#: Every channel of r6/record_source.py except 'sample', whose records are made
+#: up: the others bring in somebody's. Nor an untagged row, which is a direct
+#: write, a rewritten record, or older than the tag.
+IMPORTED = ('fasten', 'upload', 'connected-app')
 
 
 def imported_without_patient(tenant_id) -> bool:
@@ -26,9 +26,11 @@ def imported_without_patient(tenant_id) -> bool:
     here. So it is also True while a first import has stored records and not
     yet its Patient, and False again as soon as the Patient lands.
 
-    Records from before the channel tag are known only by a job that counted
-    some. If such a job is retried, its count starts again and this answers
-    False until the retry has stored something.
+    Two kinds of record are known only by a job that counted some: those from
+    before the channel tag, and those rewritten since, because a rewrite
+    clears the tag. If such a job is retried, its count starts again and this
+    answers False until the retry has stored something. An upload has no job,
+    so it answers False once every uploaded record has been rewritten.
 
     False for a public tenant. A failed lookup raises, and no caller catches
     it, so nothing is served."""

@@ -1206,7 +1206,7 @@ def register_oauth_routes(blueprint):
         # A live token for a tenant that is closed, or whose imported records
         # have no Patient, is inactive here too: introspection is what a
         # resource server trusts.
-        # So is a token that names no tenant: tenant_closed cannot answer
+        # So is a token that names no tenant: grant_refusal cannot answer
         # for it, and a resource server has no tenant to serve it under.
         if not info.get('tenant_id') or grant_refusal(info.get('tenant_id')):
             return inactive

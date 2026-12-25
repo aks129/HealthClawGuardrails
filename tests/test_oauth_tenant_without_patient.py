@@ -19,6 +19,10 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from r6 import oauth
+from tests.test_closed_tenant_connector_exploits import (
+    _approved_code, _exchange, _introspect, _refresh)
+from tests.test_oauth_consent_handoff import (  # noqa: F401  (fixture)
+    _register, handoff)
 
 TENANT = 'patientless-t1'
 OTHER = 'patientless-t2'
@@ -92,28 +96,56 @@ def _failures(app, tenant_id=TENANT):
                 .filter_by(tenant_id=tenant_id, outcome='failure').all()]
 
 
-@pytest.mark.parametrize('source', ['fasten', 'upload'])
+@pytest.mark.parametrize('source', ['fasten', 'upload', 'connected-app'])
 def test_a_grant_stops_until_the_import_has_a_patient(client, app, source):
     """The same token, before the import, without a Patient, and with one.
 
     MUTATION: drop the unowned check from r6.oauth.grant_refusal -> 200.
-    MUTATION: drop the channel from r6/unowned_records.py IMPORTED -> 200."""
+    MUTATION: drop the channel from r6/unowned_records.py IMPORTED -> 200.
+    MUTATION: put the reason in the 401 body -> the two bodies differ."""
     token = _token(TENANT)
     assert _read(client, token).status_code == 200
     assert _active(client, token) is True
 
     _store(app, CONDITION, source=source)
+    invalid = _read(client, 'not-a-token').get_data(as_text=True)
     for path in ('Condition?_summary=count', 'Condition/c-1',
                  'Patient?_summary=count'):
         refused = _read(client, token, path=path)
         assert refused.status_code == 401, path
-        assert SENTINEL not in refused.get_data(as_text=True)
+        # Nothing tells the caller why: the body an invalid token gets.
+        assert refused.get_data(as_text=True) == invalid
     assert _active(client, token) is False
 
     _patient(app, source=source)
     resp = _read(client, token)
     assert (resp.status_code, resp.get_json()['total']) == (200, 1)
     assert _active(client, token) is True
+
+
+def test_every_channel_but_the_sample_is_an_import():
+    """A channel added later has to be decided here."""
+    from r6.record_source import RECORD_SOURCES
+    from r6.unowned_records import IMPORTED
+    assert set(IMPORTED) == RECORD_SOURCES - {'sample'}
+
+
+@pytest.mark.usefixtures('handoff')
+def test_the_approval_survives_the_refusal(client, app):
+    """Exchange and refresh still answer, with tokens that read nothing.
+
+    MUTATION: ask grant_refusal instead of tenant_closed at the code exchange
+    or the refresh -> 400, and the approval is spent."""
+    _store(app, CONDITION)
+    reg = _register(client)
+    code, verifier = _approved_code(client, reg, TENANT)
+    tokens = _exchange(client, reg, code, verifier)
+    renewed = _refresh(client, reg, tokens)
+    assert renewed.status_code == 200, renewed.get_data(as_text=True)
+    token = renewed.get_json()['access_token']
+    assert _introspect(client, token)['active'] is False
+    _patient(app)
+    assert _introspect(client, token)['active'] is True
 
 
 def test_the_refusal_writes_one_audit_row_without_health_details(client, app):
