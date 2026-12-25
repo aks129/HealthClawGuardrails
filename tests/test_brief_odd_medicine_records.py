@@ -368,7 +368,9 @@ def test_an_unreadable_onset_falls_back_to_the_recorded_date(odd):
     {"clinicalStatus": 5,
      "verificationStatus": {"coding": [{"code": "refuted"}]}}])
 def test_a_condition_left_off_before_is_still_left_off(fields):
-    kept = _condition(id="c-2")
+    # Another condition: a current record of the same one would hide it.
+    kept = _condition(id="c-2", code={"coding": [
+        {"system": "http://snomed.info/sct", "code": "38341003"}]})
     assert [r.source_id for r in build_problems(
         [_condition(**fields), kept])] == ["c-2"]
 
