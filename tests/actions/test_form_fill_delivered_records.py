@@ -489,3 +489,58 @@ def test_an_import_counts_a_locked_record_as_refused(
     assert (counts['refused'], counts['skipped'], counts['ingested']) == (
         1, 0, 0), counts
     assert _refusals(app, tenant_id, 'DocumentReference', docref_id) == 1
+
+
+# --- One import that breaks both this rule and the reused Patient id's ------
+
+@pytest.mark.parametrize('patient_first', [True, False])
+@pytest.mark.parametrize('door', [
+    pytest.param('context', marks=pytest.mark.extension), 'upload', 'shc'])
+def test_an_import_with_a_locked_record_and_a_reused_patient_id_keeps_neither(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch, door, patient_first):
+    """Two people under one Patient id refuse the whole import (#1321); a
+    locked record is refused by itself (#1171). Whichever comes first, the
+    person's name, the served form and everything else stay as they were.
+
+    MUTATION: drop either check -> red."""
+    _a, _q, outcome = _completed_form(client, app, tenant_headers,
+                                      auth_headers, tenant_id, monkeypatch)
+    docref_id = outcome['document_reference_id']
+    doc = _forged_docref(_stored(client, auth_headers, 'DocumentReference',
+                                 docref_id))
+    doc['id'] = docref_id
+    someone_else = {'resourceType': 'Patient', 'id': PATIENT['id'],
+                    'name': [{'family': 'Zzother', 'given': ['Quinn']}],
+                    'gender': 'female', 'birthDate': '1951-07-04'}
+    extra = {'resourceType': 'Observation', 'id': 'both-extra-1',
+             'status': 'final', 'code': {'coding': [{'code': 'x'}]},
+             'subject': {'reference': 'Patient/%s' % PATIENT['id']}}
+    pair = [someone_else, doc] if patient_first else [doc, someone_else]
+    entries = [extra] + pair
+    bundle = {'resourceType': 'Bundle', 'type': 'collection',
+              'entry': [{'resource': r} for r in entries]}
+
+    if door == 'context':
+        r = client.post('/r6/fhir/Bundle/$ingest-context',
+                        headers=auth_headers, json=bundle)
+        # It stops at the first refusal, whichever that is.
+        assert r.status_code == (409 if patient_first else 400), (
+            r.get_data(as_text=True))
+    elif door == 'upload':
+        r = client.post('/r6/fhir/internal/ingest-bundle',
+                        headers={'X-Tenant-Id': tenant_id},
+                        json={'bundle': bundle})
+        assert r.status_code == 409, r.get_data(as_text=True)
+    else:
+        from r6.shc import routes as shc
+        counts = shc._ingest_bundle(app, entries, tenant_id, 'flexpa', 'both')
+        assert (counts['ingested'], counts['refused']) == (0, 3), counts
+
+    assert _served(client, outcome['delivery_link']) != FORGED
+    with app.app_context():
+        held = db.session.get(R6Resource, (tenant_id, 'Patient',
+                                           PATIENT['id'])).resource_json
+        assert 'Smith' in held and 'Zzother' not in held
+        assert db.session.get(
+            R6Resource, (tenant_id, 'Observation', 'both-extra-1')) is None

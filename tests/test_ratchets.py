@@ -431,7 +431,9 @@ def test_no_new_package_mutates_without_auditing():
 #: r6/purge.py hard-deletes a tenant's rows. It must NOT filter is_deleted —
 #: a purge that skipped soft-deleted rows would leave exactly the records the
 #: caller asked to destroy. Exempt on purpose, so nobody "fixes" it.
-_SOFT_DELETE_EXEMPT = ('r6/purge.py',)
+# r6/reused_patient_id.py must see a tombstone: a deleted Patient's other
+# records can still be live, so its id is still theirs (#1321).
+_SOFT_DELETE_EXEMPT = ('r6/purge.py', 'r6/reused_patient_id.py')
 
 
 def test_no_resource_query_file_ignores_soft_delete():
@@ -537,10 +539,14 @@ def test_no_resource_query_file_ignores_soft_delete():
 #: 3744 -> 3747 (FHI-60): purge and Fasten revoke log the exception class
 #: instead of a traceback, and connect-diagnostic logs Fasten's request id
 #: under the security ruling (r6/log_safety.py vendor_request_id).
-#: 3747 -> 3760 (#1171): PUT, $ingest-context and /internal/ingest-bundle each
+#: 3747 -> 3763 (#1321): three routes answer 409 when an import would join two
+#: people under one Patient id. The check and the answer's body are in
+#: r6/reused_patient_id.py; each route keeps its own catch, because each
+#: answers in its own shape.
+#: 3763 -> 3776 (#1171): PUT, $ingest-context and /internal/ingest-bundle each
 #: refuse a write to an approved form's records. Only the calls are here; the
 #: rule is in r6/actions/rails/form_fill.py, the refusal in r6/record_lock.py.
-_GOD_MODULE_LINES = 3760
+_GOD_MODULE_LINES = 3776
 
 
 def test_the_god_module_only_shrinks():
