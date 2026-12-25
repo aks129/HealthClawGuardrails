@@ -78,10 +78,10 @@ OPTIONAL_SECTIONS = {
 }
 
 
-def _included(value: str | None) -> list[str]:
+def _included(values: list[str]) -> list[str]:
     """The optional sections asked for, in our order. A name we do not know
     is ignored, so a newer client still gets its brief."""
-    asked = {name.strip() for name in (value or "").split(",")}
+    asked = {name.strip() for name in ",".join(values).split(",")}
     return [name for name in OPTIONAL_SECTIONS if name in asked]
 
 
@@ -254,7 +254,7 @@ def register_brief_routes(blueprint, deps):
 
         care_gap = _care_gap_result(tenant_id, voice)
 
-        included = _included(request.args.get("include"))
+        included = _included(request.args.getlist("include"))
         optional = {
             name.replace("-", "_"): _resources_for(
                 tenant_id, OPTIONAL_SECTIONS[name])

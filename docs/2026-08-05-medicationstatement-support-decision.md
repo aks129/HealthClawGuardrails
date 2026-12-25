@@ -120,8 +120,9 @@ ruling before it changes.
 
 ## Update — the visit brief lists both (2026-12-24)
 
-Asked for in #1289: one page that shows a person's conditions, medicines,
-allergies and shots, statements included. The appointment brief can now carry
+No clinician or Product ruling is recorded here for this. The brief's default
+answer does not change, so the ruling asked for above still stands for anyone
+who wants statements in it by default. The appointment brief can now carry
 statements in a section of their own, `medication-statements`, beside the
 orders in `medications` and never merged with them. The section is sent only
 when the caller asks (`?include=medication-statements`), so older clients see

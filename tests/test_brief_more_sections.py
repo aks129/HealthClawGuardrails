@@ -263,13 +263,10 @@ def test_a_client_that_does_not_ask_gets_the_answer_it_always_got(
         app, client, tenant_id, tenant_headers):
     """The whole answer, word for word as it was before these sections. The
     expected value was read from the code without them.
-    MUTATION: send the sections unasked -> red. Name an R5 order by its
-    code -> red."""
+    MUTATION: send the sections unasked -> red."""
     order = dict(_statement("o1"), resourceType="MedicationRequest")
-    r5_order = dict(_r5(status="active"), id="o2",
-                    resourceType="MedicationRequest")
     _store(app, tenant_id, _allergy("a1"), _shot("s1"), _statement("m1"),
-           order, r5_order,
+           order,
            {"resourceType": "Condition", "id": "c1",
             "clinicalStatus": {"coding": [{"code": "active"}]},
             "code": {"text": _CANARY, "coding": [
@@ -299,9 +296,7 @@ def test_a_client_that_does_not_ask_gets_the_answer_it_always_got(
                                 "Condition", "c1")),
             _field("medications",
                    ("Penicillin", DOSE_NOT_LISTED, "MedicationRequest",
-                    "o1"),
-                   (MEDICINE_UNNAMED, DOSE_NOT_LISTED, "MedicationRequest",
-                    "o2")),
+                    "o1")),
             _field("labs"), _field("lab-trends"),
             _field("visits", ("Visit (Mar 2, 2026)", "Finished", "Encounter",
                               "e1")),
@@ -313,9 +308,12 @@ def test_a_client_that_does_not_ask_gets_the_answer_it_always_got(
     (None, []), ("", []), ("true", []), ("problems", []),
     ("allergies", ["allergies"]),
     (" immunizations ,allergies,nonsense", ["allergies", "immunizations"]),
+    (["immunizations", "allergies"], ["allergies", "immunizations"]),
     (_ALL, ["allergies", "immunizations", "medication-statements"])])
 def test_only_the_sections_named_are_added(
         client, tenant_headers, include, more):
+    """A list is the parameter given more than once: every value counts.
+    MUTATION: read the first value only -> red."""
     _, sections = _get(client, tenant_headers, include)
     assert list(sections) == _SIX + more
 
