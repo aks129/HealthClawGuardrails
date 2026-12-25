@@ -54,6 +54,7 @@ def test_a_coded_report_or_result_counts_as_done(rule_id, rtype):
 
 
 def test_a_report_under_the_procedure_code_counts_too():
+    """MUTATION: take the CPT codes out of the mammography rule -> red."""
     got = _evaluate("mammography", _doc("DiagnosticReport", "77067", system=CPT))
     assert got["status"] == "up_to_date"
 
@@ -71,7 +72,8 @@ def test_nothing_found_is_ask_and_never_due(rule_id):
 
 @pytest.mark.parametrize("rule_id", RULES)
 def test_an_old_one_is_ask_too(rule_id):
-    """One from 2015 does not show there was none since."""
+    """One from 2015 does not show there was none since.
+    MUTATION: drop the cadence comparison in `_most_recent` -> red."""
     got = _evaluate(rule_id, _doc("DiagnosticReport", CODE[rule_id], "2015-01-01"))
     assert got["status"] == "indeterminate" and got["last_done"] is None
 
@@ -85,14 +87,16 @@ def test_an_old_one_is_ask_too(rule_id):
 ])
 @pytest.mark.parametrize("rtype", ["DiagnosticReport", "Observation"])
 def test_a_report_that_does_not_show_it_was_done_closes_nothing(rtype, fields):
-    """MUTATION: make `_reports_done` return True -> red."""
+    """MUTATION, each run: drop the status check, or the `dataAbsentReason`
+    check, in `_reports_done` -> red."""
     got = _evaluate("mammography", _doc(rtype, "24606-6", **fields))
     assert got["status"] == "indeterminate"
 
 
 def test_a_partial_view_or_a_mammogram_named_only_in_text_closes_nothing():
     """A spot view after a call-back is not the screening, and `text` is
-    never read as a code."""
+    never read as a code. MUTATION: add `37551-9` to the codes, or have
+    `_codes_of` return `text` too -> red."""
     named = _doc("DiagnosticReport", "LOCAL-1")
     named["code"]["text"] = "MAMMOGRAM SCREENING"
     got = _evaluate("mammography", _doc("Observation", "37551-9"), named)
@@ -100,7 +104,8 @@ def test_a_partial_view_or_a_mammogram_named_only_in_text_closes_nothing():
 
 
 def test_the_finding_is_never_repeated():
-    """A report proves the test was done, never what it found."""
+    """A report proves the test was done, never what it found.
+    MUTATION: put the report's `conclusion` in the row's note -> red."""
     got = _evaluate("mammography", _doc(
         "DiagnosticReport", "24606-6", conclusion="CANARY-FINDING",
         conclusionCode=[{"text": "CANARY-CODE"}]))
@@ -110,7 +115,8 @@ def test_the_finding_is_never_repeated():
 
 
 def test_only_the_two_rules_read_reports():
-    """No other rule changed what closes it."""
+    """No other rule changed what closes it.
+    MUTATION: give the A1c rule `also_in` -> red."""
     assert {r["id"] for r in CARE_GAP_RULES
             if r["satisfied_by"].get("also_in")} == set(RULES)
 
@@ -131,7 +137,14 @@ def test_a_stored_report_reaches_both_surfaces(
                 resource_type=res["resourceType"], resource_id=res["id"],
                 resource_json=json.dumps(res), tenant_id=tenant_id))
         db.session.commit()
-    body = client.get(path, headers=tenant_headers).get_data(as_text=True)
+    r = client.get(path, headers=tenant_headers)
+    body = r.get_data(as_text=True)
+    if "care-gaps" in path:
+        detail = next(json.loads(p["valueString"])
+                      for p in r.get_json()["parameter"]
+                      if p["name"] == "detail")
+        assert [(d["status"], d["last_done"]) for d in detail
+                if d["rule_id"] == "mammography"] == [("up_to_date", today)]
     assert "whether you are due for a cervical cancer screening" in body
     assert "whether you are due for a breast cancer screening" not in body
     assert "may be due for a breast cancer" not in body

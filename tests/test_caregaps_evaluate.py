@@ -143,8 +143,10 @@ def test_colorectal_with_no_procedure_does_not_claim_the_patient_is_due():
 def test_a_rule_with_no_blind_spot_still_reports_a_real_gap():
     """The disclosure must not become a blanket refusal to answer.
 
-    Blood pressure and cholesterol read the evidence that satisfies them, so
-    an absent record means absent, and "due" is the honest answer. If this goes
+    Blood pressure and cholesterol have no kind of evidence we know we do not
+    read, so they still say "due" when nothing is found. (A result under a
+    clinic's own code is a limit every rule shares; the register says so.)
+    If this goes
     indeterminate too, the guard above has been over-applied and the report
     has stopped being useful.
 

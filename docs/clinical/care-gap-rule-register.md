@@ -31,7 +31,9 @@ them.
   that this check cannot see. This is the column that decides whether "due" is
   a safe thing to tell someone.
 - **Status** — `released` (patients see a verdict), or
-  `indeterminate by design` (the rule deliberately declines to decide).
+  `indeterminate by design` (the rule deliberately declines to decide), or
+  `indeterminate by design when none is found` (it says "up to date" when it
+  finds a record and declines otherwise).
 
 Section [Applies to every rule](#applies-to-every-rule) carries the limits that
 are properties of the evaluator rather than of any one rule. **Read it before
@@ -137,7 +139,7 @@ telling them to raise it with their clinician (#425, #428, #436).
 | Cadence | Every 36 months |
 | Source | `uspstf`. Guideline year: **not encoded** |
 | What closes the gap | A `Procedure`, `DiagnosticReport` or `Observation` with code `88175`, `88164` or `88142`, or one of the LOINC codes in the NLM value set "Pap Test" (`vsac-pap`): `10524-7`, `18500-9`, `19762-4`, `19764-0`, `19765-7`, `19766-5`, `19774-9`, `33717-0`, `47527-7`, `47528-5` |
-| What is NOT read | **Pap results with no standard code (or any HPV test)**, so a test filed under a clinic's own code is not seen. What the result showed. Which test was done. The 36-month interval is applied to any match, so cytology and co-testing are not distinguished, and hysterectomy history is not read at all |
+| What is NOT read | **Pap results with no standard code (or any HPV test)**, so a test filed under a clinic's own code is not seen. A report dated only by `issued` or `effectivePeriod`. What the result showed. Which test was done. The 36-month interval is applied to any match, so cytology and co-testing are not distinguished, and hysterectomy history is not read at all |
 | Related eCQM | CMS124 (related, not implemented) |
 | Status | **indeterminate by design when none is found** — awaiting clinician initial: reports and results now count, and the rule no longer says "due" |
 
@@ -151,7 +153,7 @@ telling them to raise it with their clinician (#425, #428, #436).
 | Cadence | Every 24 months |
 | Source | `uspstf`. Guideline year: **not encoded** |
 | What closes the gap | A `Procedure`, `DiagnosticReport` or `Observation` with code `77067`, `77066` or `77065`, or one of these LOINC codes from the NLM value set "Mammography" (`vsac-mammography`): `24605-8`, `24606-6`, `26175-0`, `26176-8`, `26177-6`, `26346-7`, `26347-5`, `26348-3`, `36319-2`, `36625-2`, `36626-0`, `36627-8`, `37774-7`, `39152-4`, `39153-2`, `39154-0`, `42168-5`, `42169-3`, `42174-3`, `46339-8`, `46342-2`, `46350-5`, `46354-7`, `46355-4`, `46356-2`, `48475-8`, `48492-3`, `69150-1`, `69259-0`, `72137-3`, `72138-1`, `72139-9`, `72140-7`, `72141-5`, `72142-3`, `86462-9`, `86463-7`, `91517-3`, `91518-1`, `91519-9`, `91520-7`, `91521-5`, `91522-3`. A one-sided or diagnostic study counts, as the CPT codes already did |
-| What is NOT read | **mammogram reports with no standard code**, so one filed under a clinic's own code is not seen. The value set's codes for part of a study (spot, magnified, limited or single views, wire placement). What the report found. Personal or family history, prior abnormal results, or breast density — none of which the rule reads, so the interval does not shorten for anyone |
+| What is NOT read | **mammogram reports with no standard code**, so one filed under a clinic's own code is not seen. A report dated only by `issued` or `effectivePeriod`. The value set's codes for part of a study (spot, magnified, limited or single views, wire placement). What the report found. Personal or family history, prior abnormal results, or breast density — none of which the rule reads, so the interval does not shorten for anyone |
 | Related eCQM | CMS125 (related, not implemented) |
 | Status | **indeterminate by design when none is found** — awaiting clinician initial: reports and results now count, and the rule no longer says "due" |
 
@@ -183,6 +185,10 @@ what a verdict above means.
   code system is never compared, so an identical numeric code from a different
   system would match. Encoded as such; there is no allowlist of systems.
   `text` is never read as a code.
+- A result filed only under a clinic's **own local code** is invisible to
+  every rule here. The two screening rules that read imaging and Pap reports
+  decline to decide because of it. The other rules still say "due", and their
+  wording says the test may have been done elsewhere.
 
 **Dates**
 
@@ -297,7 +303,9 @@ Signing this page means: *these rules, these populations, these cadences, and
 these disclosed limits are what I am willing to have shown to a patient.*
 
 A rule marked `indeterminate by design` is asserting nothing about the patient
-and is released on that basis.
+and is released on that basis. That does **not** cover a rule marked
+`indeterminate by design when none is found`: it still says "up to date" when
+it finds a record, and that needs an initial of its own.
 
 **Reviewing clinician**
 

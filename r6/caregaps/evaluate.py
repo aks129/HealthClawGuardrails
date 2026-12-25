@@ -162,8 +162,9 @@ CARE_GAP_RULES = [
         "satisfied_by": {"resource": "Procedure", "also_in": _REPORTS,
                          "codes": {"88175", "88164", "88142"} | _PAP_LOINC,
                          "code_source": "vsac-pap"},
-        # A portal may file the test under its own local code, which nothing
-        # here can recognise, so none found is not evidence of none done.
+        # Portals often file imaging and Pap reports under a local code, which
+        # nothing here can recognise, so none found is not evidence of none
+        # done. Mammography below declines for the same reason.
         "unread_evidence": ("Pap results with no standard code "
                             "(or any HPV test)"),
         "source": "uspstf",
@@ -290,7 +291,8 @@ _REPORT_DONE = frozenset({"final", "amended", "corrected", "appended"})
 def _reports_done(resources):
     """The reports and results that show their test was done. One carrying a
     `dataAbsentReason` ("not performed") does not. What a report found is
-    never read."""
+    never read. One dated only by `issued` or `effectivePeriod` counts as
+    undated (`_DEFAULT_DATE_FIELDS`), so it closes nothing."""
     return [r for r in resources
             if string_field(r, "status") in _REPORT_DONE
             and not r.get("dataAbsentReason")]

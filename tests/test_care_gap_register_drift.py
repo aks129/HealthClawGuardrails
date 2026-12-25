@@ -176,12 +176,20 @@ def test_every_code_that_closes_a_gap_is_listed_against_its_own_rule():
     """The column a reviewer checks hardest: what actually counts as done.
 
     MUTATION: add a code to any rule's `satisfied_by` -> red for that rule.
+    MUTATION: add "Encounter" to `_REPORTS`, or drop "Observation" from it
+    -> red, so the page and the types a rule reads cannot part.
     """
     sections = _sections()
     for rule in CARE_GAP_RULES:
         section = sections[rule["id"]][1]
         satisfied = rule["satisfied_by"]
         assert satisfied["resource"] in section, rule["id"]
+        closes = next(ln for ln in section.splitlines()
+                      if ln.startswith("| What closes the gap"))
+        read = {satisfied["resource"], *satisfied.get("also_in", ())}
+        assert {kind for kind in ("Procedure", "DiagnosticReport",
+                                  "Observation", "Immunization", *read)
+                if f"`{kind}`" in closes} == read, rule["id"]
         for code in satisfied["codes"]:
             assert f"`{code}`" in section, (
                 f"{rule['id']}: code {code} closes this gap and its section "
