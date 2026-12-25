@@ -443,6 +443,17 @@ def test_a_callers_seed_bundle_is_refused_too(
                    monkeypatch) is False
 
 
+def test_the_seed_checks_an_id_only_it_would_store(
+        client, tenant_id, monkeypatch):
+    """Every other path drops `p_1` as invalid. MUTATION: use their id rule
+    -> red."""
+    ann = {**ANN, 'id': 'p_1'}
+    assert by_seed(client, tenant_id, [ann], monkeypatch) is False
+    assert by_seed(client, tenant_id, [reading('b'), {**BEN, 'id': 'p_1'}],
+                   monkeypatch) is True
+    assert rows(tenant_id) == {('Patient', 'p_1'): ann}
+
+
 def test_the_built_in_patient_comes_back_after_an_edit_and_a_delete(
         client, tenant_id):
     """It is ours, and it is seeded when the app starts. MUTATION: check it

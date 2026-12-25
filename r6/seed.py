@@ -237,8 +237,11 @@ def seed_demo_data(tenant_id: str = 'desktop-demo', resources: list[dict] | None
             resources = [history.get(r.get('id'), r) for r in resources]
     else:
         # Each resource commits on its own and a live Patient is skipped, so
-        # another person's records would join the one stored (#1321).
-        refuse_reused_ids(tenant_id, resources, source)
+        # another person's records would join the one stored (#1321). The key
+        # is the raw id: the insert below takes any, also `p_1`.
+        compared = refuse_reused_ids(tenant_id, resources, source,
+                                     id_of=lambda raw: str(raw) if raw else None)
+        logger.info('Seed: compared %d Patient(s) before storing', compared)
 
     patient_id = None
     created = 0
@@ -294,7 +297,7 @@ def seed_demo_data(tenant_id: str = 'desktop-demo', resources: list[dict] | None
                     detail=('seed record rewritten: corrected medication code'
                             if stale else
                             'seeded via auto-seed on first boot'),
-                    # A caller's bundle was checked above. The built-in set is
+                    # A supplied list was checked above. The built-in set is
                     # ours to restore, and must not stop the app from booting.
                     source=source, check_patient=False)
             except Exception:

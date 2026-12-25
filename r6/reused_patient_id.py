@@ -102,10 +102,11 @@ def refuse_reused_id(row, incoming, source):
         raise ReusedPatientId()
 
 
-def refuse_reused_ids(tenant_id, resources, source):
+def refuse_reused_ids(tenant_id, resources, source, id_of=None):
     """The same check before anything is written, over any iterable of parsed
     resources. Returns how many Patients it compared. `_ingest_one` checks
-    again at each write. The query reads deleted rows on purpose."""
+    again at each write. The query reads deleted rows on purpose. `id_of`
+    gives the key a writer stores an id under; by default `_ingest_one`'s."""
     from r6.fasten.ingester import storable_id  # it imports this module
 
     seen, compared = {}, 0
@@ -113,9 +114,9 @@ def refuse_reused_ids(tenant_id, resources, source):
         if not isinstance(patient, dict) or (
                 patient.get('resourceType') != 'Patient'):
             continue
-        patient_id = storable_id(patient.get('id'))
+        patient_id = (id_of or storable_id)(patient.get('id'))
         if patient_id is None:
-            continue  # none, so it gets a new one, or refused as invalid
+            continue  # none, so it gets a new one, or the writer refuses it
         compared += 1
         row = R6Resource.query.filter_by(
             tenant_id=tenant_id, resource_type='Patient',
