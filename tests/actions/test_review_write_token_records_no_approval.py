@@ -175,6 +175,7 @@ def test_the_same_credential_works_again_after_a_refused_review(
     headers = approval_headers(app, auth_headers, action_id)
     first = _post_answers(client, headers, action_id, {})
     assert first.status_code == 422, first.get_data(as_text=True)
+    assert 'never assumed' in first.get_json()['error']
     again = _post_answers(client, headers, action_id, {'nka': 'true'})
     assert again.status_code == 200, again.get_data(as_text=True)
 

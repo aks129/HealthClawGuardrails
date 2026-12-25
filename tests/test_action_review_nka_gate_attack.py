@@ -121,6 +121,7 @@ def test_every_absence_spelling_confirmed_without_tick_is_refused(
         r = _post(client, auth_headers, aid, **{'allergy-0': 'confirm',
                                                 'nka': nka})
         assert r.status_code == 422, (nka, r.get_data(as_text=True))
+        assert 'never assumed' in r.get_json()['error']
     ok = _post(client, auth_headers, aid, **{'allergy-0': 'confirm',
                                              'nka': 'on'})
     assert ok.status_code == 200, ok.get_data(as_text=True)
@@ -139,6 +140,7 @@ def test_many_absence_entries_confirmed_real_removed_no_tick_is_refused(
     assert sum(1 for _, a in rows if not a) == 1
     r = _post(client, auth_headers, aid, **answers)
     assert r.status_code == 422, r.get_data(as_text=True)
+    assert 'never assumed' in r.get_json()['error']
 
 
 def test_a_record_coded_with_two_absence_concepts_is_still_an_absence(
@@ -148,6 +150,7 @@ def test_a_record_coded_with_two_absence_concepts_is_still_an_absence(
     aid = _action(client, tenant_headers, auth_headers)
     r = _post(client, auth_headers, aid, **{'allergy-0': 'confirm'})
     assert r.status_code == 422, r.get_data(as_text=True)
+    assert 'never assumed' in r.get_json()['error']
 
 
 @pytest.mark.parametrize('upstream', [ENTRY_TEXT, 'No known allergy', 'NKDA'])
@@ -184,6 +187,7 @@ def test_absence_beside_any_other_coding_is_real_and_tick_contradicts(
     r = _post(client, auth_headers, aid, **{'allergy-0': 'confirm',
                                             'nka': 'on'})
     assert r.status_code == 422, r.get_data(as_text=True)
+    assert 'confirmed an allergy' in r.get_json()['error']
 
 
 def test_a_forged_source_marker_on_the_stored_record_changes_nothing(
@@ -205,6 +209,7 @@ def test_a_forged_source_marker_on_the_stored_record_changes_nothing(
                                             'allergy-%d' % abs_[0]: 'remove',
                                             'nka': 'on'})
     assert r.status_code == 422, r.get_data(as_text=True)
+    assert 'confirmed an allergy' in r.get_json()['error']
 
 
 def test_the_marker_outranks_the_text_and_no_marker_falls_back():
@@ -258,3 +263,4 @@ def test_another_tenants_absence_record_does_not_reclassify_a_real_one(
     r = _post(client, auth_headers, aid, **{'allergy-0': 'confirm',
                                             'nka': 'on'})
     assert r.status_code == 422, r.get_data(as_text=True)
+    assert 'confirmed an allergy' in r.get_json()['error']

@@ -116,6 +116,7 @@ def test_nothing_is_recorded_when_the_contradiction_is_refused(
     refused = _review(client, auth_headers, action_id,
                       **{'med-0': 'yes', 'allergy-0': 'confirm', 'nka': 'on'})
     assert refused.status_code == 422, refused.get_data(as_text=True)
+    assert 'confirmed an allergy' in refused.get_json()['error']
 
     with app.app_context():
         after = R6Resource.query.filter_by(

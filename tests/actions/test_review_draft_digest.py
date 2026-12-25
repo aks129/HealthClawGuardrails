@@ -217,6 +217,7 @@ def test_the_confirmed_allergy_row_is_the_row_the_page_showed(
 
     r = _submit(client, app, auth_headers, action_id, shown)
     assert r.status_code == 422, r.get_data(as_text=True)
+    assert STALE in r.get_json()['error']
     assert _nothing_recorded(app, tenant_id, action_id)
 
 
@@ -433,6 +434,7 @@ def test_a_digest_from_another_actions_page_is_refused(
         'allergy-0': 'confirm',
         'draft_digest': page_digest(client, auth_headers, first)})
     assert r.status_code == 422, r.get_data(as_text=True)
+    assert STALE in r.get_json()['error']
     assert _nothing_recorded(app, tenant_id, second)
 
 
@@ -470,6 +472,7 @@ def test_a_post_view_rename_to_a_label_and_value_is_refused(
     _rename(client, auth_headers, 'John. %s: Yes.' % SENTENCE, 'Smith')
     r = _submit(client, app, auth_headers, action_id, shown)
     assert r.status_code == 422, r.get_data(as_text=True)
+    assert STALE in r.get_json()['error']
     assert _nothing_recorded(app, tenant_id, action_id)
 
 

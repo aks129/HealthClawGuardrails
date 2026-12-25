@@ -15,9 +15,12 @@ Two routes on the actions blueprint:
 
   POST /r6/actions/<id>/review  — the SERVER-SIDE SAFETY GATE. It RE-POPULATES
        the built-in intake from the tenant's FHIR (never trusting the client
-       about how many rows exist), then requires: every med row acted on, every
-       allergy row acted on, AND (the NKA box affirmed OR >=1 allergy
-       confirmed; a recorded "no known allergy" entry is not one, FHI-58). A crafted POST that skips the allergy attestation is
+       about how many rows exist). Before any row is read, the submit's
+       `draft_digest` must match the digest of that re-populated draft
+       (#1174); a missing or different one answers 422 and records no review.
+       Then it requires: every med row acted on, every allergy row acted on,
+       AND (the NKA box affirmed OR >=1 allergy confirmed; a recorded "no known allergy" entry is not
+       one, FHI-58). A crafted POST that skips the allergy attestation is
        rejected 422 — silence about allergies is never consent, and NKA is
        never inferred from the absence of allergy data. On success it builds
        the reviewed QuestionnaireResponse (status completed, author = reviewing
@@ -39,9 +42,9 @@ POST does record the person's answers and a confirmation, so it takes the
 action-approval credential instead (#1116): the one only the approve surface
 can mint, bound to this action and its payload as it stands. It is validated
 multi-use (not nonce-consumed) so a 422 can be corrected and re-submitted
-with the same credential; the load-bearing gate after it is the per-item +
-allergy-attestation check. The answers are bound by content, not only by id
-(#1163): see reviewed_answers_digest.
+with the same credential; the load-bearing gates after it are the page-digest
+check (#1174), then the per-item + allergy-attestation check. The answers are
+bound by content, not only by id (#1163): see reviewed_answers_digest.
 """
 import json
 import logging

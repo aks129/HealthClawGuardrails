@@ -157,6 +157,7 @@ def test_an_absence_entry_alone_needs_the_tick(
     refused = _review(client, auth_headers, action_id,
                       **{'allergy-0': 'confirm'})
     assert refused.status_code == 422, refused.get_data(as_text=True)
+    assert 'never assumed' in refused.get_json()['error']
 
     accepted = _review(client, auth_headers, action_id,
                        **{'allergy-0': 'confirm', 'nka': 'on'})

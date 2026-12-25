@@ -355,7 +355,7 @@ def test_post_omitting_allergy_attestation_is_rejected(
     resp = _post(client, _person(client, auth_headers, action_id), action_id,
                  {'med-0': 'yes', 'med-1': 'no', 'allergy-0': 'remove'})
     assert resp.status_code == 422, resp.get_data(as_text=True)
-    assert 'allergy' in resp.get_json()['error'].lower()
+    assert 'never assumed' in resp.get_json()['error']
 
     with app.app_context():
         # Action untouched, NO consent record issued.

@@ -253,7 +253,7 @@ def run(args) -> int:
             bare = a["s"].post(f"{base}/review/{a['agent']}/{ids[0]}/submit", data={}, timeout=10)
             st2 = a["s"].get(f"{base}/api/form/{ids[0]}", params={"agent": a["agent"]}, timeout=10)
             check(st2.json().get("status") not in ("completed", "executed", "sent"),
-                  "a bare submit without the allergy attestation does not send",
+                  "a submit without the page's digest does not send",
                   f"submit {bare.status_code}; status {st2.json().get('status')}")
 
     # V6: account B is refused account A's things.
