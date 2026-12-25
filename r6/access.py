@@ -51,9 +51,10 @@ __all__ = [
     'public_step_up_reason',
     'TenantClosed', 'require_open_tenant',
     'register_error_handlers',
-    'audit', 'AuditAssertionError',
+    'audit', 'audit_refusal', 'AuditAssertionError',
     'install_audit_assertions', 'install_read_audit_assertion',
     'Profile', 'fhir_response', 'unredacted_response', 'outcome_response',
+    'patient_identity',
 ]
 
 # The tenant-id format enforced everywhere. Same character class as
@@ -716,10 +717,11 @@ _UNAUDITED_REFUSALS = {
         'the refusal is still rendered; the failure is logged by type name',
 }
 
-#: Rendered refusals one client may have audited per window, before the one
-#: budget row. A refusal is by definition unauthenticated, so mandatory audit
-#: is a storage write anyone can trigger; without a bound it is also an
-#: unbounded one. Reuses r6/rate_limit.check_rate_limit — Redis when
+#: Refusals one client may have audited per window, before the one budget
+#: row: rendered step-up refusals and the callers of audit_refusal and
+#: audit_unattributed_refusal, one budget between them. A refusal is by
+#: definition unauthenticated, so mandatory audit is a storage write anyone
+#: can trigger; without a bound it is also an unbounded one. Reuses r6/rate_limit.check_rate_limit — Redis when
 #: REDIS_URL is set, the bounded in-memory store otherwise — rather than a
 #: second limiter. The request limiter alone does not bound it:
 #: smbp_blueprint and wearables_blueprint do not mount it. When the limiter
@@ -733,7 +735,7 @@ _REFUSAL_AUDIT_WINDOW_SECONDS = 60
 #: the endpoint name (routing-derived, never the path, which carries
 #: caller-supplied ids) and the reason, already public-safe.
 _REFUSAL_DETAIL = 'step-up refused ({kind}) at {endpoint}: {reason}'
-_BUDGET_DETAIL = ('step-up refusal audit budget reached for this client; '
+_BUDGET_DETAIL = ('refusal audit budget reached for this client; '
                   'further refusals this window are logged, not stored')
 
 #: The refusal is audited as the operation it refused, so the $ingest-context
@@ -753,6 +755,8 @@ def _refusal_audit_allowance() -> str | None:
     imports this module.
     """
     from r6 import rate_limit as _rate_limit_mod
+    # One key for every refusal kind, so two kinds are not two budgets. It
+    # keeps the name it had when step-up refusals were the only kind.
     key = f'step-up-refusal:{_rate_limit_mod._client_ip()}'
     budget = {'max_requests': _REFUSAL_AUDIT_BUDGET + 1,
               'window_seconds': _REFUSAL_AUDIT_WINDOW_SECONDS}
@@ -771,7 +775,59 @@ def _refusal_audit_allowance() -> str | None:
 
 
 def _audit_refusal(exc: StepUpDenied) -> None:
-    """Record exactly one PHI-free AuditEvent for a refusal being rendered.
+    """Record a rendered step-up refusal: the step-up wording, under the
+    shared budget. The tenant came through require_grant, which takes only
+    a Tenant, so it is validated."""
+    _bounded_refusal_audit(
+        exc.tenant_id,
+        _REFUSAL_DETAIL.format(kind='absent' if exc.absent else 'rejected',
+                               endpoint=request.endpoint or 'unknown',
+                               reason=exc.reason),
+        kind='step-up')
+
+
+def audit_refusal(*, tenant: Tenant, detail: str) -> None:
+    """Record exactly one AuditEvent for a refusal a route renders itself.
+
+    THE ONE PROPERTY: one row per refusal, outcome 'failure', attributed to
+    a validated tenant, until this client's refusal budget is spent; then
+    the one budget row, then nothing until the window turns.
+
+    For a gate that refuses before any credential is proved, such as the
+    internal-secret check (#1131). The caller is unauthenticated, so the
+    row is bounded: the budget is per client, not per tenant, and shared
+    with rendered step-up refusals, so naming many tenants or mixing
+    refusal kinds does not buy more rows.
+
+    ``tenant`` must be a Tenant, never a bare string: only a Tenant proves
+    the id passed the format, so a malformed id gets no row, as
+    TenantRejected gets none. ``detail`` is a fixed, code-owned string with
+    nothing from the request in it: no body value, path id, token or
+    header. The kernel does not sanitize it (see audit()).
+
+    Commits its own row, after rolling back anything the handler staged,
+    and never raises on a storage failure; the caller renders its refusal
+    either way. See _bounded_refusal_audit.
+    """
+    if not isinstance(tenant, Tenant):
+        raise TypeError('audit_refusal needs a validated Tenant, not %s'
+                        % type(tenant).__name__)
+    _bounded_refusal_audit(tenant.id, detail, kind='route')
+
+
+def audit_unattributed_refusal(*, detail: str) -> None:
+    """audit_refusal for a refusal no tenant can be named for, such as a
+    provider webhook whose signature failed: nothing in it is trusted, so
+    nothing in it may say whose row this is. The same per-client budget,
+    shared with every other refusal; the row has no tenant. ``detail`` is a
+    fixed, code-owned string, as for audit_refusal."""
+    _bounded_refusal_audit(None, detail, kind='unattributed')
+
+
+def _bounded_refusal_audit(tenant_id: str | None, detail: str, *,
+                           kind: str) -> None:
+    """Write one refusal row under the per-client budget. ``kind`` labels
+    the log lines only.
 
     Rolls back FIRST. The handler that raised may have staged work before
     its gate; committing the audit row would commit that too, behind a
@@ -792,28 +848,21 @@ def _audit_refusal(exc: StepUpDenied) -> None:
         db.session.rollback()
         allowance = _refusal_audit_allowance()
         if allowance is None:
-            logger.warning('step-up refusal not audited: refusal-audit '
-                           'budget exhausted')
+            logger.warning('%s refusal not audited: refusal-audit '
+                           'budget exhausted', kind)
             return
-        if allowance == 'budget':
-            detail = _BUDGET_DETAIL
-        else:
-            detail = _REFUSAL_DETAIL.format(
-                kind='absent' if exc.absent else 'rejected',
-                endpoint=request.endpoint or 'unknown',
-                reason=exc.reason)
         audit(
-            tenant=exc.tenant_id,
+            tenant=tenant_id,
             event_type=_EVENT_TYPE_BY_METHOD.get(request.method, 'read'),
             outcome='failure',
-            detail=detail,
+            detail=_BUDGET_DETAIL if allowance == 'budget' else detail,
         )
         db.session.commit()
     except SQLAlchemyError as audit_exc:
         # Storage failure only. Anything else is a bug and propagates: the
         # broad-except guard (tests/test_access_kernel.py) forbids swallowing
         # around audit(), and a bug here should be as loud as anywhere else.
-        logger.error('step-up refusal audit write failed: %s',
+        logger.error('%s refusal audit write failed: %s', kind,
                      type(audit_exc).__name__)
         try:
             db.session.rollback()
@@ -950,7 +999,7 @@ class AuditAssertionError(AssertionError):
 
 def audit(
     *,
-    tenant: Tenant | str,
+    tenant: Tenant | str | None,
     event_type: str,
     resource_type: str | None = None,
     resource_id: str | None = None,
@@ -975,6 +1024,14 @@ def audit(
     ``detail`` stays PHI-free. The kernel does not sanitize it, because a
     sanitizer that silently drops PHI is worse than a reviewer who sees the
     string. Composition of the detail line stays where the facts are.
+
+    ``tenant`` is None only for an event no tenant can be named for: a
+    refusal (audit_unattributed_refusal, through _bounded_refusal_audit),
+    or a save of the deployment-wide caller settings
+    (r6/actions/caller_settings.py), which belong to no tenant. The row
+    then has no tenant: the column is nullable, and the tenant-scoped audit
+    reads (search and export filter by tenant_id) never return it. Every
+    other caller passes the tenant whose data the event is about.
 
     Records that an audit was emitted on ``g`` for
     install_read_audit_assertion. The PENDING marker install_audit_assertions
@@ -1197,7 +1254,9 @@ _SSN_SYSTEMS = ('http://hl7.org/fhir/sid/us-ssn',
 
 def _intake_profile(resource):
     """Intake profile: identified for clinic check-in, so a Patient's name,
-    birthDate, address and telecom ship verbatim. Everything else goes
+    birthDate, address and telecom ship, rebuilt element by element by
+    patient_identity: nested `text`, `period` and extensions (an
+    extension's valueReference.display) stay behind (#964). Everything else goes
     through apply_redaction (upstream `display`/`CodeableConcept.text` and
     free text stripped, then relabelled by code from r6/terminology.py), and
     top-level note, narrative, DiagnosticReport.conclusion and SSN-class
@@ -1211,8 +1270,8 @@ def _intake_profile(resource):
     res = _redaction_mod.apply_redaction(resource)
     if resource.get('resourceType') == 'Patient':
         for key in ('name', 'birthDate', 'address', 'telecom'):
-            if key in resource:
-                res[key] = resource[key]
+            res.pop(key, None)
+        res.update(patient_identity(resource))
     for key in ('note', 'text', 'conclusion'):
         res.pop(key, None)
     idents = res.get('identifier')
@@ -1503,8 +1562,26 @@ def _element(value, keys):
     return out or None
 
 
-def _patient_identity(original):
-    """name, birthDate, address and telecom, element by element."""
+def patient_identity(original):
+    """A Patient's identity fields, rebuilt element by element.
+
+    The one rule for what an identified export (intake, check-in) carries of
+    a Patient's name, address, telecom and birthDate. r6/routes.py calls it
+    too, so its output shape is a contract:
+
+        {'name':      [{use, family, given, prefix, suffix}],
+         'address':   [{use, type, line, city, district, state, postalCode,
+                        country}],
+         'telecom':   [{system, value, use, rank}],
+         'birthDate': str}
+
+    Every key is optional, at both levels. A sub-element is kept only when it
+    is a string, a non-empty list of strings, or (`rank`) an int. Anything
+    else is dropped: nested `text`, `period`, `extension`, and a value of
+    another type. An entry left with nothing is dropped, so a HumanName or
+    Address that carries only `text` does not appear, and a field left with
+    no entry is absent, never an empty list. `original` is not changed.
+    """
     out = {}
     for key, keys in (('name', _HUMAN_NAME_KEYS), ('address', _ADDRESS_KEYS),
                       ('telecom', _CONTACT_POINT_KEYS)):
@@ -1704,7 +1781,8 @@ def _checkin_profile(resource, *, patient_id, stored_meta=None):
 
     The intake rules first: apply_redaction (every upstream `display` and
     `text` stripped, then relabelled by code), a Patient's name, birthDate,
-    address and telecom verbatim, top-level note/narrative/conclusion gone.
+    address and telecom from patient_identity, top-level
+    note/narrative/conclusion gone.
     Then the check-in rules on top:
 
     - SSN-class identifiers go by either system spelling AND by v2-0203
@@ -1730,7 +1808,7 @@ def _checkin_profile(resource, *, patient_id, stored_meta=None):
         for key in ('name', 'birthDate', 'address', 'telecom', 'identifier',
                     'extension'):
             res.pop(key, None)
-        res.update(_patient_identity(resource))
+        res.update(patient_identity(resource))
         idents = _patient_identifiers(resource)
         if idents:
             res['identifier'] = idents

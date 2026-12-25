@@ -7,8 +7,8 @@ import pytest
 pytestmark = pytest.mark.extension
 
 
-def test_enroll_creates_session(client, tenant_headers):
-    resp = client.post("/r6/smbp/enroll", headers=tenant_headers,
+def test_enroll_creates_session(client, auth_headers):
+    resp = client.post("/r6/smbp/enroll", headers=auth_headers,
                        json={"patient_ref": "Patient/p1", "language": "es"})
     assert resp.status_code == 201
     body = resp.get_json()
