@@ -20,6 +20,7 @@ import collections
 import json
 import logging
 import os
+import shutil
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -280,7 +281,8 @@ def _download_export(download_links: list, export) -> None:
     The import commits as it goes and a Patient may be its last line, so the
     export must be complete before a reused Patient id can stop it (#1321).
     Fetched once, because Fasten's links are short-lived. Raises
-    ExportTooLarge at the first line that passes the limit.
+    ExportTooLarge at the first line that passes the limit; a line is read
+    into memory before it is measured.
     """
     for url in download_links:
         with _open_export(url) as resp:
@@ -340,8 +342,10 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
 
         try:
             # Before the download: a full disk would end the job there.
+            folder = tempfile.gettempdir()
             logger.info('Fasten: streaming download for job %s; temporary '
-                        'directory %s', task_id, tempfile.gettempdir())
+                        'directory %s, %d MB free', task_id, folder,
+                        shutil.disk_usage(folder).free // 1024 ** 2)
             # An unnamed file, gone when it is closed, and on disk only past
             # _EXPORT_IN_MEMORY: exports run to gigabytes.
             with tempfile.SpooledTemporaryFile(
@@ -576,7 +580,8 @@ def _ingest_one(resource: dict, tenant_id: str,
     ('invalid_id', None) for a caller-supplied id outside the FHIR id shape
     or not a string (an int is coerced; a bool, float, list or object is not).
     Raises on unexpected DB errors, and ReusedPatientId when a Patient would
-    overwrite someone else's (#1321); the caller then drops the whole import.
+    overwrite someone else's (#1321); the caller then keeps nothing
+    that is not already committed.
     `check_patient=False` is for the seed, which has checked already.
 
     `agent_id` and `detail` parameterize the audit event so a caller other

@@ -24,6 +24,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   file, before any of it is stored, so a download that breaks off keeps
   nothing. An export over 10 GB is refused with a plain message and the job
   ends as `failed` (`export_too_large`).
+- Portal imports: one that fails partway keeps only the batches it had already
+  committed, and ends as `failed` also after a database error. Before, the open
+  batch was saved with the failure, or the job stayed unfinished.
 - Portal imports: records lost because another entry in their batch failed
   are no longer counted as ingested in the job, its audit entry and the
   message to the person.

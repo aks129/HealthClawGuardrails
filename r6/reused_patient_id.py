@@ -13,7 +13,8 @@ The details are compared in memory only: never log, audit or return them.
 Not covered: an import that carries no Patient, or a reading that reuses
 another reading's id, goes through unchecked. Two people under one id with
 identical thin details (say, only a birth year), or with one recorded channel
-and the same full birth date, still count as one person.
+and the same full birth date, still count as one person. A caller's bundle to
+the seed is checked only before it is stored (#1330).
 """
 import json
 

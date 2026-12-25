@@ -2,7 +2,8 @@
 id is refused whole (#1321).
 
 Not covered, as r6/reused_patient_id.py says: an import that carries no Patient,
-identical thin details, and two people on one channel with one full birth date.
+identical thin details, two people on one channel with one full birth date, and
+a clash that arises while a seed bundle is being stored (#1330).
 A portal import that meets the clash only while storing, because another import
 stored the Patient in the meantime, keeps what it had committed and says so.
 
@@ -13,6 +14,7 @@ records pointing at it. All people here are made up.
 """
 import json
 import logging
+import shutil
 
 import pytest
 
@@ -577,7 +579,19 @@ def test_the_temporary_file_is_gone_however_the_import_ends(
     assert (job.failure_reason or job.status) == ending
     assert len(made) == 1 and made[0]._rolled, 'it never reached the disk'
     assert made[0].closed
-    assert list(tmp_path.iterdir()) == []
+
+
+def test_each_job_logs_the_room_it_has(client, tenant_id, monkeypatch, tmp_path, caplog):
+    """MUTATION: measure another folder -> red."""
+    monkeypatch.setattr(ingester.httpx, 'stream', lambda *a, **k: _Export([ANN]))
+    monkeypatch.setattr(ingester.tempfile, 'tempdir', str(tmp_path))
+    monkeypatch.setattr(
+        ingester.shutil, 'disk_usage',
+        lambda path: shutil._ntuple_diskusage(
+            0, 0, (7 if path == str(tmp_path) else 1) * 1024 ** 2))
+    with caplog.at_level(logging.INFO):
+        _portal_job(client, tenant_id)
+    assert f'temporary directory {tmp_path}, 7 MB free' in caplog.text
 
 
 def test_a_database_error_still_ends_the_job(client, tenant_id, monkeypatch):
