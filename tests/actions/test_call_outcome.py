@@ -45,7 +45,8 @@ PYTHONDONTWRITEBYTECODE=1); the PR's mutation table is the full record:
   type only the playbook's own fields    -> ..._engine_fields_are_typed_by_the_one_owner
   audit the 404 miss                     -> ..._a_miss_is_unaudited_and_names_nothing
   echo the action id in the 404          -> ..._a_miss_is_unaudited_and_names_nothing
-  drop each clause of _urgent_care_possible -> ..._possible_urgent_care_advice_...
+  drop each clause of _urgent_care_possible
+    or _agent_was_answered               -> ..._possible_urgent_care_advice_...
 """
 import json
 from datetime import timedelta
@@ -498,8 +499,11 @@ def test_the_answer_has_exactly_these_keys(client, fake):
                  'no question mark', 'no exclamation mark',
                  'turn holds nothing but the no',
                  'possible_urgent_care_advice true means',
-                 'that is not confirmed. Tell the person at once',
+                 'and that is not confirmed',
                  'False does not mean no such advice was given',
+                 'When possible_urgent_care_advice is true, or '
+                 'callee_advised_urgent_care is true in quoted, tell the '
+                 'person at once',
                  'other yes words such as "correct"'):
         assert said in body['caveat']
 
@@ -732,6 +736,9 @@ def test_a_yes_to_another_question_is_quoted(client, fake):
 
 URGENT = 'callee_advised_urgent_care'
 _ASKED = ['agent', 'Should they go to urgent care?']
+_ADVICE = ['callee', 'She needs to be seen in the ER tonight.']
+_READ_BACK = 'she should go to the emergency room'
+_BACK = ['agent', 'So she should go to the emergency room?']
 
 
 @pytest.mark.parametrize('value,quote,turns,possible', [
@@ -748,6 +755,9 @@ _ASKED = ['agent', 'Should they go to urgent care?']
      [['callee', 'You should go to'], ['agent', 'Yes?'],
       ['callee', 'urgent care.'],
       ['agent', 'Did you say they should go to urgent care?']], True),
+    (True, 'go to urgent care',
+     [['callee', 'Go to urgent care.'],
+      ['agent', 'So they should go to urgent care?']], True),
     # Characters that are not read, in the turn, the quote or both.
     (True, 'vaya a urgencias', [['callee', 'S\u00ed, vaya a urgencias.']], True),
     (True, 'go to urgent care',
@@ -762,11 +772,34 @@ _ASKED = ['agent', 'Should they go to urgent care?']
     (True, 7, [['callee', 'You need to be seen today.']], True),
     (True, 'you need to go to urgent care',
      [['callee', 'You need to, uh, go to urgent care.']], True),
-    # Our own words, not the callee's.
-    (True, 'go to urgent care', [_ASKED, ['callee', 'I cannot say.']], False),
+    # Our agent's words alone, and what the callee said next.
+    (True, _READ_BACK, [_ADVICE, _BACK, ['callee', 'Yes.']], True),
+    (True, _READ_BACK, [_BACK, ['callee', 'Mm-hmm.']], True),
+    (True, _READ_BACK, [_BACK, ['callee', 'I cannot say.']], True),
+    (True, _READ_BACK, [_BACK, ['callee', 'S\u00ed.']], True),
+    (True, _READ_BACK, [_BACK, ['callee', '...'], ['callee', 'Yes.']], True),
+    (True, _READ_BACK, [_BACK, ['callee', 'No.']], False),
+    (True, _READ_BACK, [_BACK, ['callee', '...'], ['callee', 'No.']], False),
     (True, '\u00bfDebe ir a urgencias?',
-     [['agent', '\u00bfDebe ir a urgencias?'], ['callee', 'I cannot say.']],
+     [['agent', '\u00bfDebe ir a urgencias?'], ['callee', 'No.']], False),
+    #  asked again after a no, and the words split over two agent turns
+    (True, _READ_BACK,
+     [_BACK, ['callee', 'No.'], _BACK, ['callee', 'Yes.']], True),
+    (True, _READ_BACK,
+     [['agent', 'So she should go'], ['callee', 'No.'],
+      ['agent', 'to the emergency room?'], ['callee', 'Yes.']], True),
+    #  a goodbye after the no is not an answer
+    (True, _READ_BACK,
+     [_BACK, ['callee', 'No.'], ['agent', 'Thank you. Goodbye.'],
+      ['callee', 'Goodbye.']], False),
+    #  words under a role we do not know are not known to be the agent's
+    (True, _READ_BACK, [['other', _BACK[1]], ['callee', 'No.']], True),
+    # Known limits, pinned so they stay visible: a no corrected in a later
+    # turn, and a callee who did not speak again after our read-back.
+    (True, _READ_BACK,
+     [_BACK, ['callee', 'No.'], ['callee', 'Sorry, yes, send her in.']],
      False),
+    (True, _READ_BACK, [_ADVICE, _BACK], False),
     # No one the call reached said anything.
     (True, 'go to urgent care', [_ASKED], False),
     (True, None, [_ASKED, ['callee', '...']], False),
@@ -775,7 +808,7 @@ _ASKED = ['agent', 'Should they go to urgent care?']
     (None, 'go to urgent care', [['callee', 'Go to urgent care.']], False),
     ('yes', 'go to urgent care', [['callee', 'Go to urgent care.']], False),
 ])
-def test_possible_urgent_care_advice_is_told_unless_it_is_not_the_callees(
+def test_possible_urgent_care_advice_is_told_unless_nothing_supports_it(
         client, fake, value, quote, turns, possible):
     """And it never makes the field quoted. The PR lists the mutations."""
     action_id = _recorded(client, fake, turns=turns, extracted={
