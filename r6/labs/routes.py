@@ -39,8 +39,8 @@ def register_labs_routes(blueprint, deps):
     authenticate_tenant_read = deps["authenticate_tenant_read"]
 
     def _stored_observations(tenant_id):
-        """The tenant's own live Observations, newest import first, capped
-        at the read cap.
+        """The tenant's own live Observations, newest import first, and
+        one more than the read cap so the caller can tell there are more.
 
         Every read in this module skips soft-deleted rows (is_deleted=False):
         a tombstoned result must not be interpreted back to the patient, and
@@ -52,7 +52,7 @@ def register_labs_routes(blueprint, deps):
                            is_deleted=False)
                 .order_by(R6Resource.last_updated.desc(),
                           R6Resource.id.desc())
-                .limit(OBSERVATION_READ_CAP)
+                .limit(OBSERVATION_READ_CAP + 1)
                 .all())
         return [row.to_fhir_json() for row in rows]
 
@@ -60,7 +60,7 @@ def register_labs_routes(blueprint, deps):
         """Return (observations, ignored_count, subject, read_capped).
         Tolerates malformed input. `subject` is set only on the ?subject
         branch, the one input guaranteed to hold a single patient's results.
-        `read_capped` is True when a stored read stopped at the read cap.
+        `read_capped` is True when stored results were left unread.
 
         Four inputs, in precedence order: an explicit ?subject (or Parameters
         subject), a Bundle, a single Observation, or NOTHING — in which case
@@ -110,7 +110,7 @@ def register_labs_routes(blueprint, deps):
             from r6.caregaps.routes import subject_rows
             observations, ignored = subject_rows(
                 "Observation", subject, tenant_id,
-                limit=OBSERVATION_READ_CAP)
+                limit=OBSERVATION_READ_CAP + 1)
             stored = True
         elif body.get("resourceType") == "Bundle":
             for e in body.get("entry", []):
@@ -126,9 +126,9 @@ def register_labs_routes(blueprint, deps):
         else:
             observations = _stored_observations(tenant_id)
             stored = True
-        read_capped = stored and len(observations) >= OBSERVATION_READ_CAP
+        read_capped = stored and len(observations) > OBSERVATION_READ_CAP
         if stored:
-            observations = newest_by_test(observations)
+            observations = newest_by_test(observations[:OBSERVATION_READ_CAP])
         return observations, ignored, (subject or None), read_capped
 
     def _patient_for(obs, tenant_id, cache):
@@ -197,7 +197,8 @@ def register_labs_routes(blueprint, deps):
         summary["ignored"] = ignored
         if read_capped:
             # Older imports exist that this call did not look at, so "no
-            # result here" is not "no result in the record".
+            # result here" is not "no result in the record". No client reads
+            # this yet.
             summary["read_capped"] = True
         if trends:
             summary["trends"] = trends

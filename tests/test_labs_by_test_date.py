@@ -145,11 +145,16 @@ def test_the_other_date_fields_are_read(fields):
 
 def test_a_read_that_stops_at_the_cap_says_so(
         app, client, tenant_id, tenant_headers, monkeypatch):
-    """MUTATION: drop `read_capped` from the summary -> red."""
+    """MUTATION: drop `read_capped` from the summary, or set it at exactly
+    the cap (`>=`) -> red."""
     from r6.labs import routes
     _store(app, tenant_id, [PATIENT, *_vitals(5)])
     summary, _ = _interpret(client, tenant_headers)
     assert "read_capped" not in summary
+    monkeypatch.setattr(routes, "OBSERVATION_READ_CAP", 5)
+    for subject in ("Patient/p1", None):  # exactly the cap: all were read
+        summary, kept = _interpret(client, tenant_headers, subject)
+        assert "read_capped" not in summary and len(kept) == 5
     monkeypatch.setattr(routes, "OBSERVATION_READ_CAP", 4)
     for subject in ("Patient/p1", None):
         summary, kept = _interpret(client, tenant_headers, subject)
@@ -157,7 +162,8 @@ def test_a_read_that_stops_at_the_cap_says_so(
 
 
 def test_every_code_the_chart_draws_is_a_tracked_test():
-    """A code added to the chart and not here could be crowded out again."""
+    """A code added to the chart and not here could be crowded out again.
+    MUTATION: drop "2089-1" from `_SAME_TEST` -> red."""
     from r6.labs.select import PER_TEST, TRACKED
     src = (pathlib.Path(__file__).resolve().parent.parent / "templates"
            / "mcp_apps" / "lab_trends.html").read_text(encoding="utf-8")

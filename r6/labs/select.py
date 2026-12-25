@@ -5,10 +5,9 @@ Results used to be the 200 most recently IMPORTED. An import writes vitals
 and labs in any order, so 1,000 vitals written after four older cholesterol
 results left no cholesterol to answer with. Chosen per test, by test date.
 
-Three bounds on the work, none of them a function of the size of the chart:
-the caller reads at most OBSERVATION_READ_CAP of the person's rows, the sort
-here is over those rows alone, and at most RESULT_CAP are interpreted,
-redacted and returned.
+Two bounds on the work: the choice is made from at most OBSERVATION_READ_CAP
+of the person's rows, and at most RESULT_CAP are interpreted, redacted and
+returned.
 """
 
 import re
@@ -17,8 +16,10 @@ from datetime import datetime, timezone
 from r6.labs.interpret import LOINC_RANGES
 from r6.safe_read import as_dict, codes
 
-#: Most of one person's stored Observations one call reads, newest import
-#: first. A chart that reaches it is reported as such, never cut in silence.
+#: Most of one person's stored Observations one call chooses from, newest
+#: import first. `Observation/$interpret` says when a chart holds more
+#: (`summary.read_capped`). The visit brief reads to the same cap and does
+#: not say so.
 OBSERVATION_READ_CAP = 10_000
 #: Most results one call interprets and returns.
 RESULT_CAP = 200

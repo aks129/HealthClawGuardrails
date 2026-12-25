@@ -174,8 +174,7 @@ def _lab_trend_lines(tenant_id: str,
         if state != "tenant-default":
             return []
         from r6.labs.select import OBSERVATION_READ_CAP, newest_by_test
-        # Chosen as Observation/$interpret?subject= chooses, so the brief and
-        # the chat compare the same rows.
+        # Chosen by the same function Observation/$interpret?subject= uses.
         result = evaluate_creatinine_aki(newest_by_test(subject_resources(
             "Observation", subject, tenant_id,
             limit=OBSERVATION_READ_CAP)))
