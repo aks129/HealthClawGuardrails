@@ -209,6 +209,7 @@ def test_a_response_rewritten_after_review_is_not_rendered(
 
 def test_a_planted_response_id_without_a_digest_is_not_rendered(
         app, tenant_id, monkeypatch):
+    """MUTATION: treat an absent digest as a match in execute() -> red."""
     monkeypatch.setenv('PUBLIC_BASE_URL', BASE_URL)
     with app.app_context():
         qr_id = _persist_qr(tenant_id, _reviewed_qr())
