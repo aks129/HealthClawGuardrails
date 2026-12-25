@@ -138,6 +138,15 @@ def _handle_export_success(payload: dict) -> None:
         logger.warning(
             'Fasten export_success: missing or unusable required fields')
         return
+    if empty:
+        counts = _export_counts(payload)
+        if any(counts):
+            logger.warning('Fasten export_success: no links, but stats count '
+                           'records')
+            return
+        if not counts:
+            logger.warning('Fasten export_success: no links, and no count to '
+                           'check')
 
     conn = FastenConnection.query.filter_by(
         org_connection_id=org_connection_id
@@ -213,33 +222,32 @@ def _handle_export_success(payload: dict) -> None:
 
 
 def _is_empty_export(payload: dict) -> bool:
-    """True when a success event says plainly that there is nothing to fetch.
+    """True when a success event says plainly that it has no links.
 
     Without a job a client that polls job status waits forever, so an empty
     export runs the ordinary ingest with no links and finishes with zero
     records. `download_links` must be there, as [] or null: a missing or
-    unreadable field may be a changed payload, and reading that as "no
-    records" would be false. So would `stats` that count some: both fields
-    read here are in Fasten's documented example of this event
+    unreadable field may be a changed payload.
+    """
+    return ('download_links' in payload
+            and payload['download_links'] in ([], None)
+            and all(isinstance(payload.get(k), str)
+                    for k in ('task_id', 'org_connection_id')))
+
+
+def _export_counts(payload: dict) -> list:
+    """The record counts in an event's `stats`; [] when none can be read.
+
+    Both fields are in Fasten's documented example of the success event
     (https://docs.connect.fastenhealth.com/webhooks/events, read 2026-12-25).
     """
-    if 'download_links' not in payload:
-        return False
-    if payload['download_links'] not in ([], None):
-        return False
-    if not all(isinstance(payload.get(k), str)
-               for k in ('task_id', 'org_connection_id')):
-        return False
     stats = payload.get('stats')
     if not isinstance(stats, dict):
-        return True
+        return []
     by_type = stats.get('total_by_resource_type')
-    if stats.get('total_resources') or (
-            isinstance(by_type, dict) and any(by_type.values())):
-        logger.warning('Fasten export_success: no links, but stats count '
-                       'records')
-        return False
-    return True
+    counts = [stats.get('total_resources'),
+              *(by_type.values() if isinstance(by_type, dict) else ())]
+    return [c for c in counts if c or c == 0]
 
 
 def _launch_ingest(job_id, download_links, tenant_id, task_id):

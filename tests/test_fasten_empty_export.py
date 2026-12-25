@@ -163,6 +163,14 @@ def test_links_that_come_later_for_the_same_export_are_imported(client, runs):
     assert runs == [[], ["https://export.invalid/x.jsonl"]]
 
 
+def test_links_run_a_failed_export_again(client, runs):
+    """MUTATION: skip a failed job as if it were complete."""
+    _job(status="failed", failure_reason="http error")
+    _deliver(client, download_links=LINKS)
+    assert _jobs() == [(TASK, "pending", 0, None)]
+    assert runs == [["https://export.invalid/x.jsonl"]]
+
+
 def test_a_link_in_the_deprecated_field_is_still_a_link(client, runs):
     """MUTATION: call an event empty without looking at `download_link`."""
     _job(status="pending",
@@ -173,12 +181,25 @@ def test_a_link_in_the_deprecated_field_is_still_a_link(client, runs):
     assert runs == [["https://export.invalid/new"]]
 
 
-def test_a_stopped_empty_import_finishes_on_retry(client, runs):
-    """MUTATION: refuse a retry whose stored list of links is empty."""
+@pytest.mark.parametrize("rescue", ["retry", "reaper"])
+def test_a_stopped_empty_import_is_picked_up(client, runs, monkeypatch, rescue):
+    """A repeat of the event does not restart it; these two do.
+    MUTATION: refuse a retry whose stored list of links is empty."""
     _job(status="downloading", download_links_json="[]")
-    assert client.post(f"/fasten/jobs/{TASK}/retry", headers={
-        "X-Tenant-Id": TENANT,
-        "X-Step-Up-Token": generate_step_up_token(TENANT)}).status_code == 202
+    _deliver(client, download_links=[])
+    assert _jobs() == [(TASK, "downloading", 0, None)] and runs == []
+    if rescue == "retry":
+        assert client.post(f"/fasten/jobs/{TASK}/retry", headers={
+            "X-Tenant-Id": TENANT, "X-Step-Up-Token":
+                generate_step_up_token(TENANT)}).status_code == 202
+    else:
+        monkeypatch.setenv("FASTEN_PUBLIC_KEY", "public_x")
+        monkeypatch.setenv("FASTEN_PRIVATE_KEY", "private_x")
+        monkeypatch.setattr(reaper, "ZOMBIE_MIN_AGE", -reaper.ZOMBIE_MIN_AGE)
+        monkeypatch.setattr(reaper, "trigger_ehi_export",
+                            lambda *a: {"task_id": TASK})
+        assert reaper.reap_zombie_jobs() == 1
+        _deliver(client, download_links=[])
     assert _jobs() == EMPTY
 
 
@@ -212,10 +233,11 @@ def test_an_unsigned_event_records_nothing(client, runs):
 
 
 def test_a_failed_export_still_reads_failed(client, runs):
-    """An empty success after the failure does not turn it into a finish.
+    """The reason is the one Fasten documents for no records in TEFCA mode.
+    An empty success after it does not turn it into a finish.
     MUTATION: let an empty event reset a failed job."""
-    _deliver(client, "failed", failure_reason="token_refresh_failure")
-    failed = [(TASK, "failed", 0, "token_refresh_failure")]
+    _deliver(client, "failed", failure_reason="tefca_no_documents_found")
+    failed = [(TASK, "failed", 0, "tefca_no_documents_found")]
     assert _jobs() == failed
     _deliver(client, download_links=[])
     assert _jobs() == failed and runs == []
@@ -236,12 +258,35 @@ def test_an_empty_export_after_access_ended_makes_no_job(client, runs, how):
         tenant_id=TENANT, event_type="fasten_import_refused").count() == 1
 
 
-def test_a_linked_chat_is_not_told_that_records_came(
-        client, runs, monkeypatch):
+@pytest.mark.parametrize("stats", [..., {"total_resources": 0}],
+                         ids=["no-count", "counted-zero"])
+def test_a_linked_chat_is_told_only_what_was_seen(
+        client, runs, monkeypatch, stats):
     """MUTATION: send the ordinary import message for an empty export."""
     sent = []
     monkeypatch.setattr("r6.telegram_push.notify_tenant",
                         lambda tenant, text: sent.append((tenant, text)))
-    _deliver(client, download_links=[])
-    assert sent == [(TENANT, "*Import finished*\n"
-                             "Your health system sent no records this time.")]
+    _deliver(client, download_links=[], stats=stats)
+    assert sent == [(TENANT, "*Import finished*\nNo records came through from "
+                             "your health system this time. That doesn't mean "
+                             "you have none.")]
+
+
+@pytest.mark.parametrize("stats,line", [
+    (..., "no links, and no count to check"),
+    ("12", "no links, and no count to check"),
+    ({"total_resources": ""}, "no links, and no count to check"),
+    ({"total_resources": 0}, None),
+    ({"total_by_resource_type": {"Condition": 0}}, None),
+    (DOCUMENTED_STATS, "no links, but stats count records"),
+], ids=["missing", "not-an-object", "not-a-count", "zero", "zero-by-type",
+        "counted"])
+def test_the_log_says_once_when_the_count_is_absent_or_disagrees(
+        client, runs, caplog, stats, line):
+    """MUTATION: say nothing when there was no count; or log a counted
+    export as missing fields too."""
+    _deliver(client, download_links=[], stats=stats)
+    said = [r.getMessage() for r in caplog.records
+            if r.name == "r6.fasten.routes" and r.levelname == "WARNING"]
+    assert said == ([f"Fasten export_success: {line}"] if line else [])
+    assert len(_jobs()) == (0 if stats is DOCUMENTED_STATS else 1)

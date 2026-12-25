@@ -171,6 +171,9 @@ After ingestion completes, run Curatr evaluation on clinical resources:
 6. curatr.apply_fix(resource, fixes)   → apply with Provenance trail
 ```
 
+A `complete` job can hold 0 records, because an export can come back empty.
+Check `ingested_resources` before you say that records arrived.
+
 Curatr checks ingested resources for:
 - Deprecated code systems (ICD-9-CM flagged as critical)
 - Invalid RxNorm, LOINC, SNOMED, CVX codes
