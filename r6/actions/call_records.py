@@ -16,6 +16,7 @@ from datetime import timedelta
 from models import db
 from r6.actions.models import ProposedAction, _utcnow
 from r6.actions.voice import DISPOSITIONS, keypad_flags, verdict
+from r6.actions.voice.menu_notice import notice_unconfirmed
 from r6.audit import add_audit_event
 
 #: Six times the longest call calls.py plans (MAX_DURATION_S), so ringing,
@@ -115,7 +116,12 @@ def _record(action_id, tenant_id, event, provider, state, code):
                    else 'unknown')
     duration = _duration_s(event)
     turns, extracted = event.turns, event.extracted
-    flags = keypad_flags(event)
+    # False on a call that never connected means there was no one to tell,
+    # not that someone was told. Any other end but 'human' is flagged: the
+    # provider does not say that a person was reached.
+    flags = dict(keypad_flags(event), notice_unconfirmed=(
+        state != 'failed' and (disposition != 'human'
+                               or notice_unconfirmed(event.steps))))
     if _fasten_models_mod.tenant_closed(tenant_id):
         turns, extracted = (), {}
     db.session.add(CallRecord(

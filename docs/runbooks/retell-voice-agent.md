@@ -125,6 +125,33 @@ row say:
 | `keys_pressed` | How many keys were recognised in the report. Never which. |
 | `long_key_run` | `LONG_KEY_RUN` (`r6/actions/voice/__init__.py`) or more keys with nothing said between them: it may have entered data. A menu that speaks after each key splits the run, so read `keys_pressed` too. |
 | `keys_unread` | At least one press whose keys could not be read. Each counts as one key, its least, so `long_key_run` false then proves nothing. |
+| `notice_unconfirmed` | The report does not positively show that whoever spoke last was told it is an AI assistant and a recorded call. `False` only for a call that never connected (no one to tell), or when all of these hold: Retell's analysis says a person was reached; the report lists at least one tool call; and after the last sign of a menu someone spoke, the assistant then said the whole notice, and exactly one reply of one sentence followed. |
+
+**Expect `notice_unconfirmed` on most calls, and read the transcript of each.** A
+report does not say who is speaking, so a second reply after the notice may be
+someone the call was passed to. A sign of a menu is a key press, a tool call or
+turn this code does not know, "representative", or menu, hold or handoff words
+from the other side; those words are only an extra signal.
+`GET /r6/actions/<id>/outcome` gives the flag too, and `true` for a record made
+before it.
+
+`False` is not proof. It cannot see:
+
+- a silent handoff: one person hears the notice and another gives the one reply;
+- two people joined into one turn with no full stop or other break between them;
+- a recording taken for a person, if it uses no menu words and Retell's analysis
+  says a person was reached;
+- key presses that Retell leaves out of a report that lists another tool call;
+- that the notice came late, after the person had already said something.
+
+A notice said with any negation in the same turn does not count, whatever the
+negation is about.
+
+It does not make the assistant repeat the notice.
+
+**Revisit this rule with real reports before call volume grows.** It is this
+strict because calls are few and supervised, so a person can read nearly every
+transcript. That stops being true at volume.
 
 No page shows these flags yet (#1279); until one does, read them in the audit
 trail.

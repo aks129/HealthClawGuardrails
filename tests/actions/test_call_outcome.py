@@ -489,11 +489,13 @@ def test_the_answer_has_exactly_these_keys(client, fake):
     a reader of the JSON needs."""
     body = _outcome(client, fake, {}, ['Yes.'])
     assert set(body) == {'action_id', 'status', 'disposition', 'duration_s',
-                         'evaluation', 'quoted', 'not_quoted', 'caveat'}
+                         'evaluation', 'quoted', 'not_quoted', 'caveat',
+                         'notice_unconfirmed'}
     assert body['caveat'] == call_outcome.CAVEAT
     for said in ('not confirmed', 'week, month and year were not',
                  'local time of the office', 'not_quoted is unknown, not false',
                  'no question mark', 'no exclamation mark',
+                 'notice_unconfirmed true means',
                  'turn holds nothing but the no',
                  'other yes words such as "correct"'):
         assert said in body['caveat']

@@ -37,6 +37,9 @@ CAVEAT = (
     'were compared; the week, month and year were not. A time without an '
     'offset is the local time of the office that was called. A field in '
     'not_quoted is unknown, not false: the call was not found to state it. '
+    'notice_unconfirmed true means the report does not show that '
+    'whoever spoke last was told this was an AI assistant and a recorded '
+    'call: a person should look at the call. '
     'Check with the business before acting on it.')
 
 #: Typeset characters read as their plain forms.
@@ -279,6 +282,15 @@ def _stored(record):
     return extracted, turns
 
 
+def _notice_unconfirmed(record):
+    """The stored flag (r6/actions/voice/menu_notice.py). A record from
+    before it, or one that cannot be read, is flagged."""
+    try:
+        return json.loads(record.flags_json)['notice_unconfirmed'] is not False
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
 def typed_outcome(action, extracted, turns):
     """(quoted, not_quoted, evaluation). Only the sealed outcome field
     names are considered. A field is quoted when all of these hold:
@@ -401,4 +413,5 @@ def call_outcome(action_id):
                     'duration_s': record.duration_s,
                     'evaluation': evaluation,
                     'quoted': quoted, 'not_quoted': not_quoted,
+                    'notice_unconfirmed': _notice_unconfirmed(record),
                     'caveat': CAVEAT})

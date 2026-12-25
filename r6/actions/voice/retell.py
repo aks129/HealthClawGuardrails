@@ -75,6 +75,7 @@ from urllib.parse import quote
 from r6.actions.playbooks.render import allows_keypad
 from r6.actions.rails import _ProviderTransportError, _safe_json, _safe_request
 from r6.actions.voice import CallEvent, PlacedCall, verdict
+from r6.actions.voice.menu_notice import OTHER
 from r6.constant_time import equal
 
 logger = logging.getLogger(__name__)
@@ -652,6 +653,31 @@ def _key_runs(call):
     return tuple(runs)
 
 
+def _steps(call):
+    """CallEvent.steps, from transcript_with_tool_calls, or None when it is
+    not a list this can read, or lists no tool call at all: then it does not
+    show whether keys were pressed. Ending the call, and a tool's own answer, are
+    left out: neither is a sign of a menu. A role not known here is kept as
+    'other', since it may be one."""
+    turns = call.get('transcript_with_tool_calls')
+    if not isinstance(turns, list) or not all(
+            isinstance(t, dict) for t in turns) or not _tool_calls(call)[0]:
+        return None
+    steps, end = [], CALL_TOOLS[0]['type']
+    for turn in turns:
+        role, words = turn.get('role'), turn.get('content')
+        # Called "end_call" by whichever of its two names it has, not one.
+        named = [n for n in (turn.get('type'), turn.get('name'))
+                 if n is not None]
+        ending = (role == 'tool_call_invocation' and bool(named)
+                  and all(n == end for n in named))
+        if role in ('agent', 'user') and isinstance(words, str):
+            steps.append((_ROLES[role], words))
+        elif not (role == 'tool_call_result' or ending):
+            steps.append((OTHER, ''))
+    return tuple(steps)
+
+
 def _tool_calls(call):
     """(seen, unrecognised): how many tool calls the report lists, and how
     many of those are neither a press nor ending the call, the only two the
@@ -693,6 +719,7 @@ def _event(call, *, terminal, over):
                     if t.get('role') in _ROLES),
         extracted=dict(_answers(call)),
         key_runs=_key_runs(call),
+        steps=_steps(call),
         tool_calls_seen=seen,
         tool_calls_unrecognised=unrecognised,
         started_at=_when(call.get('start_timestamp')),
