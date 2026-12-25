@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: once a form is being made or is finished, its PDF and the
+  answers the person approved cannot be rewritten. A PUT on either answers 403,
+  `Bundle/$ingest-context` answers 400, a file upload reports the entry as
+  `locked_record`, and other imports count it as refused. The name in the PDF title comes from the approved answers, so a
+  later rename does not change it (#1171).
 - Imports: a Patient that would replace a stored one under the same id is
   refused when it came from a different recorded source, or when its details
   do not show the same person (#1321). None of that import is stored, except

@@ -31,8 +31,9 @@ from werkzeug.http import (
 )
 from models import db
 from r6 import checkin as _checkin, ktc as _ktc
-from r6 import constant_time
-from r6.models import R6Resource, ContextEnvelope, ContextItem, AuditEventRecord
+from r6 import constant_time, record_lock
+from r6.models import (R6Resource, ContextEnvelope, ContextItem,
+                       AuditEventRecord, RecordLocked)
 from r6.validator import R6Validator
 from r6.audit import add_audit_event, record_audit_event
 from r6.log_safety import loggable_id, payload_shape, vendor_request_id
@@ -621,7 +622,9 @@ def update_resource(resource_type, resource_id):
                                       'Resource has been modified (ETag mismatch)'), 409
 
     resource_json = json.dumps(body, separators=(',', ':'), sort_keys=True)
-    resource.update_resource(resource_json)
+    refused = record_lock.update(resource, resource_json)  # #1171
+    if refused:
+        return refused
 
     try:
         add_audit_event('update', resource_type, resource_id,
@@ -1103,6 +1106,11 @@ def ingest_context():
                                    if types_summary else '')))
         db.session.commit()
         return jsonify(result), 201
+    except RecordLocked as e:
+        # Audited like the PUT refusal; nothing of the bundle is kept.
+        db.session.rollback()
+        record_lock.audit_refusal(tenant_id, e.resource_type, e.resource_id)
+        return _operation_outcome('error', 'invalid', str(e)), 400
     except ValueError as e:
         return _operation_outcome('error', 'invalid', str(e)), 400
     except ReusedPatientId:
@@ -2389,9 +2397,11 @@ def ingest_bundle():
         except ReusedPatientId:
             # The one entry that refuses the whole upload (#1321): the other
             # entries may be this second person's records.
-            return jsonify(refuse_import(
+            body = refuse_import(
                 tenant_id, 'ingest_bundle', 'direct-upload',
-                f'entries={len(entries_raw)} correlation={correlation_id}')), 409
+                f'entries={len(entries_raw)} correlation={correlation_id}')
+            record_lock.keep_refusals(tenant_id, 'direct-upload', entries_raw, errors)
+            return jsonify(body), 409
         except Exception as exc:  # noqa: BLE001
             # NEVER return `str(exc)` — SQL driver messages can echo
             # statements and parameters that carry PHI. Log ONLY the
@@ -2423,6 +2433,11 @@ def ingest_bundle():
                            'code': 'invalid_resource_id',
                            'message': 'entry.resource.id is not a valid '
                                       'FHIR id and was refused'})
+        elif result == 'locked':
+            skipped += 1
+            errors.append({'index': idx, 'resourceType': rtype,
+                           'code': 'locked_record',
+                           'message': record_lock.LOCKED_RECORD_MESSAGE})
         else:
             skipped += 1
             errors.append({'index': idx, 'resourceType': rtype,
