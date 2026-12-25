@@ -338,6 +338,7 @@ def test_a_portal_import_that_meets_the_clash_late_says_what_it_kept(
 
 def test_a_numeric_zero_id_is_checked_before_storing(
         client, tenant_id, monkeypatch, told):
+    """MUTATION: take 0 for no id -> red, the readings before it are kept."""
     store(tenant_id, {**ANN, 'id': '0'})
     records = [reading(f'b-{n}') for n in range(25)]
     assert by_portal(client, tenant_id, [*records, {**BEN, 'id': 0}],
@@ -493,6 +494,7 @@ def test_each_link_is_downloaded_once(client, tenant_id, monkeypatch):
 
 def test_a_download_that_breaks_off_keeps_nothing(
         client, tenant_id, monkeypatch):
+    """MUTATION: ignore the break and import what came -> red."""
     class Broken(_Export):
         def iter_lines(self):
             yield from self.lines
@@ -509,6 +511,88 @@ def test_a_download_that_breaks_off_keeps_nothing(
     db.session.expire_all()
     assert db.session.get(FastenJob, job_id).failure_reason == 'ReadError'
     assert rows(tenant_id) == {}
+
+
+def _portal_job(client, tenant, task='one-job'):
+    """Run a portal import over two links; its job afterwards."""
+    job = FastenJob(task_id=task, org_connection_id='conn-1',
+                    tenant_id=tenant, status='pending')
+    db.session.add(job)
+    db.session.commit()
+    job_id = job.id
+    ingester.stream_ingest(client.application, job_id,
+                           ['https://example.test/a', 'https://example.test/b'],
+                           tenant)
+    db.session.expire_all()
+    return db.session.get(FastenJob, job_id)
+
+
+def test_an_export_over_the_size_limit_is_refused_whole(
+        client, tenant_id, monkeypatch, told):
+    """The limit is over all links together: the first one fits. MUTATIONS:
+    no limit, or a limit for each link -> red, the job completes."""
+    lines = [json.dumps(ANN), json.dumps(reading('a'))]
+    size = sum(len(line) + 1 for line in lines)
+    monkeypatch.setattr(ingester.httpx, 'stream',
+                        lambda *a, **k: _Export([ANN, reading('a')]))
+    monkeypatch.setattr(ingester, '_EXPORT_MAX_BYTES', 2 * size - 1)
+    job = _portal_job(client, tenant_id)
+    assert (job.status, job.failure_reason) == ('failed', 'export_too_large')
+    assert job.completed_at is not None
+    assert rows(tenant_id) == {}
+    assert told == [ingester.TOO_LARGE_MESSAGE]
+    assert [a.detail for a in audits(tenant_id) if a.outcome == 'failure'] == [
+        'job=one-job reason=export_too_large kept=0']
+    # At the limit exactly it is stored.
+    monkeypatch.setattr(ingester, '_EXPORT_MAX_BYTES', 2 * size)
+    assert _portal_job(client, tenant_id, 'two-job').status == 'complete'
+
+
+@pytest.mark.parametrize('ending', [
+    'complete', 'ReadError', 'export_too_large', REFUSED_CODE])
+def test_the_temporary_file_is_gone_however_the_import_ends(
+        client, tenant_id, monkeypatch, tmp_path, ending):
+    """MUTATION: open it without `with` -> red, it is not closed."""
+    class Portal(_Export):
+        def iter_lines(self):
+            yield from self.lines
+            if ending == 'ReadError':
+                raise ingester.httpx.ReadError('gone')
+    if ending == REFUSED_CODE:
+        store(tenant_id, ANN)
+    if ending == 'export_too_large':
+        monkeypatch.setattr(ingester, '_EXPORT_MAX_BYTES', 700)
+    records = [BEN, *(reading(f'a-{n}') for n in range(12))]
+    monkeypatch.setattr(ingester.httpx, 'stream', lambda *a, **k: Portal(records))
+    monkeypatch.setattr(ingester, '_EXPORT_IN_MEMORY', 64)
+    monkeypatch.setattr(ingester.tempfile, 'tempdir', str(tmp_path))
+    made = []
+    real = ingester.tempfile.SpooledTemporaryFile
+
+    def temporary(**kwargs):
+        made.append(real(**kwargs))
+        return made[-1]
+    monkeypatch.setattr(ingester.tempfile, 'SpooledTemporaryFile', temporary)
+    job = _portal_job(client, tenant_id)
+    assert (job.failure_reason or job.status) == ending
+    assert len(made) == 1 and made[0]._rolled, 'it never reached the disk'
+    assert made[0].closed
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_database_error_still_ends_the_job(client, tenant_id, monkeypatch):
+    """MUTATION: do not roll back first -> red, the job stays unfinished."""
+    from sqlalchemy.exc import IntegrityError
+
+    def broken(*_a):
+        db.session.add(FastenJob(task_id='one-job', status='pending',
+                                 org_connection_id='c', tenant_id=tenant_id))
+        db.session.flush()  # the task id is taken
+    monkeypatch.setattr(ingester.httpx, 'stream', lambda *a, **k: _Export([ANN]))
+    monkeypatch.setattr(ingester, 'refuse_reused_ids', broken)
+    job = _portal_job(client, tenant_id)
+    assert (job.status, job.failure_reason) == ('failed',
+                                                IntegrityError.__name__)
 
 
 def test_a_refusal_after_a_disconnect_stays_a_disconnect(

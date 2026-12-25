@@ -7,7 +7,8 @@ into the HealthClaw Guardrails resource store with full audit trail.
 Design:
 - Streams downloads (httpx streaming) to handle 30MB–3GB files without OOM,
   into a temporary file, so the whole export is checked before any is stored.
-  Past _EXPORT_IN_MEMORY that needs a disk-backed TMPDIR with room for it
+  Past _EXPORT_IN_MEMORY that needs a disk-backed TMPDIR with room for it.
+  An export over _EXPORT_MAX_BYTES is refused, and none of it is stored
 - Runs in a daemon thread so the webhook handler returns 200 immediately
 - Commits progress every _PROGRESS_BATCH resources (avoids long DB locks)
 - Skips unsupported resource types gracefully (no crash, counted per type
@@ -40,6 +41,14 @@ logger = logging.getLogger(__name__)
 
 _PROGRESS_BATCH = 10  # commit progress every N resources (observability)
 _EXPORT_IN_MEMORY = 32 * 1024 * 1024  # bytes held before a temporary file
+# Bytes one export may fill, over all its links. Exports run to about 3 GB
+# (knowledge/integrations/knowledge.md), so this stops only a runaway one.
+_EXPORT_MAX_BYTES = 10 * 1024 ** 3
+TOO_LARGE_CODE = 'export_too_large'
+TOO_LARGE_MESSAGE = (
+    'These records were not added. The file from your health system is larger '
+    'than we can take in. Nothing from this import was saved. Trying again '
+    'will give the same answer, so please contact support.')
 _DOWNLOAD_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=60.0, pool=10.0)
 
 # The CHARSET is the security control here, not the length. A caller-supplied
@@ -262,18 +271,25 @@ def _open_export(url: str):
                         follow_redirects=True, auth=auth)
 
 
+class ExportTooLarge(Exception):
+    """The export passed _EXPORT_MAX_BYTES while it was downloading."""
+
+
 def _download_export(download_links: list, export) -> None:
     """Copy every line of every link into `export`, storing no record yet.
 
     The import commits as it goes and a Patient may be its last line, so the
     export must be complete before a reused Patient id can stop it (#1321).
-    Fetched once, because Fasten's links are short-lived.
+    Fetched once, because Fasten's links are short-lived. Raises
+    ExportTooLarge at the first line that passes the limit.
     """
     for url in download_links:
         with _open_export(url) as resp:
             resp.raise_for_status()
             for line in resp.iter_lines():
                 export.write(line.strip().encode('utf-8') + b'\n')
+                if export.tell() > _EXPORT_MAX_BYTES:
+                    raise ExportTooLarge
     export.seek(0)
 
 
@@ -475,34 +491,40 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                 logger.warning('Fasten notify push failed: %s',
                                type(notify_exc).__name__)
 
-        except ReusedPatientId:
+        except (ReusedPatientId, ExportTooLarge) as stop:
             db.session.rollback()
             if _stopped_by_disconnect(job_id, task_id, tenant_id,
                                       org_connection_id):
                 return
+            too_large = isinstance(stop, ExportTooLarge)
+            code = TOO_LARGE_CODE if too_large else REFUSED_CODE
             job.status = 'failed'
-            job.failure_reason = REFUSED_CODE
+            job.failure_reason = code
             job.completed_at = datetime.now(timezone.utc)
             add_audit_event(
                 event_type='fasten_import_refused',
                 agent_id='fasten-connect',
                 tenant_id=tenant_id,
                 outcome='failure',
-                detail=f'job={task_id} reason={REFUSED_CODE} kept={saved}',
+                detail=f'job={task_id} reason={code} kept={saved}',
             )
             db.session.commit()
             logger.warning('Fasten job %s refused: %s kept=%d', task_id,
-                           REFUSED_CODE, saved)
+                           code, saved)
             try:
                 from r6.telegram_push import notify_tenant
                 # Some are kept when, for example, another import stored the
                 # Patient after this one had checked and begun to store.
-                notify_tenant(tenant_id, STOPPED_PARTWAY_MESSAGE if saved
+                notify_tenant(tenant_id, TOO_LARGE_MESSAGE if too_large
+                              else STOPPED_PARTWAY_MESSAGE if saved
                               else REFUSED_MESSAGE)
             except Exception:  # pragma: no cover - defensive
                 pass
 
         except Exception as exc:
+            # After a database error the session takes no write until this,
+            # and the job would never be marked failed.
+            db.session.rollback()
             job.status = 'failed'
             # Persist only a bounded category. Exception strings from HTTP and
             # database clients commonly embed URLs, tokens, or bound FHIR JSON.

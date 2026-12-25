@@ -14,14 +14,16 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   because another import stored that Patient in the meantime, keeps what it had
   already committed and says so in its message and audit entry (`kept=N`). A
   bundle to `/internal/seed` is checked only before it is stored, so a clash
-  that arises after that is not caught (#1330). A
+  that arises after that is not caught: its records are stored under the other
+  person's Patient, and the answer is 201 (#1330). A
   file upload, a connected app's bundle, a caller's own bundle to
   `/internal/seed` and `Bundle/$ingest-context` answer 409
   (`patient_id_in_use` on the first three); a connected app that has
   already had its 200 is not told, but the person is. A portal import ends as
   `failed` with that reason. A portal export is now downloaded whole, into a temporary
   file, before any of it is stored, so a download that breaks off keeps
-  nothing.
+  nothing. An export over 10 GB is refused with a plain message and the job
+  ends as `failed` (`export_too_large`).
 - Portal imports: records lost because another entry in their batch failed
   are no longer counted as ingested in the job, its audit entry and the
   message to the person.
