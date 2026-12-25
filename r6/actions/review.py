@@ -844,10 +844,16 @@ def review_submit(action_id):
     # Before the row checks: a row that arrived since is not on the person's
     # screen, so "row 1 was not acted on" would leave them nothing to do.
     if not submitted.get('draft_digest'):
+        _audit_review(action, tenant_id,
+                      'review submit refused; no page digest sent', 'failure')
+        db.session.commit()
         return _error(422, 'This page is out of date, so nothing was '
                            'recorded. Reload the page and review it again.')
     if not constant_time.equal(submitted['draft_digest'],
                                _draft_digest(action_id, draft_qr, content)):
+        _audit_review(action, tenant_id, 'review submit refused; the records '
+                      'are not the ones the page showed', 'failure')
+        db.session.commit()
         return _error(422, 'Your records changed after this page was shown, '
                            'so nothing was recorded. Reload the page and '
                            'review it again.')
@@ -998,14 +1004,14 @@ def _approve_submit(action, tenant_id):
                                'next_step': _APPROVE_NEXT_STEP})
 
 
-def _audit_review(action, tenant_id, detail):
+def _audit_review(action, tenant_id, detail, outcome='success'):
     """The one audit row for a review POST, either kind. Added before the
     commit, so on the form-fill branch the consent record and its audit land
     together or not at all."""
     add_audit_event(
         'update', resource_type='ProposedAction', resource_id=action.id,
         agent_id=request.headers.get('X-Agent-Id'), tenant_id=tenant_id,
-        detail=detail,
+        detail=detail, outcome=outcome,
     )
 
 
@@ -1107,7 +1113,7 @@ def _fixed_item(item):
 def _reviewed_demographics(draft_qr):
     """The demographics leaves the page shows and the response stores: the
     fixed ids, and an answer only if it is fit to print (#1174). One list
-    for both, so a sentence planted in a name is neither shown nor kept."""
+    for both, so a planted "label: value" is neither shown nor kept."""
     for group in draft_qr.get('item', []):
         if group.get('linkId') == 'demographics':
             return [_printable_only(_fixed_item(child))

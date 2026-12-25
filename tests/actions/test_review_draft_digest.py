@@ -8,8 +8,9 @@ keyed digest of the draft it rendered; the submit recomputes it from the
 re-populated draft and refuses on any difference.
 
 Printed demographic answers are also bounded in length and characters, so
-a name cannot carry a sentence into the title or a row, on the page, in
-the stored response, or at execution.
+a name cannot read as a "label: value" row in the title or the form, on the
+page, in the stored response, or at execution. A sentence with no colon that
+fits the length still prints, as the page shows it.
 
 Every digest here is read off the rendered page (approval_helpers.reviewed).
 Set-up steps raise RuntimeError. Synthetic data only.
@@ -22,7 +23,7 @@ import pytest
 from models import db
 from r6.actions.confirmations import ActionConfirmation
 from r6.actions.models import ProposedAction
-from r6.models import R6Resource
+from r6.models import AuditEventRecord, R6Resource
 from tests.actions.test_form_fill_builtin_questionnaire import (
     _confirm, _require, _spy_rows, _status)
 from tests.actions.test_review_flow import (ALLERGY_A, CONDITION_A, MED_A,
@@ -46,6 +47,10 @@ OUT_OF_DATE = 'This page is out of date'
     # R3-2: names written with an allowed modifier letter or U+2019.
     'Kaʻahumanu', 'ジョー', '佐々木',
     'O’Brien', 'เด็กๆ',
+    # Burmese and Khmer names that end in a two-dot sign.
+    '\u1021\u1031\u1038', '\u179f\u17d2\u179a\u17b8\u1796\u17c5\u17c7',
+    # The limit of the bound: it stops "label: value", not every sentence.
+    SENTENCE,
 ])
 def test_real_names_and_numbers_are_printable(value):
     from r6.actions.rails.form_fill import printable_answer
@@ -72,10 +77,49 @@ def test_lookalike_colons_and_controls_are_not_printable(value):
     assert not printable_answer(value), value
 
 
+def _colon_like_signs():
+    import unicodedata
+    named = [chr(c) for c in range(0x110000)
+             if 'VISARGA' in unicodedata.name(chr(c), '')]
+    _require(len(named) > 30, 'the Unicode names were not read')
+    return named + ['\u0f7f', '\u17c7', '\u17c8']
+
+
+def test_no_scripts_two_dot_sign_can_stand_for_a_colon():
+    """Every script's sign, after a letter of its own script, where the next
+    thing is a value in another. MUTATION: list the signs by hand -> red."""
+    import unicodedata
+    from r6.actions.rails.form_fill import printable_answer
+    letters = {}
+    for c in range(0x110000):
+        if unicodedata.category(chr(c)) == 'Lo':
+            letters.setdefault(unicodedata.name(chr(c), '').split(' ')[0],
+                               chr(c))
+    accepted, plain = [], 0
+    for sign in _colon_like_signs():
+        letter = letters.get(unicodedata.name(sign).split(' ')[0], '')
+        plain += bool(letter) and printable_answer(letter)
+        accepted += ['U+%04X %r' % (ord(sign), after)
+                     for after in (' Yes', '(Yes)', ',Yes', 'Yes', ' 1',
+                                   '\u0301 Yes')
+                     if printable_answer(letter + sign + after)]
+    # The letters alone pass, so it is the sign that is refused.
+    assert plain > 25, plain
+    assert accepted == []
+
+
 def _submit(client, app, auth_headers, action_id, body):
     return client.post('/r6/actions/%s/review' % action_id,
                        headers=approval_headers(app, auth_headers, action_id),
                        json=body)
+
+
+def _refusals(app, action_id):
+    """The audit details of refused submits for this action, in order."""
+    with app.app_context():
+        return [row.detail for row in AuditEventRecord.query.filter_by(
+                    resource_id=action_id).order_by(AuditEventRecord.recorded)
+                if 'refused' in (row.detail or '')]
 
 
 def _nothing_recorded(app, tenant_id, action_id):
@@ -119,6 +163,8 @@ def test_title_is_the_name_the_review_page_showed(
     assert stale.status_code == 422, stale.get_data(as_text=True)
     assert STALE in stale.get_json()['error']
     assert _nothing_recorded(app, tenant_id, action_id)
+    assert _refusals(app, action_id) == [
+        'review submit refused; the records are not the ones the page showed']
 
     fresh = reviewed(client, auth_headers, action_id, {'allergy-0': 'confirm'})
     ok = _submit(client, app, auth_headers, action_id, fresh)
@@ -172,6 +218,10 @@ def test_a_submit_without_the_pages_digest_is_refused(
         # the records, so the refusal does not say there was one.
         assert (STALE if digest else OUT_OF_DATE) in r.get_json()['error']
     assert _nothing_recorded(app, tenant_id, action_id)
+    assert _refusals(app, action_id) == (
+        ['review submit refused; no page digest sent'] * 2
+        + ['review submit refused; the records are not the ones the page '
+           'showed'] * 3)
 
 
 @pytest.mark.parametrize('arrived', [ALLERGY_A, MED_A],
@@ -307,7 +357,7 @@ def test_a_post_view_rename_cannot_put_a_sentence_in_the_title(
     assert _nothing_recorded(app, tenant_id, action_id)
 
 
-def test_a_sentence_in_the_name_is_never_shown_stored_or_printed(
+def test_a_label_and_value_in_the_name_is_never_shown_stored_or_printed(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
     """F1c, planted before the page was shown: the bound keeps it off the

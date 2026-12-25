@@ -35,6 +35,8 @@ BASE = "http://careagents"
 TENANT = "ca-acceptance"
 #: A test-only shared value for the approval-token mint; not a credential.
 _MINT = "test-mint-" + "value"
+_DIGEST_INPUT = ('<input type="hidden" name="draft_digest" value="%s">'
+                 % ("a" * 64))
 ALLERGY = {"resourceType": "AllergyIntolerance", "id": "acc-allergy-1",
            "patient": {"reference": "Patient/demo-patient-rivera"},
            "clinicalStatus": {"coding": [{"code": "active"}]},
@@ -338,7 +340,8 @@ def test_form_review_fails_when_the_gate_accepts_silence(run):
     review = ('<div class="med-row x" data-row-index="0">\n<div class="me-3">\n'
               '<div class="fw-bold">Med</div></div>'
               '<input type="radio" name="med-0" value="yes"></div>'
-              '<input class="form-check-input" type="checkbox" name="nka" id="nka" value="true">')
+              '<input class="form-check-input" type="checkbox" name="nka" id="nka" value="true">'
+              + _DIGEST_INPUT)
 
     class _S:
         def get(self, url, **_):
@@ -354,6 +357,39 @@ def test_form_review_fails_when_the_gate_accepts_silence(run):
     assert ba.row_form_review(_S(), BASE, "a", "x", run) is None
     assert run.steps[-1]["status"] == "FAIL"
     assert "not 422" in run.steps[-1]["detail"]
+
+
+@pytest.mark.parametrize("digest, error, status, detail", [
+    (True, "No known allergies is never assumed.", "PASS", "refused (422)"),
+    (True, "This page is out of date.", "FAIL", "not by the allergy check"),
+    (False, None, "FAIL", "no draft digest"),
+])
+def test_form_review_passes_only_on_the_allergy_gates_own_refusal(
+        run, digest, error, status, detail):
+    """A stale page is refused with 422 too, so the status alone would pass
+    a row whose allergy check never ran."""
+    review = ('/review/a/x <input type="radio" name="med-0" value="yes">'
+              '<input type="checkbox" name="nka" id="nka" value="true">'
+              + (_DIGEST_INPUT if digest else ''))
+    sent = []
+
+    class _S:
+        def get(self, url, **_):
+            r = _requests.Response()
+            r.status_code, r._content = 200, review.encode()
+            return r
+
+        def post(self, url, json=None, **_):
+            sent.append(json)
+            r = _requests.Response()
+            r.status_code = 422
+            r._content = ('{"error": "%s"}' % error).encode()
+            return r
+    page = ba.row_form_review(_S(), BASE, "a", "x", run)
+    assert run.steps[-1]["status"] == status, run.steps[-1]
+    assert detail in run.steps[-1]["detail"]
+    assert (page is not None) == (status == "PASS")
+    assert [s["draft_digest"] for s in sent] == (["a" * 64] if digest else [])
 
 
 def test_form_review_fails_a_prechecked_nka_box(run):

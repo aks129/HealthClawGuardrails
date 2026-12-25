@@ -93,8 +93,7 @@ def _post(client, auth_headers, aid, **answers):
     return client.post('/r6/actions/%s/review' % aid,
                        headers=approval_headers(client.application,
                                                 auth_headers, aid),
-                       json=reviewed(client, auth_headers, aid, answers,
-                                     strict=False))
+                       json=reviewed(client, auth_headers, aid, answers))
 
 
 def _spellings():

@@ -80,8 +80,7 @@ def _review(client, auth_headers, action_id, **answers):
     return client.post('/r6/actions/%s/review' % action_id,
                        headers=approval_headers(client.application,
                                                 auth_headers, action_id),
-                       json=reviewed(client, auth_headers, action_id, answers,
-                                     strict=False))
+                       json=reviewed(client, auth_headers, action_id, answers))
 
 
 def test_the_gate_refuses_the_attestation_beside_a_confirmed_allergy(

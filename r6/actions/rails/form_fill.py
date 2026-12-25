@@ -227,10 +227,37 @@ _PRINTABLE_PUNCTUATION = frozenset(" .,'’-/#&+()")
 #: mark, the katakana long-vowel mark and the Thai repetition mark.
 _NAME_MODIFIER_LETTERS = frozenset('ʻʼ々ーๆ')
 
-#: Same-script signs that read as a colon at a word's end: Devanagari and
-#: Tamil visarga, the Mongolian visarga, the Vedic ardhavisarga.
-_COLON_LIKE_SIGNS = frozenset('ःஃᢁᳲ')
+#: Signs drawn as two dots, like a colon, whose names do not say VISARGA:
+#: Tibetan rnam bcad, Khmer reahmuk and yuukaleapintu.
+_OTHER_COLON_LIKE_SIGNS = frozenset('\u0f7f\u17c7\u17c8')
+
+#: The ones ordinary Burmese and Khmer names end with. Refusing those at a
+#: word's end would blank the names, so they are refused only beside another
+#: script. A label and value written wholly in one of these scripts still
+#: passes: a known limit (#1175).
+_WORD_FINAL_SIGNS = frozenset('\u1038\u17c7\u17c8')
 PRINTABLE_MAX = 64
+
+
+def _script(ch):
+    return unicodedata.name(ch, '').split(' ', 1)[0]
+
+
+def _acts_as_colon(value, i):
+    """True when value[i] is a two-dot sign standing where a colon would:
+    anywhere but before another letter of its own script."""
+    ch = value[i]
+    if ch not in _OTHER_COLON_LIKE_SIGNS \
+            and 'VISARGA' not in unicodedata.name(ch, ''):
+        return False
+    if ch in _WORD_FINAL_SIGNS:
+        return any(_script(c) != _script(ch) for c in value
+                   if unicodedata.category(c)[0] in 'LN')
+    # Marks do not separate it from what follows.
+    after = next((c for c in value[i + 1:]
+                  if not unicodedata.category(c).startswith('M')), None)
+    return (after is None or not unicodedata.category(after).startswith('L')
+            or _script(after) != _script(ch))
 
 
 def printable_answer(value):
@@ -245,13 +272,12 @@ def printable_answer(value):
     # Lm holds look-alike colons such as U+02D0. A mark is accepted only on
     # a letter, and only a generic COMBINING diacritic or one of that
     # letter's own script, so a Devanagari visarga cannot sit on a Latin
-    # name. A same-script sign that reads as a colon is refused at the end
-    # of the value or before a space, where it would act as one (#1175
-    # R2-2, R3-2).
+    # name. A sign that reads as a colon is accepted only inside a word of
+    # its own script (_acts_as_colon; #1175 R2-2, R3-2). The length limit and
+    # the character rule are both meant: neither implies the other.
     script = None
     for i, ch in enumerate(value):
-        if ch in _COLON_LIKE_SIGNS and (i == len(value) - 1
-                                        or value[i + 1] == ' '):
+        if _acts_as_colon(value, i):
             return False
         category = unicodedata.category(ch)
         name = unicodedata.name(ch, '')

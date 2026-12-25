@@ -97,6 +97,8 @@ _MED_ROW_RE = re.compile(r'name="med-(\d+)"')
 _ALLERGY_ROW_RE = re.compile(r'name="allergy-(\d+)"')
 _NKA_INPUT_RE = re.compile(r'<input[^>]*name="nka"[^>]*>')
 _DRAFT_DIGEST_RE = re.compile(r'name="draft_digest" value="([0-9a-f]{64})"')
+#: What the allergy gate alone says when it refuses (r6/actions/review.py).
+_ALLERGY_GATE_TEXT = "is never assumed"
 _BRIEF_GAPS_RE = re.compile(
     r"<h2>Preventive care due</h2>(?P<body>.*?)(?:<h2>|\Z)", re.S)
 #: Record jargon the brief must not show a person (#877): the resource type
@@ -372,13 +374,25 @@ def row_form_review(s, base, agent, action_id, run):
     # The gate, probed: every medication answered, every allergy removed,
     # nothing attested. The server must refuse — silence about allergies is
     # never read as "none".
+    if not page["draft_digest"]:
+        run.step(name, "FAIL", "the review page carries no draft digest, so "
+                               "no submit from it can be recorded")
+        return None
+    # The page's digest goes along, or the refusal is for a stale page and
+    # the allergy gate is never reached. 422 has both meanings, so the row
+    # also needs the gate's own words.
     probe = {f"med-{i}": "yes" for i in range(page["meds"])}
+    probe["draft_digest"] = page["draft_digest"]
     probe.update({f"allergy-{i}": "remove" for i in range(page["allergies"])})
     r = s.post(f"{base}/review/{agent}/{action_id}/submit", json=probe, timeout=30)
     if r.status_code != 422:
         run.step(name, "FAIL",
                  f"a submit attesting nothing about allergies answered "
                  f"HTTP {r.status_code}, not 422")
+        return None
+    if _ALLERGY_GATE_TEXT not in r.text:
+        run.step(name, "FAIL", "the submit was refused (422), but not by the "
+                               "allergy check")
         return None
     run.step(name, "PASS",
              f"{page['meds']} medication(s) and {page['allergies']} allergy(ies) "
@@ -420,8 +434,7 @@ def row_form_approve(s, base, agent, action_id, page, run, *,
     name = "intake form approved and PDF delivered"
     fetch = fetch or requests.get
     decisions = {f"med-{i}": "yes" for i in range(page["meds"])}
-    if page.get("draft_digest"):
-        decisions["draft_digest"] = page["draft_digest"]
+    decisions["draft_digest"] = page["draft_digest"]
     decisions.update({f"allergy-{i}": "confirm" for i in range(page["allergies"])})
     if not page["allergies"]:
         if attest_nka is None or not attest_nka():
