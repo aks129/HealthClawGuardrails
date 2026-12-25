@@ -45,6 +45,7 @@ PYTHONDONTWRITEBYTECODE=1); the PR's mutation table is the full record:
   type only the playbook's own fields    -> ..._engine_fields_are_typed_by_the_one_owner
   audit the 404 miss                     -> ..._a_miss_is_unaudited_and_names_nothing
   echo the action id in the 404          -> ..._a_miss_is_unaudited_and_names_nothing
+  drop each clause of _urgent_care_possible -> ..._possible_urgent_care_advice_...
 """
 import json
 from datetime import timedelta
@@ -489,12 +490,16 @@ def test_the_answer_has_exactly_these_keys(client, fake):
     a reader of the JSON needs."""
     body = _outcome(client, fake, {}, ['Yes.'])
     assert set(body) == {'action_id', 'status', 'disposition', 'duration_s',
-                         'evaluation', 'quoted', 'not_quoted', 'caveat'}
+                         'evaluation', 'quoted', 'not_quoted', 'caveat',
+                         'possible_urgent_care_advice'}
     assert body['caveat'] == call_outcome.CAVEAT
     for said in ('not confirmed', 'week, month and year were not',
                  'local time of the office', 'not_quoted is unknown, not false',
                  'no question mark', 'no exclamation mark',
                  'turn holds nothing but the no',
+                 'possible_urgent_care_advice true means',
+                 'that is not confirmed. Tell the person at once',
+                 'False does not mean no such advice was given',
                  'other yes words such as "correct"'):
         assert said in body['caveat']
 
@@ -723,6 +728,111 @@ def test_a_yes_to_another_question_is_quoted(client, fake):
         'callee_advised_urgent_care_quote': 'yes'},
         ['Yes, we are open.'])
     assert body['quoted'] == {'callee_advised_urgent_care': True}
+
+
+URGENT = 'callee_advised_urgent_care'
+_ASKED = ['agent', 'Should they go to urgent care?']
+
+
+@pytest.mark.parametrize('value,quote,turns,possible', [
+    # The callee's own words, which no rule here can match.
+    (True, 'go to urgent care', [['callee', 'Please go to urgent care.']],
+     True),
+    (True, 'Yes, go to urgent care.', [['callee', 'Yes, go to urgent care.']],
+     True),
+    (True, 'Go to the emergency room now',
+     [['callee', 'Go to the emergency room now!']], True),
+    (True, 'go to urgent care', [_ASKED, ['callee', 'Yes, go to urgent care']],
+     True),   # the agent said the words too
+    (True, 'go to urgent care',
+     [['callee', 'You should go to'], ['agent', 'Yes?'],
+      ['callee', 'urgent care.'],
+      ['agent', 'Did you say they should go to urgent care?']], True),
+    # Characters that are not read, in the turn, the quote or both.
+    (True, 'vaya a urgencias', [['callee', 'S\u00ed, vaya a urgencias.']], True),
+    (True, 'go to urgent care',
+     [_ASKED, ['callee', 'Go to urgent care \u2705']], True),
+    (True, 'consulte \u00e0 urg\u00eancia',
+     [['callee', 'Consulte A\u0300 urge\u0302ncia'],
+      ['agent', 'Consulte \u00e0 urg\u00eancia?']], True),
+    # Marked, with no quote that can be placed.
+    (True, None, [['callee', 'You need to be seen today.']], True),
+    (True, '', [['callee', 'You need to be seen today.']], True),
+    (True, '...', [['callee', 'You need to be seen today.']], True),
+    (True, 7, [['callee', 'You need to be seen today.']], True),
+    (True, 'you need to go to urgent care',
+     [['callee', 'You need to, uh, go to urgent care.']], True),
+    # Our own words, not the callee's.
+    (True, 'go to urgent care', [_ASKED, ['callee', 'I cannot say.']], False),
+    (True, '\u00bfDebe ir a urgencias?',
+     [['agent', '\u00bfDebe ir a urgencias?'], ['callee', 'I cannot say.']],
+     False),
+    # No one the call reached said anything.
+    (True, 'go to urgent care', [_ASKED], False),
+    (True, None, [_ASKED, ['callee', '...']], False),
+    # Not marked.
+    (False, 'go to urgent care', [['callee', 'Go to urgent care.']], False),
+    (None, 'go to urgent care', [['callee', 'Go to urgent care.']], False),
+    ('yes', 'go to urgent care', [['callee', 'Go to urgent care.']], False),
+])
+def test_possible_urgent_care_advice_is_told_unless_it_is_not_the_callees(
+        client, fake, value, quote, turns, possible):
+    """And it never makes the field quoted. The PR lists the mutations."""
+    action_id = _recorded(client, fake, turns=turns, extracted={
+        URGENT: value, URGENT + '_quote': quote})
+    resp = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token())
+    body = resp.get_json()
+    assert body['possible_urgent_care_advice'] is possible
+    assert body['quoted'] == {} and URGENT in body['not_quoted']
+
+
+def test_possible_urgent_care_advice_is_not_told_twice(client, fake):
+    """A quoted yes is told in `quoted` alone."""
+    body = _outcome(client, fake, {URGENT: True, URGENT + '_quote': 'yes'},
+                    ['Yes.'])
+    assert body['quoted'] == {URGENT: True}
+    assert body['possible_urgent_care_advice'] is False
+
+
+def test_possible_urgent_care_advice_carries_no_words(client, fake):
+    action_id = _recorded(client, fake, turns=[['callee', SENTINEL]],
+                          extracted={URGENT: True,
+                                     URGENT + '_quote': SENTINEL})
+    resp = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token())
+    assert resp.get_json()['possible_urgent_care_advice'] is True
+    assert SENTINEL not in resp.get_data(as_text=True)
+
+
+def test_no_other_field_is_possible_urgent_care_advice(client, fake):
+    """The same words under another field stay in not_quoted, untold."""
+    body = _outcome(client, fake, {
+        'business_confirmed': True,
+        'business_confirmed_quote': 'go to urgent care'},
+        ['Go to urgent care.'])
+    assert body['possible_urgent_care_advice'] is False
+    assert 'business_confirmed' in body['not_quoted']
+
+
+@pytest.mark.parametrize('change,possible', [
+    ({'playbook': {'id': 'office-info', 'version': 99}}, True),
+    ({'outcome_fields': ['answer_given']}, False),
+])
+def test_possible_urgent_care_advice_needs_the_sealed_field_alone(
+        client, fake, change, possible):
+    """A changed playbook does not hide it. A plan that never asked does."""
+    from tests.actions.test_delegated_call_rail import _sealed_payload
+    action_id = _row_with(dict(_sealed_payload(), **change))
+    raw = json.dumps({'provider_ref': 'fake_ref_1', 'action_id': action_id,
+                      'tenant_id': TENANT,
+                      'terminal': True, 'disposition': 'human',
+                      'turns': [['callee', 'Go to urgent care.']],
+                      'extracted': {URGENT: True}}).encode()
+    assert _post(client, fake, raw).status_code == 200
+    body = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token()).get_json()
+    assert body['possible_urgent_care_advice'] is possible
 
 
 @pytest.mark.parametrize('value', ['0001-01-01T00:00:00Z',
