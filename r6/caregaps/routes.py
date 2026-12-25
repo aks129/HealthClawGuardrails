@@ -3,10 +3,11 @@
 
 Registered on r6_blueprint (under /r6/fhir). Read-shaped: tenant-read-
 authenticated + AuditEvent (PHI-free detail). Evaluates preventive-care gaps
-for ?subject=Patient/<id>, or for the tenant's own Patient when no subject is
-supplied, against the tenant's stored Conditions, Observations, Immunizations,
-and Procedures. The `subjectResolution` parameter reports which of those
-happened, and names the failure when neither could.
+for ?subject=Patient/<id>, or, when no subject is supplied, for the tenant's
+one Patient or the several Patient rows that match as one person, against the
+tenant's stored Conditions, Observations, Immunizations, and Procedures. The
+`subjectResolution` parameter reports which of those happened, and names the
+failure when none could.
 """
 import logging
 import re
@@ -273,6 +274,9 @@ def subject_resources(resource_type, subject, tenant_id, limit=None,
     Matched through `subject_rows`, so an absolute-URL or `urn:uuid:`
     reference, or no subject on a one-Patient tenant, counts as the
     patient's (#867), and a malformed subject is skipped (#869).
+
+    `patient_ids` must come from `resolve_person` for this same subject: rows
+    that name any of them, or nobody, are read as this person's.
     """
     return subject_rows(resource_type, subject, tenant_id, limit,
                         patient_ids)[0]
@@ -371,7 +375,9 @@ def register_caregaps_routes(blueprint, deps):
         # family. The MCP App page matches the reason list today (#538/#541)
         # and can switch to this; both ship for one release (#542).
         summary["evaluated"] = not_evaluated is None
-        consumer = build_consumer_summary(results, not_evaluated=not_evaluated)
+        consumer = build_consumer_summary(
+            results, not_evaluated=not_evaluated,
+            read_together=bool(patient_ids) and not_evaluated is None)
 
         # How many Patient rows were read as one person: a count, never ids
         # or which details agreed.

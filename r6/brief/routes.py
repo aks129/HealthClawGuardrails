@@ -112,7 +112,8 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
     """
     try:
         from r6.caregaps.evaluate import evaluate_care_gaps
-        from r6.caregaps.report import build_consumer_summary
+        from r6.caregaps.report import (
+            READ_TOGETHER_NOTES, build_consumer_summary)
         from r6.caregaps import routes as gaps
         from r6.caregaps.routes import patient_for, resolve_person
 
@@ -147,7 +148,9 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
             as_of=datetime.now(timezone.utc).date().isoformat(),
         )
         consumer = build_consumer_summary(results, voice=voice)
-        return {"consumer": consumer}
+        return {"consumer": consumer,
+                "read_together": (READ_TOGETHER_NOTES[voice]
+                                  if patient_ids else "")}
     except Exception as exc:
         logger.warning("appointment brief: care-gaps evaluation failed (%s)",
                        type(exc).__name__)

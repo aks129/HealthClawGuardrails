@@ -721,6 +721,13 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
             source_type="MeasureReport",
             source_id=item.get("rule_id", ""),
         ))
+    # First, and an item of its own, because a page that draws this section
+    # draws its items. A gap another person's record closed is not in it.
+    if care_gap_result.get("read_together"):
+        out.insert(0, BriefField(
+            label="Records read together",
+            value=care_gap_result["read_together"],
+            source_type="Patient", source_id=""))
 
     # An answer with a hole in it is not a whole answer. The producer already
     # says which rules never decided and why (`unevaluated*`); discarding that

@@ -10,6 +10,9 @@ from datetime import datetime, timezone
 
 import pytest
 
+from r6.caregaps.report import READ_TOGETHER_NOTES
+from r6.voice import PATIENT, SAMPLE
+
 pytestmark = pytest.mark.extension
 
 
@@ -85,6 +88,7 @@ def test_two_spellings_of_one_name_agree(app, client, tenant_id,
 
 def test_a_former_name_beside_the_current_one_is_not_compared(
         app, client, tenant_id, tenant_headers):
+    """MUTATION: add "maiden" to `_CURRENT_USES`, first -> red."""
     _store(app, tenant_id, _patient("a"),
            _patient("b", _name("Oldname", use="maiden"), _name()))
     assert _gaps(client, tenant_headers)[0]["state"] == "same-person"
@@ -166,14 +170,18 @@ def test_a_row_with_no_middle_name_does_not_join_two_twins(
     assert _gaps(client, tenant_headers)[0]["state"] == "ambiguous-patient"
 
 
-def test_more_rows_than_we_compare_is_ambiguous(
-        app, client, tenant_id, tenant_headers):
-    _store(app, tenant_id, *(_patient(f"p{i:02d}") for i in range(11)))
-    assert _gaps(client, tenant_headers)[0]["state"] == "ambiguous-patient"
+@pytest.mark.parametrize("rows, state", [(10, "same-person"),
+                                         (11, "ambiguous-patient")])
+def test_ten_rows_are_compared_and_eleven_are_not(
+        app, client, tenant_id, tenant_headers, rows, state):
+    """MUTATION: change MAX_ROWS either way -> red."""
+    _store(app, tenant_id, *(_patient(f"p{i:02d}") for i in range(rows)))
+    assert _gaps(client, tenant_headers)[0]["state"] == state
 
 
 def test_a_named_patient_reads_that_row_alone(
         app, client, tenant_id, tenant_headers):
+    """MUTATION: match the tenant's rows for a named subject too -> red."""
     _store(app, tenant_id, _patient("a"), _patient("b"),
            _bp("o1", "Patient/a"), _lipid("o2", "Patient/b"))
     resolution, detail, _ = _gaps(client, tenant_headers,
@@ -185,6 +193,8 @@ def test_a_named_patient_reads_that_row_alone(
 
 def test_a_result_that_names_nobody_is_theirs_and_a_strangers_is_not(
         app, client, tenant_id, tenant_headers):
+    """MUTATION: leave unnamed results out, or count an unnamed shot
+    -> red."""
     _store(app, tenant_id, _patient("a"), _patient("b"), _bp("o1", None),
            _lipid("o2", "Patient/stranger"),
            {"resourceType": "Immunization", "id": "i1", "status": "completed",
@@ -211,6 +221,8 @@ def test_the_brief_lists_gaps_for_two_portals_too(
 @pytest.mark.parametrize("second", [_patient("b"), OTHER["parent"]])
 def test_no_compared_value_reaches_the_answer_the_audit_or_the_log(
         app, client, tenant_id, tenant_headers, caplog, second):
+    """MUTATION: put the first row's name in the note, or drop the count of
+    rows from the audit -> red."""
     from r6.models import AuditEventRecord
     _store(app, tenant_id, _patient("a"), second)
     caplog.set_level("DEBUG")
@@ -228,3 +240,66 @@ def test_no_compared_value_reaches_the_answer_the_audit_or_the_log(
     for value in ("Testerly", "testerly", "Avery", "avery", "1970-05-01",
                   "1941-05-01"):
         assert value not in seen
+
+
+def test_the_answer_says_the_records_were_read_as_one_person(
+        app, client, tenant_id, tenant_headers):
+    """Two people can share every detail compared, and only the person can
+    notice. `note` is the text every client already shows.
+    MUTATION: drop `read_together=` in caregaps/routes.py -> red."""
+    _store(app, tenant_id, _patient("a"))
+    _, _, one = _gaps(client, tenant_headers)
+    _store(app, tenant_id, _patient("b"))
+    _, _, two = _gaps(client, tenant_headers)
+    assert "read_together" not in one and "one person's" not in one["note"]
+    assert two["read_together"] is True
+    assert two["note"] == f"{READ_TOGETHER_NOTES[PATIENT]} {one['note']}"
+    # Why, what to do, and no promise to separate them.
+    for said in ("birth date, sex and name match", "isn't yours",
+                 "can't separate", "check with your doctor"):
+        assert said in two["note"]
+
+
+@pytest.mark.parametrize("rows, query", [
+    ([_patient("a"), OTHER["parent"]], ""),
+    ([_patient("a"), _patient("b")], "?subject=Patient/a"),
+    ([], "")])
+def test_it_is_said_only_when_records_were_read_together(
+        app, client, tenant_id, tenant_headers, rows, query):
+    """MUTATION: say it for every answer -> red."""
+    _store(app, tenant_id, *rows)
+    _, _, consumer = _gaps(client, tenant_headers, query)
+    assert "read_together" not in consumer
+    assert READ_TOGETHER_NOTES[PATIENT] not in consumer["note"]
+
+
+@pytest.mark.parametrize("voice", [PATIENT, SAMPLE])
+@pytest.mark.parametrize("second, together", [(_patient("b"), True),
+                                              (None, False)])
+def test_the_brief_says_it_first_among_the_screenings(
+        app, client, tenant_id, tenant_headers, monkeypatch, voice, second,
+        together):
+    """MUTATION: drop it in brief/routes.py, or in `build_care_gaps`; use the
+    patient's words in the sample voice -> red."""
+    monkeypatch.setenv("INTERNAL_TOKEN_MINT_SECRET", "s" * 40)
+    _store(app, tenant_id, *filter(None, [_patient("a"), second]))
+    brief = client.get(
+        f"/r6/fhir/AppointmentBrief?voice={voice}",
+        headers={**tenant_headers, "X-Internal-Secret": "s" * 40}).get_json()
+    [section] = [e["extension"] for e in brief["extension"]
+                 if e["url"].endswith("brief-section-care-gaps")]
+    items = [json.loads(f["valueString"]) for f in section
+             if f["url"] == "field"]
+    assert any("may be due" in item["value"] for item in items)
+    said = [i for i, item in enumerate(items)
+            if item["value"] == READ_TOGETHER_NOTES[voice]]
+    assert said == ([0] if together else [])
+
+
+def test_the_care_gaps_page_draws_the_note():
+    """The page draws `consumer.note` whatever else it draws.
+    MUTATION: drop that line from the template -> red."""
+    from tests.test_mcp_app_care_gaps import _code_only, _render_body
+    assert ("if(consumer.note){ parts.push("
+            "`<div class=\"note\">${esc(consumer.note)}</div>`); }"
+            in _render_body(_code_only()))
