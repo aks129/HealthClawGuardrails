@@ -190,9 +190,12 @@ class R6Resource(db.Model):
         and rewritten content is no longer what that channel delivered.
         `_ingest_one` sets it again afterwards when the rewrite IS an ingest.
 
-        Refuses an approved form's delivered records (#1171) here, on the
-        one method every upsert path calls (PUT, $ingest-context, the
-        upload/SHC/Fasten ingester), so a new door inherits the lock.
+        Refuses an approved form's delivered records (#1171). PUT,
+        $ingest-context and the upload/SHC/Fasten ingester all rewrite
+        through here. `curatr.apply_fix` does not: it is a direct UPDATE,
+        kept off these records only because FIXABLE_ROOTS lists neither type
+        (tests/test_curatr_fixes_are_bounded.py). Nothing yet stops another
+        write path from skipping this method (#1334).
         """
         from r6.actions.rails.form_fill import delivered_record_locked
         if delivered_record_locked(self.tenant_id, self.resource_type,
