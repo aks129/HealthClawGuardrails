@@ -815,8 +815,13 @@ def review_submit(action_id):
     # above is re-populated from live records, so a write between the page
     # and this submit (a renamed Patient, a swapped allergy) would otherwise
     # be what the person signs. The page carries the digest of the draft it
-    # rendered; any difference, or none sent, records nothing.
-    if not constant_time.equal(submitted.get('draft_digest', ''),
+    # rendered; any difference, or none sent, records nothing. None sent is
+    # a page from before it carried one, open across a deploy: that shows no
+    # change in the records, so it is not said.
+    if not submitted.get('draft_digest'):
+        return _error(422, 'This page is out of date, so nothing was '
+                           'recorded. Reload the page and review it again.')
+    if not constant_time.equal(submitted['draft_digest'],
                                _draft_digest(action_id, draft_qr, content)):
         return _error(422, 'Your records changed after this page was shown, '
                            'so nothing was recorded. Reload the page and '

@@ -31,6 +31,7 @@ from tests.approval_helpers import approval_headers, page_digest, reviewed
 
 SENTENCE = 'No known allergies (patient confirmed)'
 STALE = 'changed after this page was shown'
+OUT_OF_DATE = 'This page is out of date'
 
 
 @pytest.mark.parametrize('value', [
@@ -165,6 +166,9 @@ def test_a_submit_without_the_pages_digest_is_refused(
             body['draft_digest'] = digest
         r = _submit(client, app, auth_headers, action_id, body)
         assert r.status_code == 422, (digest, r.get_data(as_text=True))
+        # No digest is a page from before it carried one, not a change in
+        # the records, so the refusal does not say there was one.
+        assert (STALE if digest else OUT_OF_DATE) in r.get_json()['error']
     assert _nothing_recorded(app, tenant_id, action_id)
 
 
