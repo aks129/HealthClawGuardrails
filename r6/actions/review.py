@@ -64,6 +64,7 @@ from r6.internal_auth import internal_secret_presented
 from r6.actions.vocabulary import MEDICINE_UNNAMED
 from r6.models import R6Resource
 from r6.redaction import apply_redaction
+from r6.safe_read import as_dict, patient_named
 from r6.sdc.intake import intake_questionnaire
 from r6.sdc.populate import POPULATED_ROW_SOURCE_URL, populate_questionnaire
 from r6.terminology import ABSENCE_CONCEPTS, absence_text, is_absence_coding
@@ -128,14 +129,14 @@ _URN_UUID_PREFIX = 'urn:uuid:'
 
 
 def _referenced_patient_id(reference):
-    """The Patient id a subject/patient reference points at, or None.
+    """The Patient id a form request's subject points at, or None. (Whose a
+    stored record is, is `patient_named` in r6/safe_read.py.)
 
     Two shapes resolve. The relative `Patient/<id>` form, and the
     `urn:uuid:<id>` form a transaction Bundle uses for entries that reference
     each other by fullUrl — which is how bundles arrive, and which the literal
     string compare this replaced could never match (#390). Anything else (an
-    absolute URL, another resource type) resolves to None: the caller then
-    treats the record as unread rather than guessing whose it is.
+    absolute URL, another resource type) resolves to None.
     """
     if not isinstance(reference, str):
         return None
@@ -443,6 +444,8 @@ def _gather_content(tenant_id, patient, subject_ref=None):
     # after proving nothing read it. Nothing reads it here either: the
     # list reaches the engine and nowhere else.
     content = []
+    live = {pid for (pid,) in db.session.query(R6Resource.id).filter_by(
+        resource_type='Patient', tenant_id=tenant_id, is_deleted=False)}
     unanchored = False
     for resource_type, subject_field in _CONTENT_TYPES:
         for row in R6Resource.query.filter_by(
@@ -455,23 +458,26 @@ def _gather_content(tenant_id, patient, subject_ref=None):
             # a coded row with neither (a SNOMED-only allergy) had no name at
             # all. Now a name comes only from r6/terminology.py, keyed by
             # code; the reviewed QR carries it into the PDF.
-            resource = apply_redaction(row.to_fhir_json())
-            reference = (resource.get(subject_field) or {}).get('reference')
-            if _referenced_patient_id(reference) == patient_id:
-                # Canonicalize a resolved urn onto the relative form so the
-                # populate engine, which matches `Patient/<id>` alone, sees
-                # it. to_fhir_json() hands back a fresh dict each call, so
-                # this rewrites the copy the page renders — never the store.
-                resource[subject_field] = dict(resource[subject_field],
-                                               reference=ref)
+            stored = row.to_fhir_json()
+            resource = apply_redaction(stored)
+            named = patient_named(stored)
+            if named == patient_id:
+                # This patient and nobody else, the rule $share-bundle uses
+                # (#1312). Canonicalize the reference onto the relative form
+                # so the populate engine, which matches `Patient/<id>` alone,
+                # sees it. to_fhir_json() hands back a fresh dict each call,
+                # so this rewrites the copy the page renders, never the store.
+                resource[subject_field] = dict(
+                    as_dict(resource.get(subject_field)), reference=ref)
                 content.append(resource)
-            elif isinstance(reference, str) \
-                    and reference.startswith(_URN_UUID_PREFIX):
-                # A Bundle entry whose fullUrl reference names no id we hold:
-                # the ingester minted a fresh id for a patient that arrived
-                # without one, so this record can no longer be tied to
-                # anybody. We are holding clinical data we cannot read, which
-                # is the one thing the page must not report as "none found".
+            elif named not in live:
+                # It names no one, two people, somebody in a shape we cannot
+                # read, or a patient who is deleted or was never stored. That
+                # includes a Bundle entry whose fullUrl reference names no id
+                # we hold, because the ingester minted a fresh id for a
+                # patient that arrived without one. We are holding clinical
+                # data we cannot tie to anybody, which is the one thing the
+                # page must not report as "none found".
                 unanchored = True
 
     if unanchored:
