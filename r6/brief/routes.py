@@ -11,6 +11,7 @@ raw FHIR shape.
 import json
 import logging
 from datetime import datetime, timezone
+from functools import partial
 
 from flask import request, jsonify
 
@@ -19,6 +20,7 @@ from r6.models import R6Resource
 from r6.audit import record_audit_event
 from r6.redaction import apply_redaction
 from r6 import voice as voices
+from r6.caregaps.same_person import READ_TOGETHER, asks_to_read_together
 from r6.brief.engine import (
     generate_brief,
     BriefResult,
@@ -88,6 +90,9 @@ def _brief_to_extension(result: BriefResult) -> list[dict]:
     if result.care_gaps_cause:
         care_gap_state.append(
             {"url": "cause", "valueString": result.care_gaps_cause})
+    if result.care_gaps_read_together_note:
+        care_gap_state.append({"url": READ_TOGETHER,
+                               "valueString": result.care_gaps_read_together_note})
 
     return [
         _section("problems", result.problems),
@@ -108,24 +113,34 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
     a component that never ran (#381). The marker keeps the failure named all
     the way through. The reason is a fixed string — exception text can carry
     record content, and audit/log detail stays PHI-free.
+
+    Several records are read as one person's only for a client that says it
+    shows the warning. That is read from the request here, not passed in, so
+    no caller can choose it. For any other client the screenings are not
+    checked, as they never were for several records.
     """
     try:
         from r6.caregaps.evaluate import evaluate_care_gaps
-        from r6.caregaps.report import build_consumer_summary
-        from r6.caregaps.routes import (
-            patient_for, resolve_subject, subject_resources)
+        from r6.caregaps.report import (
+            READ_TOGETHER_NOTES, build_consumer_summary)
+        from r6.caregaps import routes as gaps
+        from r6.caregaps.routes import patient_for, resolve_person
 
         # The subject, the demographics and the evidence come from the same
         # three functions Patient/$care-gaps uses, so the brief and the
         # operation cannot disagree about one person. The brief used to pass
         # patient=None, and every brief said the review had nothing to read
         # while $care-gaps found screenings due on the same record (#435).
-        subject, state = resolve_subject(None, tenant_id)
+        combine = asks_to_read_together(request.args)
+        subject, state, one_person = resolve_person(
+            None, tenant_id, combine=combine)
+        subject_resources = partial(gaps.subject_resources,
+                                    one_person=one_person)
         if state in ("no-patient", "ambiguous-patient"):
             # Not guessed and not evaluated: with no one identified, the rules
             # would report on nobody (#542). The caller reason says which.
             return {"consumer": build_consumer_summary(
-                [], not_evaluated=state, voice=voice)}
+                [], not_evaluated=state, voice=voice, compared=combine)}
 
         # Unredacted, as in $care-gaps: the rules read birthDate and gender.
         # It goes to the evaluator and nowhere else — the lines it produces
@@ -144,7 +159,9 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
             as_of=datetime.now(timezone.utc).date().isoformat(),
         )
         consumer = build_consumer_summary(results, voice=voice)
-        return {"consumer": consumer}
+        return {"consumer": consumer,
+                "read_together_note": (READ_TOGETHER_NOTES[voice]
+                                       if one_person else "")}
     except Exception as exc:
         logger.warning("appointment brief: care-gaps evaluation failed (%s)",
                        type(exc).__name__)

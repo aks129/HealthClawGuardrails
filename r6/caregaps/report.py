@@ -14,6 +14,41 @@ _CONSUMER_NOTE = (
     "records may be incomplete, so confirm anything here with your "
     "clinician.")
 
+# Said when several Patient records were read as one person's
+# (r6/caregaps/same_person.py). Two people can share all of these details,
+# and only the person can notice, so the engine says it itself. Fixed prose:
+# it holds no name and no date.
+READ_TOGETHER_NOTES = {
+    PATIENT: (
+        "More than one patient record is connected here, and they were read "
+        "together as one person's because the birth date, sex and name "
+        "match. If one of them isn't yours, these results may be wrong and "
+        "we can't separate the records here: don't rely on them, and check "
+        "with your doctor."),
+    SAMPLE: (
+        "More than one patient record is in these made-up records, and they "
+        "were read together as one person's because the birth date, sex and "
+        "name match."),
+}
+
+# The `ambiguous-patient` note when the rows were compared and did not match.
+_NOT_MATCHED_NOTES = {
+    PATIENT: (
+        "More than one patient record is connected here, and we could not "
+        "confirm they belong to the same person, so this check could not "
+        "tell whose preventive care to look at. Records count as one person "
+        "only when there are 10 or fewer, the birth date, sex, last name and "
+        "first name all match, and no middle names conflict. "
+        "Nothing was examined, "
+        "and that is not a finding that you have no screenings outstanding."),
+    SAMPLE: (
+        "More than one patient record is in these made-up records, and we "
+        "could not confirm they belong to the same person, so this check "
+        "could not tell whose preventive care to look at. Nothing was "
+        "examined, and that is not a finding that the sample person has no "
+        "screenings outstanding."),
+}
+
 # Why part or all of the consumer list is missing, in the person's own words.
 # The reason itself travels as `unevaluated` so a caller can branch on it
 # without matching prose.
@@ -325,7 +360,8 @@ def _unevaluated_marker(results, not_evaluated, voice=PATIENT):
             "unevaluated_titles": titles, "unevaluated_note": note}
 
 
-def build_consumer_summary(results, not_evaluated=None, voice=PATIENT):
+def build_consumer_summary(results, not_evaluated=None, voice=PATIENT,
+                           read_together=False, compared=False):
     """`not_evaluated` is the caller's reason the rules never got a record to
     read — no patient, an ambiguous one, or a resolved one the route did not
     hand over. The caller knows all three and the engine can see none of them,
@@ -333,7 +369,15 @@ def build_consumer_summary(results, not_evaluated=None, voice=PATIENT):
     healthy one does.
 
     `voice="sample"` (r6/voice.py) words the lines and the marker about "the
-    sample person". Which lines there are, and every reason, stay the same."""
+    sample person". Which lines there are, and every reason, stay the same.
+
+    `read_together`: the results come from several Patient records read as
+    one person's. `note` then begins by saying so, for a client that asked
+    for it (`asks_to_read_together`). The `read_together` key lets a client
+    that words it itself say it once.
+
+    `compared`: the client asked, so an `ambiguous-patient` answer means the
+    rows did not match as one person, and its note says what would have."""
     # Which statuses earn a line is `_consumer_line`'s decision alone. The
     # status check used to be made here as well, so the rule lived in two
     # places and the copies had to be changed together — the generator behind
@@ -344,7 +388,12 @@ def build_consumer_summary(results, not_evaluated=None, voice=PATIENT):
         if line:
             lines.append(line)
     out = {"lines": lines, "note": _CONSUMER_NOTE}
+    if read_together:
+        out["read_together"] = True
+        out["note"] = f"{READ_TOGETHER_NOTES[voice]} {_CONSUMER_NOTE}"
     marker = _unevaluated_marker(results, not_evaluated, voice)
     if marker:
         out.update(marker)
+    if compared and not_evaluated == "ambiguous-patient":
+        out["unevaluated_note"] = _NOT_MATCHED_NOTES[voice]
     return out

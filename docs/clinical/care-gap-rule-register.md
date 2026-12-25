@@ -216,14 +216,38 @@ what a verdict above means.
   type read here except `Immunization`, which names its patient in `patient`
   (#880). Relative, absolute and `urn:uuid:` references all resolve (#867).
 - A record that names **nobody** (neither `subject` nor `patient`) counts as
-  the patient's when the tenant holds exactly one Patient, and as nobody's
-  otherwise (#878). This is a disclosed policy, not a finding: on a
+  the patient's when the tenant holds exactly one Patient, or when all its
+  Patient rows are read as one person (below), and as nobody's otherwise
+  (#878). This is a disclosed policy, not a finding: on a
   one-Patient tenant, a record with no patient reference closes that
   patient's gap.
 - **`Immunization` is the exception: one with no `patient` is nobody's**, on
   any tenant. `Immunization.patient` is required (1..1) in FHIR and the write
   path refuses an Immunization without it, so a row lacking it is broken
   data, not an unattributed shot, and it never closes the flu gap.
+- **Several Patient rows are read as one person** — **awaiting clinician
+  initial** — only when the caller asked for it (`include=read-together`) and
+  named no subject, and every row agrees on
+  full birth date, sex, last name and first given name, with no conflicting
+  middle names (an initial agrees with the name it starts). More than 10 rows
+  are never read as one. A record that names any of those rows, or nobody,
+  then counts. Otherwise no rule is evaluated, and the answer says so.
+- **Two people who agree on all of that would be read as one.** So the answer
+  then carries this sentence, in `$care-gaps` and in the visit brief, and
+  asking for it is a client's promise to show it: "More than one patient record
+  is connected here, and they were read together as one person's because the
+  birth date, sex and name match. If one of them isn't yours, these results may
+  be wrong and we can't separate the records here: don't rely on them, and
+  check with your doctor." For a client that does not ask, no rows are
+  compared, no screenings are checked, and the answer says so. The `care_gaps`
+  MCP tool and its page do not ask.
+- Only the screenings are ever combined. Lab interpretation with no subject,
+  and the brief's lists of conditions, medicines, labs and visits, read every
+  Patient row in the tenant whether or not the rows match, and say nothing of
+  it.
+- **Mixed with no warning:** if two sources use the same Patient id, the second
+  replaces the first. One row is left, nothing is compared, and both people's
+  records count as one person's, for screenings too (#1321).
 - A record carrying the reference its type does not use (an `Immunization`
   with a `subject`), or a reference of the wrong shape, is unreadable and
   closes nothing.
