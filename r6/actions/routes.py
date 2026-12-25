@@ -31,7 +31,7 @@ from r6.access import (Scope, TenantRejected, TenantSource, audit_refusal,
                        has_grant, require_grant, require_open_tenant,
                        tenant_from_request)
 from r6.actions import errors
-from r6.actions.call_records import find_ended_call
+from r6.actions.call_records import has_ended_call
 from r6.actions.confirmations import (ACTION_APPROVAL_AUDIENCE,
                                       APPROVED_VIA_VALUES,
                                       approval_operation,
@@ -869,7 +869,9 @@ def issue_action_approval_token(action_id):
     It is also minted for a delegated call that has ended, for the person's
     read of what was said (call_transcript.py). There it can approve
     nothing: every other route that takes it (confirm, decline and the
-    form-fill review) acts only on an action awaiting an answer.
+    form-fill review) acts only on an action awaiting an answer, and no
+    action returns to that state. The approval window does not apply to it:
+    a call can be read for as long as its record is kept.
     """
     tenant = _tenant_or_none()
     if tenant is None:
@@ -889,8 +891,7 @@ def issue_action_approval_token(action_id):
         id=action_id, tenant_id=tenant_id).first()
     if action is None:
         return _error(404, 'Unknown action')
-    ended_call = (action.status != 'awaiting_confirmation'
-                  and find_ended_call(action) is not None)
+    ended_call = has_ended_call(action)
     if action.status != 'awaiting_confirmation' and not ended_call:
         return _error(409, 'Action is %s, not awaiting_confirmation'
                       % action.status)

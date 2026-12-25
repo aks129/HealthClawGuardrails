@@ -25,9 +25,16 @@ PYTHONDONTWRITEBYTECODE=1, each replacement asserted to apply once:
   drop no-store                          -> ..._person_reads_what_the_office_said
   mint without the secret                -> ..._mint_still_needs_the_secret_...
   mint for any action that is over       -> ..._mint_refuses_a_call_with_no_record
+  hold an ended call to its window       -> ..._ended_call_outlives_its_window
+  forget the window of a waiting action  -> ..._expired_waiting_action_gets_no_...
+  read a call that can still be approved -> ..._call_that_can_still_be_approved_...
+  add an edge back to awaiting           -> ..._no_action_returns_to_awaiting_...
+  confirm from any state                 -> ..._reading_credential_never_approves...
+  relabel an aware time as UTC           -> ..._an_aware_time_is_converted
   key the rate limit by address          -> ..._read_counts_against_its_own_tenant
-  name the read in a tool or the client  -> ..._no_secret_holder_here_names_this_read
-  mint from a new place in the client    -> ..._no_secret_holder_here_names_this_read
+  hold the secret in a new file          -> ..._secret_holders_are_known_and_...
+  name the read in any of them           -> ..._secret_holders_are_known_and_...
+  mint from a new place                  -> ..._secret_holders_are_known_and_...
   import the module elsewhere            -> ..._only_the_app_loads_the_module_...
   name the column elsewhere  -> test_call_outcome.py ..._only_these_modules_touch_...
 """
@@ -35,15 +42,18 @@ import json
 import logging
 import pathlib
 import re
-from datetime import datetime, timedelta
+import subprocess
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from models import db
 from r6.actions.call_records import CallRecord
+from r6.actions.call_transcript import _utc
 from r6.actions.confirmations import (ACTION_APPROVAL_AUDIENCE,
                                       approval_operation)
-from r6.actions.models import ProposedAction
+from r6.actions.models import _TRANSITIONS, ProposedAction, _utcnow
+from r6.actions.state import transition_action
 from r6.models import AuditEventRecord
 from r6.purge import purge_tenant
 from r6.rate_limit import rate_limit_key
@@ -152,6 +162,12 @@ def test_a_call_with_no_callee_words_still_answers(client, fake, turns,
     # The provider sent no times: unknown, not zero.
     assert (body['started_at'], body['ended_at'], body['duration_s']) == (
         None, None, None)
+
+
+def test_an_aware_time_is_converted():
+    pittsburgh = timezone(timedelta(hours=-5))
+    assert _utc(datetime(2026, 12, 15, 15, 0, tzinfo=pittsburgh)) == (
+        '2026-12-15T20:00:00Z')
 
 
 # --- who is refused --------------------------------------------------------
@@ -269,6 +285,81 @@ def test_the_mint_refuses_another_kind_that_is_over(client, fake):
     assert _mint(client, sms.id).status_code == 409
     resp = _read(client, sms.id, _bound_token(sms.id))
     assert resp.status_code == 404
+
+
+def _set(action_id, **fields):
+    ProposedAction.query.filter_by(id=action_id).update(fields)
+    db.session.commit()
+
+
+def test_an_ended_call_outlives_its_window(client, fake):
+    """The approval window is 30 minutes; most reads come later."""
+    action_id = _called(client, fake)
+    _set(action_id, expires_at=_utcnow() - timedelta(days=30))
+    assert _person_reads(client, action_id).status_code == 200
+
+
+def test_an_expired_waiting_action_gets_no_credential(client, fake):
+    action_id = _row(age=timedelta(minutes=1))
+    _set(action_id, status='awaiting_confirmation',
+         expires_at=_utcnow() - timedelta(seconds=1))
+    resp = _mint(client, action_id)
+    assert resp.status_code == 410
+    assert 'token' not in resp.get_json()
+
+
+# A credential minted to read must never come to approve. It is bound to one
+# action and its sealed payload, so it could only if that action went back to
+# waiting for an answer.
+
+def test_no_action_returns_to_awaiting_an_answer():
+    """Only a proposal leads there, and nothing leads to a proposal. A retry
+    is a new action, with a new id the old credential is not bound to."""
+    leads_to = {state: {a for a, to in _TRANSITIONS.items() if state in to}
+                for state in ('awaiting_confirmation', 'proposed')}
+    assert leads_to == {'awaiting_confirmation': {'proposed'},
+                        'proposed': set()}
+
+
+@pytest.mark.parametrize('status', ['proposed', 'awaiting_confirmation'])
+def test_a_call_that_can_still_be_approved_is_not_an_ended_one(client, fake,
+                                                               status):
+    """No code path gives such an action a record; moved here by hand."""
+    action_id = _called(client, fake)
+    _set(action_id, status=status)
+    mint = _mint(client, action_id)
+    assert mint.status_code == (409 if status == 'proposed' else 200)
+    assert ('action-bound credential issued to read an ended call'
+            not in _details())
+    assert _read(client, action_id,
+                 _bound_token(action_id)).status_code == 404
+
+
+@pytest.mark.parametrize('status', ['executing', 'unknown'])
+@pytest.mark.parametrize('later', [None, 'failed', 'needs_review'])
+def test_a_reading_credential_never_approves_whatever_happens_next(
+        client, fake, status, later):
+    """Minted in each state that can still change, then used to approve
+    after the change, with a retried commit in between."""
+    action_id = _called(client, fake)
+    _set(action_id, status=status)
+    token = _mint(client, action_id).get_json()['token']
+    if later:
+        assert transition_action(action_id, from_states=(status,),
+                                 to_state=later, actor='test')
+    retry = client.post('/r6/actions/%s/commit' % action_id, json={}, headers={
+        'X-Tenant-Id': TENANT,
+        'X-Step-Up-Token': generate_step_up_token(TENANT)})
+    assert retry.status_code == 409
+    resp = client.post(
+        '/r6/actions/%s/confirm' % action_id,
+        json={'approved_via': 'dashboard'},
+        headers={'X-Tenant-Id': TENANT, 'X-Step-Up-Token': token})
+    assert resp.status_code == 409, resp.get_data(as_text=True)
+    db.session.expire_all()
+    assert db.session.get(ProposedAction, action_id).status == (later
+                                                                or status)
+    assert fake.placed == []
 
 
 def test_the_credential_of_an_ended_call_starts_nothing(client, fake):
@@ -399,23 +490,44 @@ def test_no_audit_row_no_words(client, fake, monkeypatch):
     assert SENTINEL not in resp.get_data(as_text=True)
 
 
-def test_no_secret_holder_here_names_this_read():
-    """Each of these holds the internal secret, so the engine cannot refuse
-    it the mint. This pins that the tool server and the chat bot name neither
-    the mint nor the read, and that the client in this repository mints from
-    its two known places, both for an approval, and does not name the read. A
-    new one is a reader to review: does the text reach a model?"""
+#: Every file outside the engine (r6/) that mentions the internal secret. The
+#: engine cannot refuse the mint to a process that holds it, so a new entry
+#: is a possible reader to review: could the words reach a model, a text or
+#: a log from there?
+SECRET_HOLDERS = {
+    'app.py', 'docker-compose.yml',
+    'careagents/app.py', 'careagents/config.py', 'careagents/consent.py',
+    'careagents/healthcheck.py', 'careagents/healthclaw.py',
+    'careagents/worker.py',
+    'deploy/careagents/deploy.sh', 'deploy/careagents/imessage_relay.py',
+    'openclaw/bot.py',
+    'scripts/cohort_engine_probe.py', 'scripts/demo_smoke.py',
+    'scripts/ehr_sandbox_pull.py', 'scripts/probe_219_thread_saturation.py',
+    'scripts/prod_watch.py', 'scripts/sandbox_test_patient.py',
+    'scripts/seed_smbp_history.py',
+    'services/agent-orchestrator/src/index.ts',
+    'services/agent-orchestrator/src/tools.ts',
+}
+
+
+def test_the_secret_holders_are_known_and_none_names_this_read():
+    """No file outside the engine, holder or not, names the read. The mint
+    is named only where a person's approval is sent."""
     root = pathlib.Path(__file__).resolve().parents[2]
-    named = {}
-    for folder in ('services/agent-orchestrator/src', 'openclaw',
-                   'careagents'):
-        texts = [p.read_text() for p in (root / folder).rglob('*')
-                 if p.suffix in ('.ts', '.js', '.py', '.html')]
-        assert texts, folder
-        named[folder] = tuple(sum(t.count(path) for t in texts)
-                              for path in ('/transcript', '/approval-token'))
-    assert named == {'services/agent-orchestrator/src': (0, 0),
-                     'openclaw': (0, 0), 'careagents': (0, 2)}
+    listed = subprocess.run(['git', 'ls-files', '-z'], cwd=root, check=True,
+                            capture_output=True, text=True).stdout.split('\0')
+    texts = {name: (root / name).read_text(errors='ignore')
+             for name in listed
+             if name and (root / name).is_file()
+             and not name.startswith(('tests/', 'docs/', 'r6/', '.'))
+             and not name.endswith(('.md', '.test.ts'))}
+    assert {name for name, text in texts.items()
+            if re.search('mint_?secret|x-internal-secret', text, re.I)
+            } == SECRET_HOLDERS
+    assert [n for n, text in texts.items() if '/transcript' in text] == []
+    assert {n: text.count('/approval-token') for n, text in texts.items()
+            if '/approval-token' in text} == {
+        'careagents/healthclaw.py': 2, 'scripts/demo_smoke.py': 1}
 
 
 def test_only_the_app_loads_the_module_that_serves_the_text():

@@ -8,18 +8,24 @@ else: the tenant's read and write tokens, which the agent holds, are refused.
 
 What the engine guarantees: the credential is minted only against the
 internal secret (issue_action_approval_token), for this tenant, this call and
-its payload; it opens this read once, within its five minutes; and every read
-is audited. What it cannot see is who asked for the mint. Every service that
-holds the internal secret can mint one: the client app, the tool server and
-the chat bot. So the engine relies on the client to ask only for a signed-in
-person, and to show them the answer without putting it in a model's context,
-a notification or a log. test_no_secret_holder_here_names_this_read turns red
-when one of the three in this repository starts to use it.
+its payload, and it opens this read once, within its five minutes. A read
+that returns the words writes one audit row, and so does one refused 422. A
+401 writes the shared step-up refusal row, capped per client. A 404 writes
+none.
+
+What the engine cannot see is who asked for the mint. Every holder of the
+internal secret can mint one: in this repository the client app, the text
+message relay, the tool server, the chat bot and some operator scripts. So
+the engine relies on the client to ask only for a signed-in person, and to
+show them the answer without putting it in a model's context, a notification
+or a log. test_the_secret_holders_are_known_and_none_names_this_read lists
+the holders, and turns red for a new one or for one that names this read.
 
 The answer is JSON data. A client must render each text escaped, with no
 link made live.
 """
 import json
+from datetime import timezone
 
 from flask import jsonify
 
@@ -42,7 +48,13 @@ CAVEAT = (
 
 
 def _utc(value):
-    return None if value is None else value.isoformat() + 'Z'
+    """ISO text ending in Z, or None. The columns hold naive UTC; an aware
+    value is converted, not relabelled."""
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.isoformat() + 'Z'
 
 
 def _readable(record):

@@ -50,11 +50,20 @@ class CallRecord(db.Model):
 
 def find_ended_call(action):
     """The record of a delegated call that has ended, or None. `action` may
-    be None. Both rows must be the same tenant's."""
-    if action is None or action.kind != 'delegated-call':
+    be None. Both rows must be the same tenant's. An action that can still
+    be approved has not been called, whatever record names it: a credential
+    minted to read its call must never work as an approval."""
+    if (action is None or action.kind != 'delegated-call'
+            or action.status in ('proposed', 'awaiting_confirmation')):
         return None
     return CallRecord.query.filter_by(action_id=action.id,
                                       tenant_id=action.tenant_id).first()
+
+
+def has_ended_call(action):
+    """find_ended_call as yes or no, for a caller with no use for the
+    words the record holds."""
+    return find_ended_call(action) is not None
 
 
 def _duration_s(event):

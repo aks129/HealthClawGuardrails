@@ -163,7 +163,7 @@ def _tenant_claim_is_authenticated(tenant_id):
     # The _APPROVAL_ENDPOINTS (confirm, decline and the call transcript read)
     # take the action-approval token, which every audience-free question now
     # refuses (#962). Asked first here, and only for them, with that audience,
-    # so a legitimate request keys by its tenant (not the shared CareAgents
+    # so a legitimate request keys by its tenant (not the client's shared
     # egress IP) and logs no refusal. For no other endpoint does this limiter
     # let an approval token prove a tenant.
     tenant = Tenant(id=tenant_id, source=TenantSource.HEADER)
