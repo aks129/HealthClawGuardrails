@@ -11,7 +11,8 @@ strict xfails (raises=AssertionError) while the holes were open, and their
 set-up steps raise RuntimeError, not AssertionError, so a broken set-up fails
 loudly. When the form-fill review POST began to require the approval
 credential (#1116), the steps that play the person moved to that credential.
-The attacker's steps and the final assertions are unchanged.
+The attacker's steps are unchanged. The final assertions were tightened
+since: each names the exact refusal and stored outcome.
 
 Synthetic data only: 555-01xx numbers are fictional, patients are made up.
 """
