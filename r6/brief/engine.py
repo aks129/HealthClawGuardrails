@@ -9,7 +9,9 @@ Design rules (enforced by tests):
    not "none" strings. The template decides how to render an empty section.
    Care gaps go further and carry their own state (see CareGapsSection): for
    that section an empty list is itself a clinical claim, so it is only made
-   when the screening review actually produced one.
+   when the screening review actually produced one. Allergies are the other
+   exception: an empty list there reads as "no known allergies", so the
+   section says none are listed here and to tell the clinic about any.
 2. No inference. Every output field projects a literal value from the record.
    The engine never derives a clinical conclusion the record doesn't state.
 3. Read-only. The engine has no write path. It never modifies the input dicts.
@@ -21,7 +23,7 @@ from dataclasses import dataclass, field
 
 from r6 import terminology
 from r6.labs.interpret import LOINC_RANGES
-from r6.safe_read import as_dict, codes, is_number
+from r6.safe_read import as_dict, codes, is_number, string_field
 from r6.voice import PATIENT, SAMPLE
 
 
@@ -76,6 +78,13 @@ class BriefResult:
     lab_trends: list[BriefField] = field(default_factory=list)
     care_gaps: list[BriefField] = field(default_factory=list)
     visits: list[BriefField] = field(default_factory=list)
+    allergies: list[BriefField] = field(default_factory=list)
+    immunizations: list[BriefField] = field(default_factory=list)
+    # What the person is recorded as taking, kept apart from `medications`,
+    # which lists orders: the same drug may be on both, and merging them by
+    # code would hide a dose change
+    # (docs/2026-08-05-medicationstatement-support-decision.md).
+    medication_statements: list[BriefField] = field(default_factory=list)
     # care_gaps alone cannot say whether it is empty because nothing is due or
     # because nothing ran. These two say which.
     care_gaps_status: str = CARE_GAPS_UNAVAILABLE
@@ -598,6 +607,92 @@ def build_medications(medication_requests: list[dict]) -> list[BriefField]:
     return out
 
 
+def _has_ended(statement: dict, as_of: str) -> bool:
+    """effectivePeriod.end is before `as_of`, compared at the precision the
+    record gives: an end of "2026" has not passed during 2026."""
+    end = string_field(statement.get("effectivePeriod"), "end")[:10]
+    return bool(end) and end < as_of[:len(end)]
+
+
+def build_medication_statements(statements: list[dict],
+                                as_of: str) -> list[BriefField]:
+    """Medicines the record says the person takes (MedicationStatement),
+    without the ones stopped or already ended on `as_of` (an ISO date)."""
+    out = []
+    for m in statements:
+        status = m.get("status", "")
+        if status not in _ACTIVE_MED_STATUSES or _has_ended(m, as_of):
+            continue
+        taken = "Listed as taken. " if status == "active" else ""
+        out.append(BriefField(
+            label=_medication_display(m),
+            value=taken + DOSE_NOT_LISTED,
+            source_type="MedicationStatement",
+            source_id=m.get("id", ""),
+        ))
+    return out
+
+
+#: The allergies section when the records hold no allergy to list. A
+#: statement about the records, never about the person: "no known
+#: allergies" is only ever said by a person who attests to it.
+ALLERGIES_NONE_LISTED = ("None are listed in these records. That does not "
+                         "mean there are none. Tell the clinic about any "
+                         "allergy.")
+
+#: clinicalStatus as (sort order, word). One with no status, or a status we
+#: do not know, sorts between the current allergies and the past ones.
+_ALLERGY_STATUS = {"active": (0, "Active"), "inactive": (2, "Inactive"),
+                   "resolved": (2, "Resolved")}
+
+
+def build_allergies(allergies: list[dict]) -> list[BriefField]:
+    """Every allergy on file, current ones first, or the one line that says
+    none are listed here.
+
+    Hiding an allergy is the unsafe mistake, so one that is past, has no
+    status or cannot be named is still listed. Left out: an entry refuted or
+    made in error, and one coded only as an absence ("no known allergy"),
+    which is no allergy and is never repeated as a fact.
+    """
+    rows = []
+    for a in allergies:
+        if (_only_absences(a) or set(codes(a.get("verificationStatus")))
+                & _NOT_THE_PERSONS):
+            continue
+        status = next(iter(codes(a.get("clinicalStatus"))), "")
+        rank, word = _ALLERGY_STATUS.get(status, (1, "Status not listed"))
+        rows.append((rank, BriefField(
+            label=_concept_label(a.get("code")) or UNLABELLED,
+            value=word,
+            source_type="AllergyIntolerance",
+            source_id=a.get("id", ""),
+        )))
+    if not rows:
+        # No source id: this line comes from no single record.
+        return [BriefField(label="Allergies", value=ALLERGIES_NONE_LISTED,
+                           source_type="AllergyIntolerance", source_id="")]
+    return [f for _, f in sorted(rows, key=lambda row: row[0])]
+
+
+def build_immunizations(immunizations: list[dict]) -> list[BriefField]:
+    """Shots the record says were given, newest first. Only `completed`: a
+    shot refused or entered in error was not given."""
+    given = [i for i in immunizations if i.get("status") == "completed"]
+    given.sort(key=lambda i: string_field(i, "occurrenceDateTime"),
+               reverse=True)
+    out = []
+    for i in given:
+        date = _date_display(string_field(i, "occurrenceDateTime"))
+        out.append(BriefField(
+            label=_concept_label(i.get("vaccineCode")) or UNLABELLED,
+            value=f"Given {date}" if date else "Date not listed",
+            source_type="Immunization",
+            source_id=i.get("id", ""),
+        ))
+    return out
+
+
 _MAX_LABS = 10
 
 
@@ -773,6 +868,10 @@ def generate_brief(
     care_gap_result: dict,
     lab_trends: list[dict] | None = None,
     voice: str = PATIENT,
+    allergies: list[dict] | None = None,
+    immunizations: list[dict] | None = None,
+    medication_statements: list[dict] | None = None,
+    as_of: str = "",
 ) -> BriefResult:
     """Generate a structured appointment brief from FHIR resource lists.
 
@@ -780,7 +879,10 @@ def generate_brief(
     section lists — never error strings. The unknown-never-absent rule holds
     for the wording *and* for the shape: no section says 'none' or 'no
     records', and the care-gaps section reports whether it ran at all, so an
-    empty list there is never read back as reassurance (#381).
+    empty list there is never read back as reassurance (#381). Allergies say
+    in words that none are listed, but only when they were read: None (not
+    read) gives no line at all. `as_of` is today's ISO date, for medicines
+    that have ended.
     """
     gaps = build_care_gaps(care_gap_result)
     return BriefResult(
@@ -790,6 +892,10 @@ def generate_brief(
         lab_trends=build_lab_trends(lab_trends or []),
         care_gaps=gaps.fields,
         visits=build_visits(encounters),
+        allergies=([] if allergies is None else build_allergies(allergies)),
+        immunizations=build_immunizations(immunizations or []),
+        medication_statements=build_medication_statements(
+            medication_statements or [], as_of),
         care_gaps_status=gaps.status,
         care_gaps_reason=gaps.reason,
         care_gaps_cause=gaps.cause,

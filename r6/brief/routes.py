@@ -96,6 +96,9 @@ def _brief_to_extension(result: BriefResult) -> list[dict]:
         _section("lab-trends", result.lab_trends),
         _section("care-gaps", result.care_gaps, care_gap_state),
         _section("visits", result.visits),
+        _section("allergies", result.allergies),
+        _section("immunizations", result.immunizations),
+        _section("medication-statements", result.medication_statements),
     ]
 
 
@@ -242,6 +245,11 @@ def register_brief_routes(blueprint, deps):
             care_gap_result=care_gap,
             lab_trends=_lab_trend_lines(tenant_id, voice),
             voice=voice,
+            allergies=_resources_for(tenant_id, "AllergyIntolerance"),
+            immunizations=_resources_for(tenant_id, "Immunization"),
+            medication_statements=_resources_for(
+                tenant_id, "MedicationStatement"),
+            as_of=datetime.now(timezone.utc).date().isoformat(),
         )
 
         resource = {
