@@ -12,6 +12,7 @@ import pytest
 
 from r6.caregaps.report import READ_TOGETHER_NOTES
 from r6.voice import PATIENT, SAMPLE
+from tests.test_care_gap_register_drift import REGISTER
 
 pytestmark = pytest.mark.extension
 
@@ -213,7 +214,7 @@ def test_the_brief_lists_gaps_for_two_portals_too(
     """MUTATION: drop patient_ids in r6/brief/routes.py -> red."""
     _store(app, tenant_id, _patient("a"), _patient("b"),
            _bp("o1", "Patient/a"), _lipid("o2", "Patient/b"))
-    body = client.get("/r6/fhir/AppointmentBrief",
+    body = client.get("/r6/fhir/AppointmentBrief?include=read-together",
                       headers=tenant_headers).get_data(as_text=True)
     assert "may be due for an influenza" in body
     assert "due for a cholesterol" not in body
@@ -275,27 +276,69 @@ def test_it_is_said_only_when_records_were_read_together(
     assert READ_TOGETHER_NOTES[PATIENT] not in consumer["note"]
 
 
+def _brief_gaps(client, headers, query):
+    """(items, the other parts by name) of the brief's care-gaps section."""
+    brief = client.get(
+        f"/r6/fhir/AppointmentBrief?{query}",
+        headers={**headers, "X-Internal-Secret": "s" * 40}).get_json()
+    [section] = [e["extension"] for e in brief["extension"]
+                 if e["url"].endswith("brief-section-care-gaps")]
+    return ([json.loads(f["valueString"]) for f in section
+             if f["url"] == "field"],
+            {f["url"]: f["valueString"] for f in section
+             if f["url"] != "field"})
+
+
 @pytest.mark.parametrize("voice", [PATIENT, SAMPLE])
 @pytest.mark.parametrize("second, together", [(_patient("b"), True),
                                               (None, False)])
-def test_the_brief_says_it_first_among_the_screenings(
+def test_the_brief_says_it_beside_the_screenings_never_as_one(
         app, client, tenant_id, tenant_headers, monkeypatch, voice, second,
         together):
-    """MUTATION: drop it in brief/routes.py, or in `build_care_gaps`; use the
-    patient's words in the sample voice -> red."""
+    """MUTATION: drop it in brief/routes.py, or in `build_care_gaps`; send it
+    as an item; use the patient's words in the sample voice -> red."""
     monkeypatch.setenv("INTERNAL_TOKEN_MINT_SECRET", "s" * 40)
     _store(app, tenant_id, *filter(None, [_patient("a"), second]))
-    brief = client.get(
-        f"/r6/fhir/AppointmentBrief?voice={voice}",
-        headers={**tenant_headers, "X-Internal-Secret": "s" * 40}).get_json()
-    [section] = [e["extension"] for e in brief["extension"]
-                 if e["url"].endswith("brief-section-care-gaps")]
-    items = [json.loads(f["valueString"]) for f in section
-             if f["url"] == "field"]
+    items, parts = _brief_gaps(
+        client, tenant_headers,
+        f"voice={voice}&include=allergies,%20read-together")
     assert any("may be due" in item["value"] for item in items)
-    said = [i for i, item in enumerate(items)
-            if item["value"] == READ_TOGETHER_NOTES[voice]]
-    assert said == ([0] if together else [])
+    assert all(item["sourceType"] == "MeasureReport" for item in items)
+    assert parts.get("read-together") == (
+        READ_TOGETHER_NOTES[voice] if together else None)
+
+
+@pytest.mark.parametrize("unevaluated", [None, "evidence-not-read"])
+def test_with_nothing_due_the_list_stays_empty(unevaluated):
+    """An item here would hide the page's "nothing due". MUTATION: send the
+    sentence as an item, or drop it from either return -> red."""
+    from r6.brief.engine import build_care_gaps
+    section = build_care_gaps({
+        "consumer": {"lines": [], "unevaluated": unevaluated},
+        "read_together_note": "Read together."})
+    assert (section.fields, section.read_together) == ([], "Read together.")
+
+
+@pytest.mark.parametrize("query", ["", "include=allergies",
+                                   "include=read-togetherness"])
+def test_a_client_that_does_not_ask_for_the_warning_gets_nothing_combined(
+        app, client, tenant_id, tenant_headers, query):
+    """An older page would drop a part it does not know, and the person would
+    never hear of a wrong match. MUTATION: combine whether or not the client
+    asks -> red."""
+    from r6.brief.engine import CARE_GAPS_REASON_NOT_COMBINED
+    _store(app, tenant_id, _patient("a"), _patient("b"),
+           _bp("o1", "Patient/a"))
+    assert _brief_gaps(client, tenant_headers, query) == ([], {
+        "status": "unavailable", "reason": CARE_GAPS_REASON_NOT_COMBINED})
+    assert _brief_gaps(client, tenant_headers, "include=read-together")[0]
+
+
+def test_the_register_quotes_the_sentence_the_patient_reads():
+    """A clinician initials the register's copy. MUTATION: change a word of
+    the patient's sentence -> red."""
+    text = REGISTER.read_text(encoding="utf-8")
+    assert f'"{READ_TOGETHER_NOTES[PATIENT]}"' in " ".join(text.split())
 
 
 def test_the_care_gaps_page_draws_the_note():

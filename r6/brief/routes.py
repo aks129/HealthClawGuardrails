@@ -26,6 +26,7 @@ from r6.brief.engine import (
     BriefField,
     CARE_GAPS_UNAVAILABLE,
     CARE_GAPS_REASON_ENGINE_ERROR,
+    CARE_GAPS_REASON_NOT_COMBINED,
 )
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,11 @@ def _resources_for(tenant_id: str, resource_type: str) -> list[dict]:
     return [apply_redaction(r.to_fhir_json()) for r in rows]
 
 
+#: The care-gaps part that says several records were read as one person's,
+#: and the name a client puts in `?include=` to say it draws that part.
+READ_TOGETHER = "read-together"
+
+
 def _field_to_dict(f: BriefField) -> dict:
     return {
         "label": f.label,
@@ -89,6 +95,9 @@ def _brief_to_extension(result: BriefResult) -> list[dict]:
     if result.care_gaps_cause:
         care_gap_state.append(
             {"url": "cause", "valueString": result.care_gaps_cause})
+    if result.care_gaps_read_together:
+        care_gap_state.append({"url": READ_TOGETHER,
+                               "valueString": result.care_gaps_read_together})
 
     return [
         _section("problems", result.problems),
@@ -100,7 +109,8 @@ def _brief_to_extension(result: BriefResult) -> list[dict]:
     ]
 
 
-def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
+def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT,
+                     draws_read_together: bool = False) -> dict:
     """Run care-gaps evaluation; on failure say so rather than returning {}.
 
     The brief must not 500 when the screening rules break, but the old empty
@@ -109,6 +119,10 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
     a component that never ran (#381). The marker keeps the failure named all
     the way through. The reason is a fixed string — exception text can carry
     record content, and audit/log detail stays PHI-free.
+
+    Several records are read as one person's only for a client that says it
+    draws the warning. An older one would drop it unseen, so it gets what it
+    got before: screenings not checked.
     """
     try:
         from r6.caregaps.evaluate import evaluate_care_gaps
@@ -130,6 +144,9 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
             # would report on nobody (#542). The caller reason says which.
             return {"consumer": build_consumer_summary(
                 [], not_evaluated=state, voice=voice)}
+        if patient_ids and not draws_read_together:
+            return {"status": CARE_GAPS_UNAVAILABLE,
+                    "reason": CARE_GAPS_REASON_NOT_COMBINED}
 
         # Unredacted, as in $care-gaps: the rules read birthDate and gender.
         # It goes to the evaluator and nowhere else — the lines it produces
@@ -149,8 +166,8 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
         )
         consumer = build_consumer_summary(results, voice=voice)
         return {"consumer": consumer,
-                "read_together": (READ_TOGETHER_NOTES[voice]
-                                  if patient_ids else "")}
+                "read_together_note": (READ_TOGETHER_NOTES[voice]
+                                       if patient_ids else "")}
     except Exception as exc:
         logger.warning("appointment brief: care-gaps evaluation failed (%s)",
                        type(exc).__name__)
@@ -238,7 +255,11 @@ def register_brief_routes(blueprint, deps):
         observations = _resources_for(tenant_id, "Observation")
         encounters = _resources_for(tenant_id, "Encounter")
 
-        care_gap = _care_gap_result(tenant_id, voice)
+        # Comma-separated names; one we do not know is ignored.
+        include = {name.strip() for value in request.args.getlist("include")
+                   for name in value.split(",")}
+        care_gap = _care_gap_result(tenant_id, voice,
+                                    READ_TOGETHER in include)
 
         result = generate_brief(
             conditions=conditions,

@@ -45,6 +45,11 @@ CARE_GAPS_UNAVAILABLE = "unavailable"
 CARE_GAPS_REASON_NO_RESULT = "the screening review did not run"
 CARE_GAPS_REASON_ENGINE_ERROR = "the screening review could not be completed"
 CARE_GAPS_REASON_UNREADABLE = "the screening review returned an unreadable result"
+#: Several records match as one person, and the client did not say it draws
+#: the warning that goes with that (`read_together`), so none were combined.
+CARE_GAPS_REASON_NOT_COMBINED = (
+    "More than one patient record is connected here, so we did not check "
+    "which screenings may be due. That is not a finding that none are.")
 
 
 @dataclass
@@ -64,6 +69,10 @@ class CareGapsSection:
     #: a page tell "the record lacks a date of birth" from "we could not
     #: run" without matching prose (#1038 QA F5).
     cause: str = ""
+    #: The sentence to draw above the list when several Patient records were
+    #: read as one person's, or "". Never one of `fields`: it is not a
+    #: screening, and an item would hide that nothing is due.
+    read_together: str = ""
 
 
 @dataclass
@@ -81,6 +90,7 @@ class BriefResult:
     care_gaps_status: str = CARE_GAPS_UNAVAILABLE
     care_gaps_reason: str = CARE_GAPS_REASON_NO_RESULT
     care_gaps_cause: str = ""
+    care_gaps_read_together: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -721,13 +731,7 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
             source_type="MeasureReport",
             source_id=item.get("rule_id", ""),
         ))
-    # First, and an item of its own, because a page that draws this section
-    # draws its items. A gap another person's record closed is not in it.
-    if care_gap_result.get("read_together"):
-        out.insert(0, BriefField(
-            label="Records read together",
-            value=care_gap_result["read_together"],
-            source_type="Patient", source_id=""))
+    together = care_gap_result.get("read_together_note") or ""
 
     # An answer with a hole in it is not a whole answer. The producer already
     # says which rules never decided and why (`unevaluated*`); discarding that
@@ -742,9 +746,11 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
             fields=out, status=CARE_GAPS_UNAVAILABLE,
             reason=consumer.get("unevaluated_note")
             or CARE_GAPS_REASON_NO_RESULT,
-            cause=cause if isinstance(cause, str) else "")
+            cause=cause if isinstance(cause, str) else "",
+            read_together=together)
 
-    return CareGapsSection(fields=out, status=CARE_GAPS_OK, reason="")
+    return CareGapsSection(fields=out, status=CARE_GAPS_OK, reason="",
+                           read_together=together)
 
 
 def build_visits(encounters: list[dict]) -> list[BriefField]:
@@ -800,4 +806,5 @@ def generate_brief(
         care_gaps_status=gaps.status,
         care_gaps_reason=gaps.reason,
         care_gaps_cause=gaps.cause,
+        care_gaps_read_together=gaps.read_together,
     )

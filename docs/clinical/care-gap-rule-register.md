@@ -238,6 +238,8 @@ what a verdict above means.
   they were read together as one person's because the birth date, sex and name
   match. If one of them isn't yours, these results may be wrong and we can't
   separate the records here: don't rely on them, and check with your doctor."
+  The brief reads records together only for a client that asks for that
+  sentence. For any other it checks no screenings and says so.
 - A record carrying the reference its type does not use (an `Immunization`
   with a `subject`), or a reference of the wrong shape, is unreadable and
   closes nothing.
