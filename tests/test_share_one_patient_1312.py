@@ -232,7 +232,7 @@ def test_a_patient_id_that_is_not_text_is_refused(
     ("Group/pt-a", False), ("", False), (None, False)])
 @pytest.mark.parametrize("field", ["subject", "patient", "beneficiary"])
 def test_the_reference_forms_that_name_the_patient(field, ref, mine):
-    """The forms every other reader takes (#867), so a share does not lose
+    """The forms labs and care gaps take (#867), so a share does not lose
     records labs shows. MUTATION: compare with Patient/<id> exactly -> red."""
     assert is_about_patient({field: {"reference": ref}}, "pt-a") is mine
 
