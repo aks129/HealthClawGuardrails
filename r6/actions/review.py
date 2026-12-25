@@ -65,8 +65,9 @@ from r6.actions.vocabulary import MEDICINE_UNNAMED
 from r6.models import R6Resource
 from r6.redaction import apply_redaction
 from r6.sdc.intake import intake_questionnaire
+from r6.safe_read import subject_reference
 from r6.sdc.populate import (
-    MEDICATION_NOT_TO_USE,
+    MEDICINES_LEFT_OFF_URL,
     POPULATED_ROW_SOURCE_URL,
     medications_left_off,
     populate_questionnaire,
@@ -119,10 +120,15 @@ class IntakeContent:
     difference between them is the whole point, so callers reach through
     `.resources` and cannot mistake "could not resolve" for "nothing on
     file". `status` defaults to unresolved — ok is earned, never assumed.
+    `left_off` is True when a record names another patient, or an
+    observation names none we can read; the page says some were left off.
+    `medicine_unread` is True when a medicine names no patient we can read.
     """
     resources: list = field(default_factory=list)
     status: str = CONTENT_UNRESOLVED
     reason: str = CONTENT_REASON_NO_PATIENT
+    left_off: bool = False
+    medicine_unread: bool = False
 
     @property
     def resolved(self):
@@ -416,7 +422,7 @@ def _gather_content(tenant_id, patient, subject_ref=None):
     # after proving nothing read it. Nothing reads it here either: the
     # list reaches the engine and nowhere else.
     content = []
-    unanchored = False
+    unanchored = left_off = medicine_unread = False
     for resource_type, subject_field in _CONTENT_TYPES:
         for row in R6Resource.query.filter_by(
                 resource_type=resource_type, tenant_id=tenant_id,
@@ -429,8 +435,9 @@ def _gather_content(tenant_id, patient, subject_ref=None):
             # all. Now a name comes only from r6/terminology.py, keyed by
             # code; the reviewed QR carries it into the PDF.
             resource = apply_redaction(row.to_fhir_json())
-            reference = (resource.get(subject_field) or {}).get('reference')
-            if _referenced_patient_id(reference) == patient_id:
+            reference = subject_reference(resource, subject_field)
+            referenced = _referenced_patient_id(reference)
+            if referenced == patient_id:
                 # Canonicalize a resolved urn onto the relative form so the
                 # populate engine, which matches `Patient/<id>` alone, sees
                 # it. to_fhir_json() hands back a fresh dict each call, so
@@ -438,19 +445,31 @@ def _gather_content(tenant_id, patient, subject_ref=None):
                 resource[subject_field] = dict(resource[subject_field],
                                                reference=ref)
                 content.append(resource)
-            elif isinstance(reference, str) \
-                    and reference.startswith(_URN_UUID_PREFIX):
-                # A Bundle entry whose fullUrl reference names no id we hold:
-                # the ingester minted a fresh id for a patient that arrived
-                # without one, so this record can no longer be tied to
-                # anybody. We are holding clinical data we cannot read, which
+            elif referenced and not reference.startswith(_URN_UUID_PREFIX):
+                # Another person's. Never on this form, and the page says
+                # only that something was left off, not what (#1307).
+                left_off = True
+            elif referenced is None and resource_type == 'Observation':
+                # The intake asks for no observation, so one with no patient
+                # we can read hides nothing from the lists below.
+                left_off = True
+            else:
+                # No patient we can read: missing, malformed, or a form of
+                # reference we do not resolve (#1307). Or a Bundle entry whose fullUrl
+                # reference names no id we hold: the ingester minted a fresh
+                # id for a patient that arrived without one, so this record
+                # can no longer be tied to anybody. We are holding clinical data we cannot read, which
                 # is the one thing the page must not report as "none found".
                 unanchored = True
+                if resource_type == 'MedicationRequest':
+                    medicine_unread = True
 
     if unanchored:
-        return IntakeContent(resources=content,
+        return IntakeContent(resources=content, left_off=left_off,
+                             medicine_unread=medicine_unread,
                              reason=CONTENT_REASON_UNANCHORED)
-    return IntakeContent(resources=content, status=CONTENT_OK, reason='')
+    return IntakeContent(resources=content, status=CONTENT_OK, reason='',
+                         left_off=left_off)
 
 
 def _draft_qr(action, tenant_id):
@@ -675,8 +694,9 @@ def review_form(action_id):
             action_id=action_id, demographics=demographics,
             meds=meds, allergies=allergies, conditions=conditions,
             meds_left_off=[
-                {'name': name, 'not_to_use': reason == MEDICATION_NOT_TO_USE}
+                {'name': name, 'reason': reason}
                 for name, reason in medications_left_off(content.resources)],
+            records_left_off=content.left_off,
             record_readable=content.resolved, record_reason=content.reason)
         if voice == voices.SAMPLE:
             context.update(voice=voice, sample_banner=voices.SAMPLE_BANNER)
@@ -830,6 +850,10 @@ def review_submit(action_id):
     reviewed_qr = _build_reviewed_qr(
         draft_qr, patient, med_rows, med_decisions, allergy_rows,
         allergy_decisions, nka_affirmed, condition_rows, condition_decisions)
+    if content.medicine_unread or medications_left_off(content.resources):
+        # The clinic is told too, in fixed words with no names (#1307).
+        reviewed_qr['extension'] = [
+            {'url': MEDICINES_LEFT_OFF_URL, 'valueBoolean': True}]
 
     qr_row = R6Resource(resource_type='QuestionnaireResponse',
                         resource_json=json.dumps(reviewed_qr),

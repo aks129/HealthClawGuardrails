@@ -18,7 +18,15 @@ is a draft — not a medical record.
 import html as _html
 import io
 
+from r6.sdc.populate import MEDICINES_LEFT_OFF_URL
+
 _BLANK = "—"  # em dash — unanswered marker
+
+#: For the clinic, when the reviewed response says medicines were left off
+#: (#1307). Fixed words: never which medicines, or why.
+MEDICINES_LEFT_OFF = (
+    "Some medicines on record were left off this form for the patient to "
+    "confirm. Please ask the patient which medicines they take.")
 
 
 def render_questionnaire_response_pdf(questionnaire_response, questionnaire=None, *,
@@ -46,6 +54,10 @@ def render_questionnaire_response_pdf(questionnaire_response, questionnaire=None
         Paragraph(_html.escape(_title(questionnaire, subject_label)), styles["Title"]),
         Spacer(1, 0.2 * inch),
     ]
+    if any(ext.get("url") == MEDICINES_LEFT_OFF_URL
+           for ext in questionnaire_response.get("extension") or []):
+        elems.append(Paragraph(f"<b>{MEDICINES_LEFT_OFF}</b>",
+                               styles["Normal"]))
     elems.extend(_render_items(questionnaire_response.get("item") or [],
                                 q_index, styles, level=0))
     elems.append(Spacer(1, 0.3 * inch))

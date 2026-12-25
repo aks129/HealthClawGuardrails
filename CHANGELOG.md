@@ -12,6 +12,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   longer stops the form. A medicine left off because of either, or because
   its status is missing or "unknown", is named on the review page with the
   reason (#1300). `$populate` leaves the same orders off and does not say so.
+- Intake form: malformed directions, reactions or patient references no
+  longer stop the form. A record that names another patient, or no patient we
+  can read, never reaches the form, and the review page says some were left
+  off. When a medicine was left off, the finished form asks the clinic, in one
+  fixed sentence with no names, to check medicines with the patient (#1307).
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)

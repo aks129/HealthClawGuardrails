@@ -32,7 +32,7 @@ UNREADABLE = ("we couldn't read all of this record, so we can't tell if it "
 NONE_FOUND = 'No medications found in your records.'
 ABSENT = 'absent'
 
-UNREADABLE_STATUSES = [ABSENT, None, '', 'unknown', 'Active', 'nonsense',
+UNREADABLE_STATUSES = [ABSENT, None, '', 'Active', 'nonsense',
                        ['active'], {'code': 'active'}, 1, True]
 PAST_STATUSES = ['ended', 'stopped', 'completed', 'cancelled',
                  'entered-in-error', 'draft']
@@ -101,6 +101,14 @@ def test_an_unreadable_status_is_left_off_and_said(page, status):
     assert 'isinopril' in note and UNREADABLE in note
     assert 'add it to the form by hand or tell the clinic' in note
     assert 'condition-0' in html        # the rest of the form still fills
+
+
+def test_an_unknown_status_says_the_record_does_not_say(page):
+    _, html = page(_order(status='unknown'))
+    assert _rows(html) == []
+    note = _note(html)
+    assert "this record doesn't say if it is a current medicine." in note
+    assert UNREADABLE not in note
 
 
 @pytest.mark.parametrize('flag', UNREADABLE_FLAGS, ids=repr)

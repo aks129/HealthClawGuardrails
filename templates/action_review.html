@@ -57,6 +57,9 @@ Check "I have no known allergies" if that is true for you, to continue.
     <form id="review-form" method="post"
           action="/r6/actions/{{ action_id }}/review">
 
+      {% if records_left_off %}
+      <div id="records-left-off" class="alert alert-warning mb-3" role="note">{% if voice == 'sample' %}Some records were left off this form because they are not marked as the sample person's.{% else %}Some records were left off this form because they are not marked as yours. If something of yours is missing, add it to the form by hand or tell the clinic.{% endif %}</div>
+      {% endif %}
       <!-- About you: shown as it is in your records, not edited here.
            Plain words for a phone (#876): not "Demographics", not
            "read-only". -->
@@ -122,7 +125,7 @@ Check "I have no known allergies" if that is true for you, to continue.
             <strong>{% if voice == 'sample' %}Left off the sample person's form{% else %}Left off your form{% endif %}</strong>
             <ul class="mb-2">
               {% for med in meds_left_off %}
-              <li>{{ med.name or "A medicine we can't name" }}: {% if med.not_to_use %}there is an order on record not to use it.{% else %}we couldn't read all of this record, so we can't tell if it is a current medicine.{% endif %}</li>
+              <li>{{ med.name or "A medicine we can't name" }}: {% if med.reason == 'not-to-use' %}there is an order on record not to use it.{% elif med.reason == 'not-stated' %}this record doesn't say if it is a current medicine.{% else %}we couldn't read all of this record, so we can't tell if it is a current medicine.{% endif %}</li>
               {% endfor %}
             </ul>
             {% if voice == 'sample' %}If the sample person takes any of these, it would have to be added to the form by hand.{% else %}If you take any of these, add it to the form by hand or tell the clinic. If there is an order not to use it, check with a pharmacist or doctor first.{% endif %}

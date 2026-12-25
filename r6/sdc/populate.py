@@ -46,7 +46,8 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
-from r6.safe_read import as_dict, codes, codings
+from r6.safe_read import (
+    as_dict, as_list, codes, codings, subject_reference)
 from r6.sdc.expressions import build_context, evaluate
 
 #: Why attempted-but-unresolved leaves report, said ONCE PER RESPONSE. ONE
@@ -109,7 +110,7 @@ _ANSWER_KEY_BY_TYPE = {
 def _codeable_concept_text(concept):
     """Best-effort human text for a CodeableConcept: .text, else first coding.display."""
     text = as_dict(concept).get("text")
-    if text:
+    if text and isinstance(text, str):
         return text
     for coding in codings(concept):
         display = coding.get("display")
@@ -123,10 +124,9 @@ def _medication_name(resource):
 
 
 def _medication_dose(resource):
-    instructions = resource.get("dosageInstruction") or []
-    if not instructions:
-        return None
-    return instructions[0].get("text")
+    instructions = as_list(resource.get("dosageInstruction"))
+    text = as_dict(instructions[0]).get("text") if instructions else None
+    return text if isinstance(text, str) else None
 
 
 def _allergy_allergen(resource):
@@ -134,8 +134,8 @@ def _allergy_allergen(resource):
 
 
 def _allergy_reaction(resource):
-    for reaction in resource.get("reaction") or []:
-        for manifestation in reaction.get("manifestation") or []:
+    for reaction in as_list(resource.get("reaction")):
+        for manifestation in as_list(as_dict(reaction).get("manifestation")):
             text = _codeable_concept_text(manifestation)
             if text:
                 return text
@@ -154,6 +154,12 @@ _PAST_MEDICATION_STATUSES = {"ended", "stopped", "completed", "cancelled",
 #: Why a medicine was left off a filled form and the person is told (#1300).
 MEDICATION_NOT_TO_USE = "not-to-use"
 MEDICATION_UNREADABLE = "unreadable"
+#: The status is "unknown": read, and the source does not know.
+MEDICATION_NOT_STATED = "not-stated"
+#: On a reviewed response: some medicines were left off the form. The PDF
+#: prints one fixed sentence for the clinic, with no names (#1307).
+MEDICINES_LEFT_OFF_URL = (
+    "http://healthclaw.io/fhir/StructureDefinition/medicines-left-off")
 _EXCLUDED_VERIFICATION_STATUSES = {"entered-in-error", "refuted"}
 _ACTIVE_CONDITION_CLINICAL_STATUSES = {"active", "recurrence", "relapse"}
 _CONFIRMED_CONDITION_VERIFICATION_STATUSES = {"confirmed", "provisional", "differential"}
@@ -165,7 +171,7 @@ def _status_codes(resource, field):
 
 def _medication_left_off(resource):
     """Why this order is not listed as a current medicine and the person has
-    to be told: MEDICATION_NOT_TO_USE, MEDICATION_UNREADABLE, or None.
+    to be told: MEDICATION_NOT_TO_USE, _UNREADABLE, _NOT_STATED, or None.
 
     Ingest checks neither `status` nor `doNotPerform`, so either may be
     missing or hold any JSON value. A flag that is not a real true or false
@@ -179,8 +185,11 @@ def _medication_left_off(resource):
     not_to_use = resource.get("doNotPerform")
     if not_to_use is True:
         return MEDICATION_NOT_TO_USE
-    if (status not in _ACTIVE_MEDICATION_STATUSES
-            or not (not_to_use is None or not_to_use is False)):
+    if not (not_to_use is None or not_to_use is False):
+        return MEDICATION_UNREADABLE
+    if status == "unknown":
+        return MEDICATION_NOT_STATED
+    if status not in _ACTIVE_MEDICATION_STATUSES:
         return MEDICATION_UNREADABLE
     return None
 
@@ -540,8 +549,8 @@ def _references_subject(resource, subject_field, subject_ref):
     """
     if not subject_ref:
         return True
-    ref = (resource.get(subject_field) or {}).get("reference")
-    return ref == subject_ref.get("reference")
+    return (subject_reference(resource, subject_field)
+            == subject_ref.get("reference"))
 
 
 #: Sentinel: the value came from the subject Patient. The caller turns it
