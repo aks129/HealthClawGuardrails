@@ -61,7 +61,6 @@ from r6.actions.confirmations import (ACTION_APPROVAL_AUDIENCE,
                                       reviewed_answers_digest)
 from r6.actions.models import PayloadSealed, ProposedAction
 from r6.actions.playbooks.render import allows_keypad
-from r6.actions.rails.form_fill import printable_answer
 from r6.actions.registry import get_executor
 from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 from r6.audit import add_audit_event, record_audit_event
@@ -591,17 +590,23 @@ def _demographics(draft_qr):
     """Ordered (label, value) pairs from the populated demographics group,
     as the page shows them."""
     out = []
-    for child in _reviewed_demographics(draft_qr):
-        value = None
-        for ans in child.get('answer', []):
-            for key in ('valueString', 'valueDate', 'valueBoolean'):
-                if key in ans:
-                    value = ans[key]
-            if isinstance(ans.get('valueCoding'), dict):
-                value = ans['valueCoding'].get('display') \
-                    or ans['valueCoding'].get('code')
-        if value is not None:
-            out.append((DEMOGRAPHIC_LABELS[child['linkId']], _shown(value)))
+    for group in draft_qr.get('item', []):
+        if group.get('linkId') != 'demographics':
+            continue
+        for child in group.get('item', []):
+            if child.get('linkId') not in DEMOGRAPHIC_LABELS:
+                continue
+            value = None
+            for ans in child.get('answer', []):
+                for key in ('valueString', 'valueDate', 'valueBoolean'):
+                    if key in ans:
+                        value = ans[key]
+                if isinstance(ans.get('valueCoding'), dict):
+                    value = ans['valueCoding'].get('display') \
+                        or ans['valueCoding'].get('code')
+            if value is not None:
+                out.append((DEMOGRAPHIC_LABELS[child['linkId']],
+                            _shown(value)))
     return out
 
 
@@ -1052,10 +1057,7 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
     and no text — the PDF prefers an item's own text over the label."""
     from r6.actions.models import _utcnow
 
-    items = []
-    demographics = _reviewed_demographics(draft_qr)
-    if demographics:
-        items.append({'linkId': 'demographics', 'item': demographics})
+    items = _fixed_demographics(draft_qr)
 
     med_rows = [_fixed_row(row) for row in med_rows]
     allergy_rows = [_fixed_row(row) for row in allergy_rows]
@@ -1120,37 +1122,29 @@ def _fixed_item(item):
     return out
 
 
-def _reviewed_demographics(draft_qr):
-    """The demographics leaves the page shows and the response stores: the
-    fixed ids, and an answer only if it is within the bound (#1174). One list
-    for both, so an answer outside the bound is neither shown nor kept."""
+def _fixed_demographics(draft_qr):
+    """The demographics group as the reviewed response carries it, holding
+    only the fixed ids; empty when the draft has none. The page digest covers
+    the same list."""
     for group in draft_qr.get('item', []):
         if group.get('linkId') == 'demographics':
-            return [_printable_only(_fixed_item(child))
-                    for child in group.get('item', [])
-                    if child.get('linkId') in DEMOGRAPHIC_LABELS]
+            return [{'linkId': 'demographics', 'item': [
+                _fixed_item(child) for child in group.get('item', [])
+                if child.get('linkId') in DEMOGRAPHIC_LABELS]}]
     return []
-
-
-def _printable_only(item):
-    """The item without its answer when any answer string fails the bound."""
-    values = [v for ans in item.get('answer') or [] for v in ans.values()]
-    if any(isinstance(v, str) and not printable_answer(v) for v in values):
-        item = {k: v for k, v in item.items() if k != 'answer'}
-    return item
 
 
 def _draft_digest(action_id, patient, draft_qr, content):
     """Keyed digest of the draft as the page renders it (#1174): whose record
     it is, the fixed demographics, every row in order with the fixed leaves
     the response would carry, each allergy's absence flag, and whether the
-    record was read. The GET puts it on the page; the POST refuses a submit whose
-    re-populated draft gives another."""
+    record was read. The GET puts it on the page; the POST refuses a submit
+    whose re-populated draft gives another."""
     absence_refs = _absence_only_refs(content.resources)
     return review_draft_digest(action_id, {
         'patient': (patient or {}).get('id'),
         'record': [content.status, content.reason],
-        'demographics': _reviewed_demographics(draft_qr),
+        'demographics': _fixed_demographics(draft_qr),
         'medications': [_fixed_row(row) for row in _section_repeats(
             draft_qr, 'medications', 'medications.item')],
         'allergies': [[_fixed_row(row), _is_absence_entry(row, absence_refs)]

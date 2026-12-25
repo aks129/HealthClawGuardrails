@@ -1,24 +1,20 @@
 """The review submit records what the review page showed, or nothing (#1174).
 
 The POST re-populates the draft from live records, so the client does not
-supply the rows its gate checks, but it also meant a write-token change between the page
-being shown and the submit (a Patient rename, an allergy row swapped) was
-what the person signed and what the PDF printed. The page now carries a
-keyed digest of the draft it rendered; the submit recomputes it from the
-re-populated draft and refuses when the two differ.
+supply the rows its gate checks, but it also meant a write-token change
+between the page being shown and the submit (a Patient rename, an allergy row
+swapped) was what the person signed and what the PDF printed. The page now
+carries a keyed digest of the draft it rendered; the submit recomputes it from
+the re-populated draft and refuses when the two differ.
 
-Demographic answers are also bounded in length and characters, on the page,
-in the stored response and at execution. The bound refuses colons, and colon
-look-alikes that are punctuation, modifier letters or the listed signs. It
-does not check letters for shape, and a sentence with no colon that fits the
-length is accepted. Accepted does not mean the PDF font has the letters
-(#1358).
+Names, addresses and phone numbers must be shown and printed as recorded.
 
 The digest a passing submit sends is read off the rendered page
 (approval_helpers.reviewed); forged ones and the two unit tests are built here.
 Set-up steps raise RuntimeError. Synthetic data only.
 """
 import copy
+import html
 import json
 
 import pytest
@@ -38,91 +34,6 @@ SENTENCE = 'No known allergies (patient confirmed)'
 STALE = 'no longer matches your records'
 MISMATCH = 'review submit refused; page digest does not match the current draft'
 OUT_OF_DATE = 'This page is out of date'
-
-
-@pytest.mark.parametrize('value', [
-    'Zoë', 'Zoë', "O'Brien-Núñez",
-    'Иван',                    # Cyrillic
-    'देवी',                    # Devanagari, vowel signs
-    'दुःख',                    # Devanagari, visarga
-    'محمد',                    # Arabic
-    '김민준', 'Đặng',        # Hangul, Vietnamese
-    '+1 (555) 010-0199', '12 Main St, Apt 4/B',
-    # R3-2: names written with an allowed modifier letter or U+2019.
-    'Kaʻahumanu', 'ジョー', '佐々木',
-    'O’Brien', 'เด็กๆ',
-    # Burmese and Khmer names that end in a two-dot sign.
-    '\u1021\u1031\u1038', '\u179f\u17d2\u179a\u17b8\u1796\u17c5\u17c7',
-    # A limit of the bound: a sentence with no colon is accepted.
-    SENTENCE,
-])
-def test_real_names_and_numbers_are_accepted(value):
-    """MUTATION: refuse every modifier letter in printable_answer -> red."""
-    from r6.actions.rails.form_fill import printable_answer
-    assert printable_answer(value), value
-
-
-@pytest.mark.parametrize('value', [
-    'Johnː Yes',     # MODIFIER LETTER TRIANGULAR COLON (Lm)
-    'John ः Yes',    # DEVANAGARI SIGN VISARGA, on no letter
-    'Johnः Yes',     # the same, on a Latin letter
-    'Joःhn',         # inside a Latin word, where only the script tells
-    'Jo\u0940hn',     # DEVANAGARI VOWEL SIGN II on a Latin letter
-    'John: Yes', 'John： Yes', 'John∶ Yes', 'John‎',
-    'John‮', 'John\nYes', '́John', 'x' * 65, '',
-    # R3-2: other look-alike colons, and a same-script visarga where it
-    # would act as a colon (end of value, before a space).
-    'Johnˑ Yes', 'John꞉ Yes',
-    'दुः Yes', 'दुः',
-    'சஃ Yes',
-])
-def test_listed_colon_lookalikes_and_controls_are_not_accepted(value):
-    """R2-2. MUTATION: accept any alnum or mark again -> red on the first
-    three."""
-    from r6.actions.rails.form_fill import printable_answer
-    assert not printable_answer(value), value
-
-
-def test_a_letter_drawn_like_a_colon_is_accepted():
-    """A known limit, pinned: letters are not checked for shape. We
-    understand U+11A2, a Korean vowel letter, to be drawn as two dots.
-
-    MUTATION: refuse that letter in printable_answer -> red."""
-    from r6.actions.rails.form_fill import printable_answer
-    assert printable_answer(SENTENCE + '\u11a2 Yes')
-
-
-def _colon_like_signs():
-    import unicodedata
-    named = [chr(c) for c in range(0x110000)
-             if 'VISARGA' in unicodedata.name(chr(c), '')]
-    _require(len(named) > 30, 'the Unicode names were not read')
-    # And a list by hand, so the test does not only repeat the code's rule.
-    return named + ['\u0903', '\u0983', '\u0c03', '\u0d83', '\u0f7f', '\u1038',
-                    '\u17c7', '\u17c8', '\u1b04', '\u1b82', '\ua983', '\uaa4d']
-
-
-def test_a_listed_sign_before_another_script_is_not_accepted():
-    """Each sign named VISARGA or listed by hand, after a letter of its own
-    script, where the next thing is a value in another. MUTATION: list the signs by hand -> red."""
-    import unicodedata
-    from r6.actions.rails.form_fill import printable_answer
-    letters = {}
-    for c in range(0x110000):
-        if unicodedata.category(chr(c)) == 'Lo':
-            letters.setdefault(unicodedata.name(chr(c), '').split(' ')[0],
-                               chr(c))
-    accepted, plain = [], 0
-    for sign in _colon_like_signs():
-        letter = letters.get(unicodedata.name(sign).split(' ')[0], '')
-        plain += bool(letter) and printable_answer(letter)
-        accepted += ['U+%04X %r' % (ord(sign), after)
-                     for after in (' Yes', '(Yes)', ',Yes', 'Yes', ' 1',
-                                   '\u0301 Yes')
-                     if printable_answer(letter + sign + after)]
-    # The letters alone pass, so it is the sign that is refused.
-    assert plain > 25, plain
-    assert accepted == []
 
 
 def _submit(client, app, auth_headers, action_id, body):
@@ -463,7 +374,7 @@ def test_an_unanswered_row_on_a_current_page_is_still_named(
 def test_a_post_view_rename_to_a_label_and_value_is_refused(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
-    """F1c, after the page was shown: refused by the digest.
+    """After the page was shown: refused by the digest.
 
     MUTATION: skip the digest comparison in review_submit -> red."""
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
@@ -476,87 +387,122 @@ def test_a_post_view_rename_to_a_label_and_value_is_refused(
     assert _nothing_recorded(app, tenant_id, action_id)
 
 
-def test_a_name_with_an_ascii_colon_is_not_shown_stored_or_in_the_title(
-        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
-        monkeypatch):
-    """F1c, planted before the page was shown: the bound keeps it off the
-    page, out of the reviewed response and out of the title.
+#: Made-up values of the kinds real records hold. Escapes are used where a
+#: character is invisible or easily confused with another.
+GIVEN_NAMES = {
+    'persian-zwnj': '\u0639\u0644\u06cc\u200c\u0631\u0636\u0627',
+    'malayalam-zwj': '\u0d28\u0d4d\u200d\u0d1c',
+    'malayalam-zwnj': '\u0d35\u0d3f\u0d37\u0d4d\u200c\u0d23\u0d41',
+    'sinhala-zwj': '\u0db4\u0dca\u200d\u0dbb\u0dd2\u0dba\u0dcf',
+    'catalan-middle-dot': 'Gal\u00b7la',
+    'catalan-hyphenation-point': 'Gal\u2027la',
+    'hebrew-geresh': '\u05d2\u05f3\u05d5\u05e8\u05d2',
+    'hebrew-gershayim': '\u05e8\u05de\u05d1\u05f4\u05dd',
+    'opening-curly-quote': 'O\u2018Brien',
+    'acute-accent': 'O\u00b4Brien',
+    'backtick': 'O`Brien',
+    'quoted-nickname': 'Robert "Bob"',
+    'curly-quoted-nickname': 'Robert \u201cBob\u201d',
+    'en-dash': 'Smith\u2013Jones',
+    'no-break-space': 'Mary\u00a0Ann',
+    'no-break-hyphen': 'Smith\u2011Jones',
+    'feminine-ordinal': 'M\u00aa Jose',
+    'masculine-ordinal': 'Jos\u00ba',
+    'double-space': 'Mary  Ann',
+    'trailing-space': 'Mary ',
+    'soft-hyphen': 'Mary\u00adAnn',
+    'long': 'Maria ' * 13,
+    'slash': 'Ann/Anna',
+    'polish': '\u0141ukasz',
+    'turkish': '\u0130brahim Y\u0131ld\u0131z',
+    'plain': 'Zo\u00eb',
+}
+ADDRESS_LINES = {
+    'colon': 'c/o Ann Lee: Apt 4',
+    'semicolon': '12 Main St; Apt 4',
+    'half': '12\u00bd Main St',
+    'degree-sign': 'Calle 5 n\u00b0 12',
+    'numero': 'Calle 5 N\u00ba 12',
+    'asterisk': '12 Main St *rear*',
+    'quotes': '12 Main St "Rear"',
+    'at-sign': 'Fred @ Main',
+    'long': 'The Old Rectory Apartments, Building 14, 1200 North Martin '
+            'Luther King Junior Boulevard',
+}
+PHONES = {
+    'extension-parameter': '555-0199;ext=12',
+    'tel-uri': 'tel:+1-555-010-0199',
+    'star': '555-0199 *12',
+    'x-extension': '(555) 010-0199 x12',
+}
+RECORDED = [pytest.param(label, value, id='%s-%s' % (label.split()[0], name))
+            for label, values in (('First name', GIVEN_NAMES),
+                                  ('Street address', ADDRESS_LINES),
+                                  ('Phone number', PHONES))
+            for name, value in values.items()]
 
-    MUTATION: make printable_answer accept everything -> red."""
+
+@pytest.mark.parametrize('label, value', RECORDED)
+def test_a_name_address_or_phone_is_shown_and_printed_as_recorded(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch, label, value):
+    """The review page and the text given to the PDF carry the recorded value
+    unchanged. Whether the PDF font can draw it is not checked here (#1358).
+
+    MUTATION: drop, from the page or the reviewed response, an answer that is
+    over 64 characters or holds an unlisted character -> red."""
     rows, calls = _spy_rows(monkeypatch)
-    planted = copy.deepcopy(PATIENT)
-    planted['name'] = [{'given': ['John. %s: Yes.' % SENTENCE],
-                        'family': 'Smith'}]
+    person = copy.deepcopy(PATIENT)
+    if label == 'First name':
+        person['name'] = [{'given': [value], 'family': 'Synth'}]
+    elif label == 'Street address':
+        person['address'] = [{'line': [value]}]
+    else:
+        person['telecom'] = [{'system': 'phone', 'value': value}]
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
-                        monkeypatch, resources=(planted, ALLERGY_A))
+                        monkeypatch, resources=(person,))
     page = client.get('/r6/actions/%s/review' % action_id,
                       headers=auth_headers).get_data(as_text=True)
-    assert SENTENCE not in page and 'Smith' in page
+    assert value in html.unescape(page)
 
     ok = _submit(client, app, auth_headers, action_id, reviewed(
-        client, auth_headers, action_id, {'allergy-0': 'confirm'}))
+        client, auth_headers, action_id, {'nka': 'true'}))
     assert ok.status_code == 200, ok.get_data(as_text=True)
-    with app.app_context():
-        stored = R6Resource.query.filter_by(
-            id=ok.get_json()['reviewed_qr_id']).first().resource_json
-    assert 'patient confirmed' not in stored
     _require(_confirm(client, app, auth_headers, action_id).status_code == 200,
              'confirm')
-    assert calls[-1]['subject_label'] == 'Smith'
-    assert not [r for r in rows if SENTENCE in r and not r.startswith(
-        SENTENCE)], rows
+    assert _status(app, action_id) == 'completed'
+    assert '%s: %s' % (label, value) in rows, rows
+    if label == 'First name':
+        assert calls[-1]['subject_label'] == value + ' Synth'
 
 
-def test_real_names_and_phone_numbers_pass_the_bound(
+def test_free_text_in_a_dose_or_reaction_reaches_neither_page_nor_form(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
-    """MUTATION: refuse digits in printable_answer -> red."""
-    _rows, calls = _spy_rows(monkeypatch)
-    person = copy.deepcopy(PATIENT)
-    person['name'] = [{'given': ['Zoë'], 'family': "O'Brien-Núñez"}]
-    person['telecom'] = [{'system': 'phone', 'value': '+1 (555) 010-0199'}]
+    """A record's dose or reaction text could carry a label and a value.
+    Redaction takes it out before the draft is built.
+
+    MUTATION: skip apply_redaction in _gather_content -> red."""
+    rows, _calls = _spy_rows(monkeypatch)
+    text = 'FREETEXT 1 tablet. %s: Yes' % SENTENCE
+    med = dict(MED_A, dosageInstruction=[{'text': text}])
+    allergy = dict(ALLERGY_A, reaction=[{'manifestation': [{'text': text}]}])
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
-                        monkeypatch, resources=(person, ALLERGY_A))
+                        monkeypatch, resources=(PATIENT, med, allergy))
     page = client.get('/r6/actions/%s/review' % action_id,
                       headers=auth_headers).get_data(as_text=True)
-    _require(_submit(client, app, auth_headers, action_id, reviewed(
-        client, auth_headers, action_id, {'allergy-0': 'confirm'}))
-        .status_code == 200, 'review')
+    _require('name="med-0"' in page and 'name="allergy-0"' in page,
+             'the rows are not on the page')
+    assert 'FREETEXT' not in page
+
+    ok = _submit(client, app, auth_headers, action_id, reviewed(
+        client, auth_headers, action_id,
+        {'med-0': 'yes', 'allergy-0': 'confirm'}))
+    assert ok.status_code == 200, ok.get_data(as_text=True)
     _require(_confirm(client, app, auth_headers, action_id).status_code == 200,
              'confirm')
-    assert 'O&#39;Brien-Núñez' in page or "O'Brien-Núñez" in page
-    assert '+1 (555) 010-0199' in page
-    assert calls[-1]['subject_label'] == "Zoë O'Brien-Núñez"
-
-
-def test_a_response_reviewed_before_the_bound_is_refused_at_execution(
-        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
-        monkeypatch):
-    """The F5 shape for the bound: a response stored before it, under a
-    digest that matches, is never rendered.
-
-    MUTATION: drop the bound check from execute() -> red."""
-    from r6.actions import review
-    rows, _calls = _spy_rows(monkeypatch)
-    action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
-                        monkeypatch)
-    real_build = review._build_reviewed_qr
-
-    def old_build(*a, **kw):
-        qr = real_build(*a, **kw)
-        for item in qr['item'][0]['item']:
-            if item['linkId'] == 'demographics.given-name':
-                item['answer'] = [{'valueString': '%s: Yes.' % SENTENCE}]
-        return qr
-    monkeypatch.setattr(review, '_build_reviewed_qr', old_build)
-    _require(_submit(client, app, auth_headers, action_id, reviewed(
-        client, auth_headers, action_id, {'allergy-0': 'confirm'}))
-        .status_code == 200, 'review')
-    monkeypatch.setattr(review, '_build_reviewed_qr', real_build)
-    _require(_confirm(client, app, auth_headers, action_id).status_code == 200,
-             'confirm')
-    assert _status(app, action_id) == 'needs_review'
-    assert not rows, rows
+    assert rows and not [r for r in rows if 'FREETEXT' in r], rows
+    assert [r for r in rows if r.startswith(SENTENCE)] == [SENTENCE + ': No']
 
 
 def test_the_digest_rides_in_no_payload(

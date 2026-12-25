@@ -16,7 +16,6 @@ Only on a fully rendered+persisted+linked PDF does it return 'completed'.
 """
 
 import os
-import unicodedata
 import uuid
 
 from models import db
@@ -129,14 +128,6 @@ class FormFillExecutor:
                 outcome={'reason': 'the reviewed answers include items that '
                                    'are not on the intake form, so no form '
                                    'was made'})
-        # (3c) The same for a demographic answer outside the printable
-        # bound (#1174): one reviewed before the bound existed could put a
-        # label and value in the title or a row.
-        if not demographics_printable(reviewed_qr):
-            return ExecutionResult(
-                status='needs_review',
-                outcome={'reason': 'a reviewed answer cannot be printed on '
-                                   'the form, so no form was made'})
 
         # (4)-(7) Render -> persist -> link. Any failure here maps to a loud
         # PROVIDER_ERROR — an exception must never escape as a fake success.
@@ -215,106 +206,6 @@ class FormFillExecutor:
             outcome={'reason': 'form-fill execute() is synchronous and '
                                'terminal — nothing to reconcile'},
         )
-
-
-#: Characters a printed demographic answer may hold beside letters, marks
-#: and digits: meant for names, addresses and phone numbers, with no colon.
-#: Letters are not checked for shape, so one drawn like a colon, such as
-#: U+11A2, is accepted: a known limit (#1175).
-_PRINTABLE_PUNCTUATION = frozenset(" .,'’-/#&+()")
-
-#: The modifier letters (Lm) that real names are written with: the okina
-#: and modifier apostrophe (Hawaiian, transliterations), the CJK iteration
-#: mark, the katakana long-vowel mark and the Thai repetition mark.
-_NAME_MODIFIER_LETTERS = frozenset('ʻʼ々ーๆ')
-
-#: Signs that, as we understand them, do a visarga's job or are drawn as two
-#: dots under another name (shapes not checked by eye): Tibetan rnam bcad; Khmer reahmuk and yuukaleapintu; Balinese bisah;
-#: Javanese wignyan; Sundanese pangwisad; Cham final h. Listed by hand, so a
-#: sign neither here nor named VISARGA is not caught: a known limit (#1175).
-_OTHER_COLON_LIKE_SIGNS = frozenset(
-    '\u0f7f\u17c7\u17c8\u1b04\ua983\u1b82\uaa4d')
-
-#: The ones we understand to end words ordinarily: Burmese, Khmer, Balinese,
-#: Javanese, Sundanese, Cham. Refusing those at a word's end could blank real
-#: names, so they are refused only beside another script. A label and value written
-#: wholly in one of these scripts still passes: a known limit (#1175).
-_WORD_FINAL_SIGNS = frozenset(
-    '\u1038\u17c7\u17c8\u1b04\ua983\u1b82\uaa4d')
-PRINTABLE_MAX = 64
-
-
-def _script(ch):
-    return unicodedata.name(ch, '').split(' ', 1)[0]
-
-
-def _acts_as_colon(value, i):
-    """True when value[i] is a listed sign standing where a colon would:
-    anywhere but before another letter of its own script or, for
-    _WORD_FINAL_SIGNS, only in a value that also holds another script."""
-    ch = value[i]
-    if ch not in _OTHER_COLON_LIKE_SIGNS \
-            and 'VISARGA' not in unicodedata.name(ch, ''):
-        return False
-    if ch in _WORD_FINAL_SIGNS:
-        return any(_script(c) != _script(ch) for c in value
-                   if unicodedata.category(c)[0] in 'LN')
-    # Marks do not separate it from what follows.
-    after = next((c for c in value[i + 1:]
-                  if not unicodedata.category(c).startswith('M')), None)
-    return (after is None or not unicodedata.category(after).startswith('L')
-            or _script(after) != _script(ch))
-
-
-def printable_answer(value):
-    """True for a string answer the form accepts, whether or not the PDF font
-    has its letters (#1358): at most PRINTABLE_MAX characters of letters,
-    marks, digits and a little punctuation (#1174). One predicate for the review page, the reviewed
-    response and the executor."""
-    if not isinstance(value, str) or not 0 < len(value) <= PRINTABLE_MAX:
-        return False
-    # An allowlist, not isalnum(): letters of Lu, Ll, Lt and Lo, and only the
-    # modifier letters real names use (_NAME_MODIFIER_LETTERS); the rest of
-    # Lm holds look-alike colons such as U+02D0. A mark is accepted only on
-    # a letter, and only a generic COMBINING diacritic or one of that
-    # letter's own script, so a Devanagari visarga on a Latin letter is
-    # refused. Where a sign that reads as a colon may stand is _acts_as_colon's
-    # rule. The length limit and the character rule are both meant: neither
-    # implies the other.
-    script = None
-    for i, ch in enumerate(value):
-        if _acts_as_colon(value, i):
-            return False
-        category = unicodedata.category(ch)
-        name = unicodedata.name(ch, '')
-        if category in ('Lu', 'Ll', 'Lt', 'Lo') \
-                or ch in _NAME_MODIFIER_LETTERS:
-            script = name.split(' ', 1)[0]
-        elif category.startswith('M') and script and (
-                name.startswith('COMBINING ')
-                or name.split(' ', 1)[0] == script):
-            continue
-        elif category == 'Nd' or ch in _PRINTABLE_PUNCTUATION:
-            script = None
-        else:
-            return False
-    return True
-
-
-def demographics_printable(questionnaire_response):
-    """True when every string answer in the demographics group passes
-    printable_answer."""
-    for group in questionnaire_response.get('item') or []:
-        if not isinstance(group, dict) or group.get('linkId') != 'demographics':
-            continue
-        for item in group.get('item') or []:
-            for answer in (item.get('answer') or []
-                           if isinstance(item, dict) else []):
-                for value in (answer.values()
-                              if isinstance(answer, dict) else ()):
-                    if isinstance(value, str) and not printable_answer(value):
-                        return False
-    return True
 
 
 #: The answer keys each intake item type may carry ("choice" is a string
