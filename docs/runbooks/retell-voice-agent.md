@@ -144,7 +144,14 @@ before it.
 - key presses that Retell leaves out of a report that lists another tool call;
 - that the notice came late, after the person had already said something.
 
+A notice said with any negation in the same turn does not count, whatever the
+negation is about.
+
 It does not make the assistant repeat the notice.
+
+**Revisit this rule with real reports before call volume grows.** It is this
+strict because calls are few and supervised, so a person can read nearly every
+transcript. That stops being true at volume.
 
 No page shows these flags yet (#1279); until one does, read them in the audit
 trail.

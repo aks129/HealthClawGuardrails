@@ -11,8 +11,11 @@ PYTHONDONTWRITEBYTECODE=1, each replacement asserted to apply once:
   a_report_without_the_notice_...: a key press, menu words, "representative",
     letters not read, a turn with no words or a turn not known is no sign; the
     notice counts before anyone answers, or with no reply; half the notice, or
-    a denial, is enough; a press also named end_call is left out; full stops
+    part of a word, is enough; a press also named end_call is left out; full stops
     run words together.
+  a_notice_said_with_any_negation_...: negation is ignored, or misses "no",
+    "not", "never", "nothing", "isn't" and "won't", or "isnt".
+  any_break_inside_...: each of the eight marks, one mutation for each.
   a_report_that_lists_no_tool_call_...: it is read all the same.
   a_call_not_known_to_have_reached_...: how the call ended is ignored.
   a_call_that_never_connected_...: it is flagged.
@@ -156,8 +159,7 @@ def test_an_ordinary_call_is_flagged(app):
     [PERSON, _agent('This call is being recorded and transcribed.'), HOURS],
     [PERSON, _agent('This is an AI assistant, and this call'),
      _agent('is being recorded and transcribed.'), HOURS],
-    [PERSON, _agent('This is not an AI assistant. This call is being '
-                    'recorded and transcribed.'), HOURS],
+    [PERSON, _agent(OPEN['content'].replace('an AI', 'a human AI')), HOURS],
     # The other side saying it is not the agent saying it.
     [PERSON, _callee(DISCLOSURE), HOURS],
     # After the notice, something this code does not know.
@@ -170,6 +172,33 @@ def test_an_ordinary_call_is_flagged(app):
 ])
 def test_a_report_without_the_notice_in_time_is_flagged(app, turns):
     assert _flag(turns + [END]) is True
+
+
+@pytest.mark.parametrize('words', [
+    "I'm an AI assistant, and no part of this call is being recorded and "
+    'transcribed.',
+    'This is not an AI assistant. This call is being recorded and '
+    'transcribed.',
+    "This isn't an AI assistant. This call is being recorded and "
+    'transcribed.',
+    'I was never an AI assistant. This call is being recorded and '
+    'transcribed.',
+    "I'm an AI assistant. This call is being recorded and transcribed? It "
+    'won\u2019t be.',
+    "I'm an AI assistant. That this call is being recorded and transcribed "
+    'isnt so.',
+    "I'm an AI assistant. Nothing on this call is being recorded and "
+    'transcribed.',
+])
+def test_a_notice_said_with_any_negation_does_not_count(app, words):
+    assert _flag([PERSON, _agent(words), HOURS, END]) is True
+
+
+@pytest.mark.parametrize('mark', ['.', '?', '!', ';', '\n', '\u2013',
+                                  '\u2014', '\u2026'])
+def test_any_break_inside_the_one_reply_is_flagged(app, mark):
+    joined = _callee('Sure%s this is Kim' % mark)
+    assert _flag([PERSON, OPEN, joined, END]) is True
 
 
 @pytest.mark.parametrize('turns', SHOWN[:2])

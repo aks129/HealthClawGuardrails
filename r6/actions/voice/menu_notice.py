@@ -33,8 +33,13 @@ _BREAK = re.compile(r'[.?!;\n\u2013\u2014\u2026]')
 _TO_A_MENU = re.compile(r'\brepresentative\b')
 #: The two halves of render.DISCLOSURE, both wanted in one agent turn.
 #: Other wording is flagged: a person can read it, this cannot.
-_NOTICE = ('an ai assistant', 'call is being recorded and transcribed')
-_DENIED = re.compile(r"\b(not|isn t|never) (really )?an ai assistant\b")
+_NOTICE = tuple(re.compile(r'\b%s\b' % part) for part in (
+    'an ai assistant', 'call is being recorded and transcribed'))
+#: Any negation in the turn that says the notice, wherever it is and whatever
+#: it denies: then the notice was not plainly said. "isn't" reads as "isn t".
+_NEGATED = re.compile(
+    r'\b(no|not|never|none|nothing|neither|nor|cannot|without|\w+n t|'
+    r'(is|are|was|were|wo|do|does|did|ca|would|could|should)nt)\b')
 
 
 def _plain(text):
@@ -45,7 +50,8 @@ def _plain(text):
 
 def _is_notice(text):
     text = _plain(text)
-    return all(part in text for part in _NOTICE) and not _DENIED.search(text)
+    return (all(part.search(text) for part in _NOTICE)
+            and not _NEGATED.search(text))
 
 
 def _is_a_person(text):
