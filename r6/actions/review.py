@@ -14,7 +14,7 @@ Two routes on the actions blueprint:
        affirming it (#390). See IntakeContent.
 
   POST /r6/actions/<id>/review  — the SERVER-SIDE SAFETY GATE. It RE-POPULATES
-       the questionnaire from the tenant's FHIR (never trusting the client
+       the built-in intake from the tenant's FHIR (never trusting the client
        about how many rows exist), then requires: every med row acted on, every
        allergy row acted on, AND (the NKA box affirmed OR >=1 allergy
        confirmed; a recorded "no known allergy" entry is not one, FHI-58). A crafted POST that skips the allergy attestation is
@@ -449,7 +449,7 @@ def _gather_content(tenant_id, patient, subject_ref=None):
 
 
 def _draft_qr(action, tenant_id):
-    """Populate the action's questionnaire from the tenant's FHIR -> draft QR.
+    """Populate the built-in intake from the tenant's FHIR -> draft QR.
     Deterministic: population order fixes the med/allergy/condition row indices
     used by both the rendered page and the POST gate.
 
