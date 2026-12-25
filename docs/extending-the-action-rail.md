@@ -81,6 +81,12 @@ registration must be idempotent.
 Until `VALID_KINDS` is derived from the registry, add the new kind to
 `r6/actions/models.py` so `/r6/actions/propose` accepts it.
 
+One kind is the exception: `/r6/actions/propose` refuses `delegated-call`.
+Only `POST /r6/actions/calls/propose` builds one, from a playbook, a saved
+contact and either the person's attested details or, for a playbook with
+`"identifies": "service"`, the operator's service name and calling line, so
+no caller supplies the script.
+
 ## Confirm-To-Execute Lifecycle
 
 A client proposes the synthetic action:

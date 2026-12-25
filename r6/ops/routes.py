@@ -28,7 +28,7 @@ from flask import Blueprint, jsonify
 from models import db
 from r6.actions.models import ProposedAction, _utcnow
 from r6.actions.registry import ExecutionResult, get_executor
-from r6.actions.state import transition_action
+from r6.actions.state import transition_action, verdict_state
 from r6.audit import add_audit_event
 from r6.internal_auth import internal_secret_authorized
 from r6.ops import checks as preflight_checks
@@ -97,7 +97,8 @@ def _apply_reconcile(action, result):
     if result.status == 'executing':
         return None
     if result.status == 'completed':
-        to_state = 'completed'
+        # A call's "completed" is the other side's claim: needs_review.
+        to_state = verdict_state(action.kind, 'completed')
         fields = {'outcome_summary': (json.dumps(result.outcome)
                                       if result.outcome else 'completed')}
         if result.provider_ref:
@@ -239,7 +240,11 @@ def reap():
             ProposedAction.status == 'awaiting_confirmation',
             ProposedAction.expires_at <= now).all())
 
-    for action, handler in sweep:
+    # The ids now: each commit expires every row, and reading the id of one
+    # that was purged mid-sweep raises. Such a row is an expected race with
+    # a purge, not a bug, though it is logged below with its traceback
+    # (ObjectDeletedError): its handler raises on the deleted row.
+    for action_id, action, handler in [(a.id, a, h) for a, h in sweep]:
         # Per-action containment: one bad row (provider API down, malformed
         # payload, ...) must never abort the rest of the sweep.
         try:
@@ -248,7 +253,7 @@ def reap():
                 transitions.append(outcome)
         except Exception:   # noqa: BLE001 — contain, log, keep sweeping
             logger.exception('reaper: action %s raised during sweep; '
-                             'skipping', action.id)
+                             'skipping', action_id)
             db.session.rollback()
 
     return jsonify({'swept': len(transitions),

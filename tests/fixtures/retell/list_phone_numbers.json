@@ -1,0 +1,29 @@
+{
+  "items": [
+    {
+      "phone_number": "+14125550143",
+      "phone_number_type": "custom",
+      "phone_number_pretty": "scrubbed",
+      "inbound_agents": [
+        {
+          "weight": 1,
+          "agent_id": "agent_fixture",
+          "agent_version": 0
+        }
+      ],
+      "area_code": 412,
+      "last_modification_timestamp": 1765650000000,
+      "toll_free": false,
+      "country_code": "US",
+      "custom_sms_enabled": false,
+      "creation_timestamp": 1765650000000,
+      "sip_outbound_trunk_config": {
+        "termination_uri": "scrubbed",
+        "transport": "scrubbed",
+        "auth_username": "scrubbed"
+      },
+      "sms_enabled": false
+    }
+  ],
+  "has_more": false
+}

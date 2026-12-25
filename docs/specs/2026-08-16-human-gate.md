@@ -511,6 +511,13 @@ one; the mechanism is what this document fixes.
 
 ### 6.2 `CONTACT_NOT_ALLOWLISTED` — the prerequisite does not exist
 
+> **Status, later:** the store now exists. Saved contacts (#1128) are
+> written only with the internal secret, from the approval surface. The
+> code is back in `errors.py` and `errors.ALL`. The delegated-call builder
+> (`POST /r6/actions/calls/propose`, #1247) emits it at propose when a
+> contact's number is not on `DELEGATED_CALLS_NUMBERS`. The re-check at
+> confirm is not built yet. The text below is the original finding.
+
 The acceptance bar in spec v3 is "allowlisted referenced contact". Enforcing
 that requires a store of contacts **the account holder saved**, tenant-keyed,
 attested by a human on an authenticated surface. I checked: no such store
@@ -655,6 +662,8 @@ guard written narrower than its property:
    | `POST /<id>/approval-token` | 403 | none (internal secret unmet) |
    | `GET`/`POST /<id>/review` | 200 | **must be none** — see below |
    | `POST /r6/actions/callback/<provider>` | 403 | none (webhook secret unmet) |
+   | `POST /r6/actions/voice-callback/<provider>` | 401 | none (provider signature unmet) |
+   | `GET /<id>/outcome` | 404 | none (no call record before execution) |
 
    Every route the enumeration finds gets a row; a route with no row fails the
    test. **`/review` is the row that matters**: it answers 200 on a

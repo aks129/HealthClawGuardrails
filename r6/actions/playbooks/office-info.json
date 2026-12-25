@@ -1,6 +1,7 @@
 {
   "id": "office-info",
-  "version": 1,
+  "version": 2,
+  "identifies": "service",
   "title": "Ask an office a general question",
   "callee_kinds": ["clinic", "dentist", "pharmacy", "other"],
   "slots": {
