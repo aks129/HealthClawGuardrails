@@ -271,13 +271,17 @@ def test_a_long_patient_id_keeps_its_records(
     "intake", "deidentified", "checkin", "ktc"])
 def test_an_id_longer_than_the_store_holds_is_refused(
         client, auth_headers, monkeypatch, two_people, profile):
-    """MUTATION: widen the pattern to 256 -> red."""
+    """`checkin` and `ktc` refuse the shape; the other two find no such
+    patient, and there the width is what `patient_named` checks. MUTATION:
+    widen the pattern to 256 -> red."""
     monkeypatch.setenv("KTC_EXPORT_ENABLED", "true")
     resp = client.post(ROUTE, headers=auth_headers, json={
         "profile": profile, "patient_id": "e" * 256,
         "resource_types": ["Patient"]})
     assert resp.status_code == 400
     assert "entry" not in resp.get_json()
+    if profile in ("intake", "deidentified"):
+        assert resp.get_json()["issue"][0]["code"] == "not-found"
     assert patient_named(
         {"subject": {"reference": "Patient/" + "e" * 256}}) is None
 
@@ -364,6 +368,7 @@ def test_left_out_records_are_counted_and_the_bundle_says_so(
 
 def test_only_the_types_asked_for_are_counted(
         client, auth_headers, tenant_id, leftovers):
+    """MUTATION: tag every Bundle -> red."""
     resp = client.post(ROUTE, headers=auth_headers,
                        json={"resource_types": ["Patient"]})
     assert "meta" not in resp.get_json()
