@@ -17,6 +17,7 @@ Design rules (enforced by tests):
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from r6 import terminology
@@ -416,10 +417,18 @@ def _visit_kind(enc: dict) -> str:
 
 
 def _visit_start(enc: dict) -> str:
-    """The day the record says the visit started, or "". Never
-    `meta.lastUpdated`: that is the day we stored the record (#1311)."""
-    start = as_dict(enc.get("period")).get("start")
-    return start if _date_display(start) else ""
+    """The day the record gives for the visit, or "": `period.start` (R4),
+    else `actualPeriod.start` (R5/R6), else, for a visit still planned,
+    `plannedStartDate`. A visit that is not planned never borrows its planned
+    day, and none borrows `meta.lastUpdated`, the day we stored the record
+    (#1311)."""
+    days = [as_dict(enc.get("period")).get("start"),
+            as_dict(enc.get("actualPeriod")).get("start")]
+    if enc.get("status") == "planned":
+        days.append(enc.get("plannedStartDate"))
+    # A FHIR date has a four-digit year, so "12" is not the year 12.
+    return next((d for d in days if _date_display(d)
+                 and re.match(r"[0-9]{4}(-|$)", d)), "")
 
 
 def _encounter_display(enc: dict) -> str:
@@ -427,6 +436,9 @@ def _encounter_display(enc: dict) -> str:
     its upstream text."""
     type_text = _visit_kind(enc)
     date = _date_display(_visit_start(enc))
+    if date and enc.get("status") == "planned":
+        # Its day may be past, and nothing says the visit took place.
+        date = f"planned for {date}"
     return (type_text or "Visit") + (f" ({date})" if date else "")
 
 

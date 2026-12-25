@@ -44,7 +44,12 @@ def _ids(rows):
     lambda i: _visit(f"o{i}", start=None),
     lambda i: _visit(f"o{i}", start="last spring"),
     lambda i: _visit(f"o{i}", start=2026),
-], ids=["no-period", "odd-period", "null", "words", "number"])
+    lambda i: _visit(f"o{i}", start="99999-01-01"),
+    lambda i: _visit(f"o{i}", start="99"),
+    lambda i: {**_visit(f"o{i}"), "actualPeriod": "2026"},
+    lambda i: {**_visit(f"o{i}"), "plannedStartDate": "2026-12-01"},
+], ids=["no-period", "odd-period", "null", "words", "number", "long-year",
+        "short-year", "odd-actual", "finished-planned-day"])
 def test_an_undated_visit_never_takes_a_dated_ones_place(other):
     """MUTATION: sort an undated visit by the day it was stored -> red."""
     real = _visit("real", "2019-03-04")
@@ -125,3 +130,34 @@ def test_the_brief_answers_with_the_real_visit_first(
     assert rows == ([("Office visit (Mar 4, 2019)", "Finished")]
                     + [("Office visit", "Finished")] * 4
                     + [(MORE_VISITS_NAME, MORE_VISITS)])
+
+
+def test_a_visit_dated_the_newer_way_keeps_its_date_and_place():
+    """R5 and R6 name it `actualPeriod`; our own demo history does too.
+    MUTATION: read only `period` -> red."""
+    newer = {**_visit("newer"), "actualPeriod": {"start": "2026-10-06T09:00Z"}}
+    rows = build_visits([_visit(f"d{i}", f"201{i}-01-01") for i in range(5)]
+                        + [newer])
+    assert (rows[0].source_id, rows[0].label) == (
+        "newer", "Office visit (Oct 6, 2026)")
+
+
+@pytest.mark.parametrize("day", [
+    {"plannedStartDate": "2027-01-05"}, {"period": {"start": "2027-01-05"}}])
+def test_a_planned_visit_never_reads_as_one_that_happened(day):
+    """MUTATION: do not read plannedStartDate, or drop "planned for" ->
+    red."""
+    [row] = build_visits([{**_visit("p", status="planned"), **day}])
+    assert (row.label, row.value) == (
+        "Office visit (planned for Jan 5, 2027)", "Planned")
+
+
+def test_a_planned_visit_with_no_day_makes_none_up():
+    [row] = build_visits([_visit("p", status="planned")])
+    assert (row.label, row.value) == ("Office visit", "Planned")
+
+
+def test_our_demo_history_shows_its_visit_dates():
+    from r6.smbp.demo_history import _encounter
+    [row] = build_visits([_encounter("e", "p", "2026-03-04")])
+    assert row.label == "Office visit (Mar 4, 2026)"
