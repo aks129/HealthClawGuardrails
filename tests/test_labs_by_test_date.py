@@ -165,3 +165,12 @@ def test_every_code_the_chart_draws_is_a_tracked_test():
     drawn = set(re.findall(r'"(\d+-\d)"', block))
     assert len(drawn) >= 8 and drawn <= set(TRACKED)
     assert PER_TEST >= 4
+
+
+def test_ldl_2089_1_counts_as_a_cholesterol_screening():
+    from r6.caregaps.evaluate import evaluate_care_gaps
+    results = {r["rule_id"]: r for r in evaluate_care_gaps(
+        {"gender": "male", "birthDate": "1970-01-01"},
+        observations=[_obs("ldl", "2089-1", "2024-06-01")],
+        as_of="2026-01-01")}
+    assert results["lipid-screening"]["status"] == "up_to_date"
