@@ -566,7 +566,7 @@ BARE = person(given=None, family=None, gender=None)
 
 
 @pytest.mark.parametrize('stored,incoming,known,unknown', [
-    # The same full birth date. A recorded source vouches for any new name;
+    # The same full birth date. One recorded source allows any new name;
     # an unknown one needs part of the name to stay.
     (person('1950-03-04'), person('1950-03-04', family='New'), True, True),
     (person('1950-03-04'), person('1950-03-04', 'Zed', 'New'), True, False),

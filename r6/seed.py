@@ -214,6 +214,10 @@ def seed_demo_data(tenant_id: str = 'desktop-demo', resources: list[dict] | None
 
     Returns:
         Number of resources created
+
+    Raises:
+        ReusedPatientId: a supplied list would join another person's record.
+            Raised before any of the list is stored.
     """
     # Only content we wrote is ours to call made up. The built-in set always
     # is. A caller-supplied list is content somebody else chose, so its rows
@@ -238,7 +242,9 @@ def seed_demo_data(tenant_id: str = 'desktop-demo', resources: list[dict] | None
     else:
         # Each resource commits on its own and a live Patient is skipped, so
         # another person's records would join the one stored (#1321). The key
-        # is the raw id: the insert below takes any, also `p_1`.
+        # is the raw id: the insert below takes any, also `p_1`. Checked here
+        # only: a Patient another import stores after this is not caught, and
+        # the list's records then join it (#1330).
         compared = refuse_reused_ids(tenant_id, resources, source,
                                      id_of=lambda raw: str(raw) if raw else None)
         logger.info('Seed: compared %d Patient(s) before storing', compared)

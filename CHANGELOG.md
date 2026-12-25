@@ -13,6 +13,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   that a portal import which meets the clash only while storing, for example
   because another import stored that Patient in the meantime, keeps what it had
   already committed and says so in its message and audit entry (`kept=N`). A
+  bundle to `/internal/seed` is checked only before it is stored, so a clash
+  that arises after that is not caught (#1330). A
   file upload, a connected app's bundle, a caller's own bundle to
   `/internal/seed` and `Bundle/$ingest-context` answer 409
   (`patient_id_in_use` on the first three); a connected app that has
