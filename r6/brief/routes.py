@@ -11,6 +11,7 @@ raw FHIR shape.
 import json
 import logging
 from datetime import datetime, timezone
+from functools import partial
 
 from flask import request, jsonify
 
@@ -112,15 +113,17 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
     try:
         from r6.caregaps.evaluate import evaluate_care_gaps
         from r6.caregaps.report import build_consumer_summary
-        from r6.caregaps.routes import (
-            patient_for, resolve_subject, subject_resources)
+        from r6.caregaps import routes as gaps
+        from r6.caregaps.routes import patient_for, resolve_person
 
         # The subject, the demographics and the evidence come from the same
         # three functions Patient/$care-gaps uses, so the brief and the
         # operation cannot disagree about one person. The brief used to pass
         # patient=None, and every brief said the review had nothing to read
         # while $care-gaps found screenings due on the same record (#435).
-        subject, state = resolve_subject(None, tenant_id)
+        subject, state, patient_ids = resolve_person(None, tenant_id)
+        subject_resources = partial(gaps.subject_resources,
+                                    patient_ids=patient_ids)
         if state in ("no-patient", "ambiguous-patient"):
             # Not guessed and not evaluated: with no one identified, the rules
             # would report on nobody (#542). The caller reason says which.

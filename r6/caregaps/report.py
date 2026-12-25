@@ -28,8 +28,11 @@ _NOT_EVALUATED_NOTES = {
         "nothing to read. Nothing was examined, and that is not a finding "
         "that you have no screenings outstanding."),
     "ambiguous-patient": (
-        "More than one patient record is connected here, so this check could "
-        "not tell whose preventive care to look at. Nothing was examined, "
+        "More than one patient record is connected here, and we could not "
+        "confirm they belong to the same person, so this check could not "
+        "tell whose preventive care to look at. Records count as one person "
+        "only when the birth date, sex, last name and first name all match. "
+        "Nothing was examined, "
         "and that is not a finding that you have no screenings outstanding."),
     "check-incomplete": (
         "This check could not be completed for your record right now, so "
@@ -65,8 +68,9 @@ _SAMPLE_NOT_EVALUATED_NOTES = {
         "had nothing to read. Nothing was examined, and that is not a finding "
         "that the sample person has no screenings outstanding."),
     "ambiguous-patient": (
-        "More than one patient record is in these made-up records, so this "
-        "check could not tell whose preventive care to look at. Nothing was "
+        "More than one patient record is in these made-up records, and we "
+        "could not confirm they belong to the same person, so this check "
+        "could not tell whose preventive care to look at. Nothing was "
         "examined, and that is not a finding that the sample person has no "
         "screenings outstanding."),
     "check-incomplete": (

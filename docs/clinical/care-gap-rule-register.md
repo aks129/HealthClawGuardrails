@@ -224,6 +224,11 @@ what a verdict above means.
   any tenant. `Immunization.patient` is required (1..1) in FHIR and the write
   path refuses an Immunization without it, so a row lacking it is broken
   data, not an unattributed shot, and it never closes the flu gap.
+- **Several Patient rows are read as one person** — **awaiting clinician
+  initial** — only when the caller named no subject and every row agrees on
+  full birth date, sex, last name and first given name, with no conflicting
+  middle names. Then a record that names any of those rows, or nobody, counts.
+  Otherwise no rule is evaluated and the patient is told why.
 - A record carrying the reference its type does not use (an `Immunization`
   with a `subject`), or a reference of the wrong shape, is unreadable and
   closes nothing.

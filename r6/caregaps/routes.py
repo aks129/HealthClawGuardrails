@@ -20,6 +20,7 @@ from r6.models import R6Resource
 from r6.audit import add_audit_event
 from r6.caregaps.evaluate import evaluate_care_gaps
 from r6.caregaps.report import build_caregaps_summary, build_consumer_summary
+from r6.caregaps.same_person import MAX_ROWS, same_person
 from r6.safe_read import as_dict, strict_dumps
 
 logger = logging.getLogger(__name__)
@@ -33,8 +34,13 @@ _DISCLAIMER = ("Preventive-care decision support based on published guidelines "
               "certified measure engines.")
 
 
-def resolve_subject(supplied, tenant_id):
-    """Return (subject_reference, state).
+def resolve_person(supplied, tenant_id):
+    """Return (subject_reference, state, patient_ids).
+
+    `patient_ids` holds the ids of every Patient row read as this person
+    when the fallback found several rows that are one person (state
+    `same-person`, r6/caregaps/same_person.py), and is empty otherwise. Pass
+    it to `subject_resources` so all of their resources are read together.
 
     Both production callers — CareAgents' get_care_gaps and the care-gaps
     MCP App page — post an empty body with no subject, so `supplied` was
@@ -45,7 +51,7 @@ def resolve_subject(supplied, tenant_id):
     elsewhere (r6/actions/review.py `_load_patient`).
 
     A fallback that cannot land is its OWN outcome and never an empty
-    list. No Patient row and more than one Patient row each return a
+    list. No Patient row, and rows that may be several people, each return a
     state, which travels to the caller in the consumer summary — the
     engine itself cannot tell the difference afterwards, because an
     unidentifiable patient produces exactly the rule results a healthy
@@ -67,16 +73,25 @@ def resolve_subject(supplied, tenant_id):
     feature modules added later did not.
     """
     if supplied:
-        return supplied, "supplied"
-    # Two rows is all it takes to know the match is ambiguous.
+        return supplied, "supplied", ()
+    # One more row than is ever compared is enough to know it is too many.
     rows = R6Resource.query.filter_by(
         resource_type="Patient", tenant_id=tenant_id,
-        is_deleted=False).limit(2).all()
+        is_deleted=False).order_by(R6Resource.id).limit(MAX_ROWS + 1).all()
     if not rows:
-        return None, "no-patient"
-    if len(rows) > 1:
-        return None, "ambiguous-patient"
-    return f"Patient/{rows[0].id}", "tenant-default"
+        return None, "no-patient", ()
+    subject = f"Patient/{rows[0].id}"
+    if len(rows) == 1:
+        return subject, "tenant-default", ()
+    if same_person([row.to_fhir_json() for row in rows]):
+        return subject, "same-person", tuple(row.id for row in rows)
+    return None, "ambiguous-patient", ()
+
+
+def resolve_subject(supplied, tenant_id):
+    """`resolve_person` without the ids, for a caller that reads one row."""
+    return resolve_person(supplied, tenant_id)[:2]
+
 
 def patient_for(subject, tenant_id):
     """The demographics the rules read age and sex from.
@@ -197,7 +212,8 @@ def subject_match(res, patient_id, sole_id, field="subject"):
     return referenced_patient_id(ref) == patient_id
 
 
-def subject_rows(resource_type, subject, tenant_id, limit=None):
+def subject_rows(resource_type, subject, tenant_id, limit=None,
+                 patient_ids=()):
     """(resources, unreadable_count) for the patient `subject` names.
 
     The one reader labs, care gaps and the brief share, so the three agree
@@ -206,6 +222,10 @@ def subject_rows(resource_type, subject, tenant_id, limit=None):
     stops after `limit` of the patient's own: another person's newer rows
     do not take this patient's slots.
 
+    `patient_ids`, from `resolve_person`, are every Patient row in the tenant
+    when all of them are one person: a row that names any of them is theirs,
+    and so is one that names nobody, as on a one-Patient tenant.
+
     A `subject` that is not a Patient reference falls back to the old
     exact-string comparison rather than to nothing.
     """
@@ -213,6 +233,8 @@ def subject_rows(resource_type, subject, tenant_id, limit=None):
     sole_id = (sole_patient_id(tenant_id)
                if patient_id and resource_type not in _PATIENT_REQUIRED
                else None)
+    if patient_ids and resource_type not in _PATIENT_REQUIRED:
+        sole_id = patient_id
     field = subject_field(resource_type)
     query = R6Resource.query.filter_by(
         resource_type=resource_type, tenant_id=tenant_id, is_deleted=False)
@@ -227,6 +249,9 @@ def subject_rows(resource_type, subject, tenant_id, limit=None):
             match = isinstance(ref, dict) and ref.get("reference") == subject
         else:
             match = subject_match(res, patient_id, sole_id, field)
+            if match is False and patient_ids:
+                match = any(subject_match(res, pid, None, field)
+                            for pid in patient_ids)
         if match is None:
             unreadable += 1
         elif match:
@@ -236,7 +261,8 @@ def subject_rows(resource_type, subject, tenant_id, limit=None):
     return out, unreadable
 
 
-def subject_resources(resource_type, subject, tenant_id, limit=None):
+def subject_resources(resource_type, subject, tenant_id, limit=None,
+                      patient_ids=()):
     """The clinical evidence a gap is evaluated against.
 
     The most consequential of the three. These rows are what CLOSES a
@@ -250,7 +276,8 @@ def subject_resources(resource_type, subject, tenant_id, limit=None):
     reference, or no subject on a one-Patient tenant, counts as the
     patient's (#867), and a malformed subject is skipped (#869).
     """
-    return subject_rows(resource_type, subject, tenant_id, limit)[0]
+    return subject_rows(resource_type, subject, tenant_id, limit,
+                        patient_ids)[0]
 
 
 def register_caregaps_routes(blueprint, deps):
@@ -276,7 +303,7 @@ def register_caregaps_routes(blueprint, deps):
             return auth_err[0], auth_err[1]
 
         supplied = _subject_from_request()
-        subject, state = resolve_subject(supplied, tenant_id)
+        subject, state, patient_ids = resolve_person(supplied, tenant_id)
         not_evaluated = (state if state in ("no-patient", "ambiguous-patient")
                          else None)
 
@@ -310,7 +337,9 @@ def register_caregaps_routes(blueprint, deps):
         # No subject means nothing to compare against, so we do not pretend to
         # have read anything.
         def _for(resource_type):
-            return subject_resources(resource_type, subject, tenant_id) if subject else []
+            return subject_resources(
+                resource_type, subject, tenant_id,
+                patient_ids=patient_ids) if subject else []
 
         as_of = datetime.now(timezone.utc).date().isoformat()
         # A subject we could not resolve is not evaluated, full stop (#542).
@@ -346,10 +375,13 @@ def register_caregaps_routes(blueprint, deps):
         summary["evaluated"] = not_evaluated is None
         consumer = build_consumer_summary(results, not_evaluated=not_evaluated)
 
+        # How many Patient rows were read as one person: a count, never ids
+        # or which details agreed.
+        together = f" patients={len(patient_ids)}" if patient_ids else ""
         add_audit_event(
             "read", resource_type="Patient", resource_id=None,
             agent_id=request.headers.get("X-Agent-Id"), tenant_id=tenant_id,
-            detail=(f"care-gaps; subject={state} evaluated={summary['total']} "
+            detail=(f"care-gaps; subject={state}{together} evaluated={summary['total']} "
                     f"due={summary['due']}"))
         db.session.commit()
 

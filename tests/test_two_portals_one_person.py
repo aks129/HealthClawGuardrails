@@ -1,0 +1,204 @@
+"""Two Patient rows in one tenant are one person only when the birth date,
+sex, last name and first given name all agree. Anything else stays
+ambiguous and evaluates nothing: a wrong match gives someone else's gaps.
+
+Synthetic data only.
+"""
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+pytestmark = pytest.mark.extension
+
+
+def _name(family="Testerly", given=("Avery",), use="official"):
+    return {"use": use, "family": family, "given": list(given)}
+
+
+def _patient(pid, *names, **fields):
+    return {"resourceType": "Patient", "id": pid, "gender": "female",
+            "birthDate": "1970-05-01", "name": list(names) or [_name()],
+            **fields}
+
+
+def _bp(rid, ref):
+    obs = {"resourceType": "Observation", "id": rid, "status": "final",
+           "code": {"coding": [{"system": "http://loinc.org",
+                                "code": "8480-6"}]},
+           "effectiveDateTime": datetime.now(timezone.utc).date().isoformat()}
+    return {**obs, "subject": {"reference": ref}} if ref else obs
+
+
+def _lipid(rid, ref):
+    return {**_bp(rid, ref), "code": {"coding": [{"code": "2093-3"}]}}
+
+
+def _store(app, tenant_id, *resources):
+    from r6.models import R6Resource, db
+    with app.app_context():
+        for res in resources:
+            db.session.add(R6Resource(
+                resource_type=res["resourceType"], resource_id=res["id"],
+                resource_json=json.dumps(res), tenant_id=tenant_id))
+        db.session.commit()
+
+
+def _gaps(client, headers, query=""):
+    r = client.post(f"/r6/fhir/Patient/$care-gaps{query}", headers=headers,
+                    json={})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    out = {p["name"]: p["valueString"] for p in r.get_json()["parameter"]}
+    detail = {d["rule_id"]: d["status"] for d in json.loads(out["detail"])}
+    return (json.loads(out["subjectResolution"]), detail,
+            json.loads(out["consumerSummary"]))
+
+
+def test_two_portals_with_the_same_person_are_read_together(
+        app, client, tenant_id, tenant_headers):
+    """Blood pressure from one portal, cholesterol from the other: both count.
+    MUTATION: read only the first row's resources -> red."""
+    _store(app, tenant_id, _patient("a"), _patient("b"),
+           _bp("o1", "Patient/a"), _lipid("o2", "https://x.example/Patient/b"))
+    resolution, detail, consumer = _gaps(client, tenant_headers)
+    assert resolution == {"state": "same-person", "subject": "Patient/a"}
+    assert detail["bp-screening"] == detail["lipid-screening"] == "up_to_date"
+    assert detail["flu-immunization"] == "due"
+    assert consumer["unevaluated"] != "ambiguous-patient"
+
+
+@pytest.mark.parametrize("first, second", [
+    (_name("O'Brien-Lee", ["José"]), _name("OBRIEN LEE", ["JOSE"])),
+    (_name("Testerly", ["Avery", "Quinn"]), _name("Testerly", ["Avery", "Q."])),
+    (_name("Testerly", ["Avery", "Quinn"]), _name("Testerly", ["Avery"])),
+    (_name(), _name(use="usual")),
+])
+def test_two_spellings_of_one_name_agree(app, client, tenant_id,
+                                         tenant_headers, first, second):
+    _store(app, tenant_id, _patient("a", first), _patient("b", second))
+    assert _gaps(client, tenant_headers)[0]["state"] == "same-person"
+
+
+def test_a_former_name_beside_the_current_one_is_not_compared(
+        app, client, tenant_id, tenant_headers):
+    _store(app, tenant_id, _patient("a"),
+           _patient("b", _name("Oldname", use="maiden"), _name()))
+    assert _gaps(client, tenant_headers)[0]["state"] == "same-person"
+
+
+OTHER = {
+    "twin": _patient("b", _name(given=["Blake"])),
+    "twin told apart by the middle name":
+        _patient("b", _name(given=["Avery", "Beth"])),
+    "twin with both names in one string":
+        _patient("b", _name(given=["Avery Beth"])),
+    "twin of the other sex": _patient("b", gender="male"),
+    "parent": _patient("b", birthDate="1941-05-01"),
+    "changed last name": _patient("b", _name("Newname")),
+    "last name only as a former name": _patient("b", _name(use="old")),
+    "two different current names": _patient("b", _name(), _name("Newname")),
+    "no birth date": _patient("b", birthDate=None),
+    "sex unknown": _patient("b", gender="unknown"),
+    "no name": _patient("b", name=[]),
+    "no given name": _patient("b", _name(given=[])),
+    "no last name": _patient("b", _name(family=None)),
+    "a last name of punctuation": _patient("b", _name(family="--")),
+    "fields of the wrong shape":
+        _patient("b", name="Avery Testerly", birthDate=["1970-05-01"]),
+}
+
+
+@pytest.mark.parametrize("why", OTHER)
+def test_anything_missing_or_different_stays_ambiguous(
+        app, client, tenant_id, tenant_headers, why):
+    """MUTATION, one per field: drop it from the comparison -> red."""
+    first = _patient("a", _name(given=["Avery", "Ann"]))
+    _store(app, tenant_id, first, OTHER[why], _bp("o1", "Patient/a"))
+    resolution, detail, consumer = _gaps(client, tenant_headers)
+    assert resolution == {"state": "ambiguous-patient", "subject": None}
+    assert detail == {} and consumer["lines"] == []
+    assert "same person" in consumer["unevaluated_note"]
+
+
+@pytest.mark.parametrize("fields", [
+    {"birthDate": None}, {"birthDate": "1970"}, {"birthDate": "1970-05"},
+    {"birthDate": "1970-13-45"}, {"gender": "unknown"}, {"gender": None},
+    {"name": []}, {"name": None}])
+def test_two_rows_missing_the_same_field_do_not_agree(
+        app, client, tenant_id, tenant_headers, fields):
+    """Two blanks are equal and prove nothing."""
+    _store(app, tenant_id, *({**_patient(p), **fields} for p in "ab"))
+    assert _gaps(client, tenant_headers)[0]["state"] == "ambiguous-patient"
+
+
+def test_one_other_person_among_several_rows_makes_all_ambiguous(
+        app, client, tenant_id, tenant_headers):
+    """MUTATION: compare only the first two rows -> red."""
+    _store(app, tenant_id, _patient("a"), _patient("b"),
+           _patient("c", birthDate="1999-01-01"))
+    assert _gaps(client, tenant_headers)[0]["state"] == "ambiguous-patient"
+
+
+def test_more_rows_than_we_compare_is_ambiguous(
+        app, client, tenant_id, tenant_headers):
+    _store(app, tenant_id, *(_patient(f"p{i:02d}") for i in range(11)))
+    assert _gaps(client, tenant_headers)[0]["state"] == "ambiguous-patient"
+
+
+def test_a_named_patient_reads_that_row_alone(
+        app, client, tenant_id, tenant_headers):
+    _store(app, tenant_id, _patient("a"), _patient("b"),
+           _bp("o1", "Patient/a"), _lipid("o2", "Patient/b"))
+    resolution, detail, _ = _gaps(client, tenant_headers,
+                                  "?subject=Patient/a")
+    assert resolution["state"] == "supplied"
+    assert detail["bp-screening"] == "up_to_date"
+    assert detail["lipid-screening"] == "due"
+
+
+def test_a_result_that_names_nobody_is_theirs_and_a_strangers_is_not(
+        app, client, tenant_id, tenant_headers):
+    _store(app, tenant_id, _patient("a"), _patient("b"), _bp("o1", None),
+           _lipid("o2", "Patient/stranger"),
+           {"resourceType": "Immunization", "id": "i1", "status": "completed",
+            "vaccineCode": {"coding": [{"code": "150"}]},
+            "occurrenceDateTime":
+                datetime.now(timezone.utc).date().isoformat()})
+    _, detail, _ = _gaps(client, tenant_headers)
+    assert detail["bp-screening"] == "up_to_date"
+    assert detail["lipid-screening"] == detail["flu-immunization"] == "due"
+
+
+def test_the_brief_lists_gaps_for_two_portals_too(
+        app, client, tenant_id, tenant_headers):
+    """MUTATION: drop patient_ids in r6/brief/routes.py -> red."""
+    _store(app, tenant_id, _patient("a"), _patient("b"),
+           _bp("o1", "Patient/a"), _lipid("o2", "Patient/b"))
+    body = client.get("/r6/fhir/AppointmentBrief",
+                      headers=tenant_headers).get_data(as_text=True)
+    assert "may be due for an influenza" in body
+    assert "due for a cholesterol" not in body
+    assert "due for a blood pressure" not in body
+
+
+@pytest.mark.parametrize("second", [_patient("b"), OTHER["parent"]])
+def test_no_compared_value_reaches_the_answer_the_audit_or_the_log(
+        app, client, tenant_id, tenant_headers, caplog, second):
+    from r6.models import AuditEventRecord
+    _store(app, tenant_id, _patient("a"), second)
+    caplog.set_level("DEBUG")
+    r = client.post("/r6/fhir/Patient/$care-gaps", headers=tenant_headers,
+                    json={})
+    with app.app_context():
+        details = [row.detail for row in AuditEventRecord.query.filter_by(
+            tenant_id=tenant_id).all() if "care-gaps" in (row.detail or "")]
+    same = second["birthDate"] == "1970-05-01"
+    assert len(details) == 1
+    assert details[0].startswith(
+        "care-gaps; subject=same-person patients=2 evaluated=7 " if same
+        else "care-gaps; subject=ambiguous-patient evaluated=0 ")
+    seen = r.get_data(as_text=True) + details[0] + caplog.text
+    for value in ("Testerly", "testerly", "Avery", "avery", "1970-05-01",
+                  "1941-05-01"):
+        assert value not in seen
