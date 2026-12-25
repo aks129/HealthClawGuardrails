@@ -34,8 +34,8 @@ LOINC = "http://loinc.org"
 ANALYTES = [
     {"key": "total-cholesterol", "name": "Total cholesterol",
      "codes": ["2093-3"], "unit": "mg/dL"},
-    {"key": "ldl", "name": "LDL cholesterol",
-     "codes": ["13457-7", "18262-6", "2089-1"], "unit": "mg/dL"},
+    {"key": "ldl", "name": "LDL cholesterol", "codes": ["13457-7", "18262-6"],
+     "unit": "mg/dL"},
     {"key": "hdl", "name": "HDL cholesterol", "codes": ["2085-9"], "unit": "mg/dL"},
     {"key": "triglycerides", "name": "Triglycerides", "codes": ["2571-8"],
      "unit": "mg/dL"},

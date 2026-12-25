@@ -31,7 +31,8 @@ _SAME_TEST = {"18262-6": "13457-7", "2089-1": "13457-7",
               "17856-6": "4548-4", "38483-4": "2160-0"}
 #: Charted but not scored: a blood pressure panel, or its two parts.
 _BLOOD_PRESSURE = ("85354-9", "55284-4", "8480-6", "8462-4")
-#: LOINC code -> the test it is a result of, for every test we score or chart.
+#: LOINC code -> the test it is a result of, for every test we score or chart
+#: (and LDL 2089-1, which so far only counts as a screening).
 TRACKED = {**{code: code for code in (*LOINC_RANGES, *_BLOOD_PRESSURE)},
            **_SAME_TEST}
 #: Newest results every tracked test keeps whatever else the chart holds.

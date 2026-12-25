@@ -106,15 +106,16 @@ def test_a_test_nobody_tracks_is_not_shut_out_by_one_that_is():
     assert len(kept) == 200 and {"tsh2019", "tsh2021"} <= kept
 
 
-def test_many_one_off_tests_do_not_push_out_a_tracked_history():
+@pytest.mark.parametrize("code", ["4548-4", "2089-1"])
+def test_many_one_off_tests_do_not_push_out_a_tracked_history(code):
     """300 different one-off codes, all newer. MUTATION: drop the PER_TEST
-    guarantee -> red."""
+    guarantee, or drop "2089-1" from `_SAME_TEST` -> red."""
     from r6.labs.select import PER_TEST, newest_by_test
-    a1cs = [_obs(f"a{i}", "4548-4", f"{2015 + i}-01-01")
-            for i in range(PER_TEST)]
+    history = [_obs(f"a{i}", code, f"{2015 + i}-01-01")
+               for i in range(PER_TEST)]
     noise = [_obs(f"n{i}", f"local-{i}", "2026-05-01") for i in range(300)]
-    kept = {o["id"] for o in newest_by_test(a1cs + noise)}
-    assert {o["id"] for o in a1cs} <= kept and len(kept) == 200
+    kept = {o["id"] for o in newest_by_test(history + noise)}
+    assert {o["id"] for o in history} <= kept and len(kept) == 200
 
 
 @pytest.mark.parametrize("newer, older", [
@@ -163,7 +164,7 @@ def test_a_read_that_stops_at_the_cap_says_so(
 
 def test_every_code_the_chart_draws_is_a_tracked_test():
     """A code added to the chart and not here could be crowded out again.
-    MUTATION: drop "2089-1" from `_SAME_TEST` -> red."""
+    MUTATION: drop "18262-6" from `_SAME_TEST` -> red."""
     from r6.labs.select import PER_TEST, TRACKED
     src = (pathlib.Path(__file__).resolve().parent.parent / "templates"
            / "mcp_apps" / "lab_trends.html").read_text(encoding="utf-8")
