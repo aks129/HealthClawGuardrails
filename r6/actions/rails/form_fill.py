@@ -86,12 +86,19 @@ class FormFillExecutor:
         # payload names the response by id, and a write token can PUT over
         # that id, so an id alone let the answers change between the review
         # and this read. The review route stores a keyed digest of the stored
-        # response beside the id; a payload without one was never reviewed
-        # here (an id planted at propose has none it could compute), and a
-        # mismatch means the response was rewritten. Either way nothing is
-        # rendered: the honest state is needs_review, as for no review.
+        # response beside the id. Without a match nothing is rendered: the
+        # honest state is needs_review, as for no review. The two reasons
+        # differ because no digest shows only that none was recorded (an id
+        # planted at propose, or a review from before the digest existed),
+        # not that anything was rewritten.
         expected = action.payload.get('reviewed_qr_digest')
-        if not isinstance(expected, str) or not constant_time.equal(
+        if not isinstance(expected, str):
+            return ExecutionResult(
+                status='needs_review',
+                outcome={'reason': 'there is no record of which answers '
+                                   'were reviewed, so no form was made'},
+            )
+        if not constant_time.equal(
                 expected, reviewed_answers_digest(action.id,
                                                   row.resource_json)):
             return ExecutionResult(
