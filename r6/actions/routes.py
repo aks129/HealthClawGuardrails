@@ -868,7 +868,8 @@ def issue_action_approval_token(action_id):
 
     It is also minted for a delegated call that has ended, for the person's
     read of what was said (call_transcript.py). There it can approve
-    nothing: confirm and decline act only on an action awaiting an answer.
+    nothing: every other route that takes it (confirm, decline and the
+    form-fill review) acts only on an action awaiting an answer.
     """
     tenant = _tenant_or_none()
     if tenant is None:

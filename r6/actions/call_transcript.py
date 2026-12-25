@@ -10,9 +10,11 @@ What the engine guarantees: the credential is minted only against the
 internal secret (issue_action_approval_token), for this tenant, this call and
 its payload; it opens this read once, within its five minutes; and every read
 is audited. What it cannot see is who asked for the mint. Every service that
-holds the internal secret can mint one, so the engine relies on the client
-to ask only for a signed-in person, and to show them the answer without
-putting it in a model's context, a notification or a log.
+holds the internal secret can mint one: the client app, the tool server and
+the chat bot. So the engine relies on the client to ask only for a signed-in
+person, and to show them the answer without putting it in a model's context,
+a notification or a log. test_no_secret_holder_here_names_this_read turns red
+when one of the three in this repository starts to use it.
 
 The answer is JSON data. A client must render each text escaped, with no
 link made live.
@@ -67,16 +69,17 @@ def call_transcript(action_id):
     if tenant is None:
         return _error(400, 'X-Tenant-Id header is required')
     # As confirm does: the action is read first, tenant-scoped, because the
-    # credential is bound to its payload. With no such action the gate still
-    # runs, spends nothing, and the 404 stays behind it.
+    # credential is bound to its payload. The gate runs whatever was found,
+    # so the 404 stays behind it, and spends the credential only when there
+    # is a record to read: one minted to approve a call is not used up here.
     bound = ProposedAction.query.filter_by(
         id=action_id, tenant_id=tenant.id).first()
+    record = find_ended_call(bound)
     require_grant(
         scope=Scope.WRITE, tenant=tenant, audience=ACTION_APPROVAL_AUDIENCE,
         operation=(approval_operation(action_id, bound.payload_json)
                    if bound is not None else None),
-        consume_nonce=bound is not None)
-    record = find_ended_call(bound)
+        consume_nonce=record is not None)
     if record is None:
         # Unaudited, like the outcome read's: it names nothing stored.
         return _error(404, 'No call record')

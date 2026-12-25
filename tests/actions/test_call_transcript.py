@@ -3,6 +3,33 @@
 Every record is written by the signed webhook through the fake adapter, and
 every credential comes from the real mint route unless a test says it forges
 one. Callee speech is SENTINEL or an injection attempt; all of it is made up.
+
+The mutation each test catches, run on a committed tree with
+PYTHONDONTWRITEBYTECODE=1, each replacement asserted to apply once:
+  drop the gate, its audience, or its write scope -> ..._any_other_token_is_refused
+  drop the operation binding             -> ..._credential_for_another_call_is_refused
+  never spend the credential             -> ..._credential_reads_once
+  spend it with no record to read        -> ..._credential_to_approve_is_not_spent_...
+  accept it as a bearer                  -> ..._only_the_step_up_header_is_read
+  drop the action's tenant filter        -> ..._another_tenants_call_answers_as_...
+  drop the record's tenant filter        -> ..._record_of_another_tenant_is_not_read
+  drop the kind filter                   -> ..._mint_refuses_another_kind_that_is_over
+  leave call_records out of the purge    -> ..._deleted_space_has_no_text_left
+  drop the audit, or its commit          -> ..._read_is_audited_and_leaves_...
+  audit an unreadable record as success  -> ..._unreadable_record_fails_closed
+  take the actor from X-Agent-Id         -> ..._read_is_audited_and_leaves_...
+  log the turns                          -> ..._read_is_audited_and_leaves_...
+  record the mint as an approval         -> ..._read_is_audited_and_leaves_...
+  accept an unknown speaker              -> ..._unreadable_record_fails_closed
+  accept text in the keypad flags        -> ..._unreadable_record_fails_closed
+  drop no-store                          -> ..._person_reads_what_the_office_said
+  mint without the secret                -> ..._mint_still_needs_the_secret_...
+  mint for any action that is over       -> ..._mint_refuses_a_call_with_no_record
+  key the rate limit by address          -> ..._read_counts_against_its_own_tenant
+  name the read in a tool or the client  -> ..._no_secret_holder_here_names_this_read
+  mint from a new place in the client    -> ..._no_secret_holder_here_names_this_read
+  import the module elsewhere            -> ..._only_the_app_loads_the_module_...
+  name the column elsewhere  -> test_call_outcome.py ..._only_these_modules_touch_...
 """
 import json
 import logging
@@ -195,6 +222,24 @@ def test_a_read_counts_against_its_own_tenant(client, fake):
         assert rate_limit_key() == TENANT
 
 
+def test_a_credential_to_approve_is_not_spent_before_the_call_ends(
+        client, fake):
+    action_id = _row(age=timedelta(minutes=1))
+    token = _bound_token(action_id)
+    assert _read(client, action_id, token).status_code == 404
+    assert _still_unspent(action_id, token)
+
+
+def _still_unspent(action_id, token):
+    from r6.stepup import validate_step_up_token
+    action = db.session.get(ProposedAction, action_id)
+    valid, _error = validate_step_up_token(
+        token, TENANT, consume_nonce=True,
+        require_audience=ACTION_APPROVAL_AUDIENCE,
+        require_operation=approval_operation(action_id, action.payload_json))
+    return valid
+
+
 # --- the mint --------------------------------------------------------------
 
 def test_the_mint_still_needs_the_secret_for_an_ended_call(client, fake):
@@ -354,19 +399,23 @@ def test_no_audit_row_no_words(client, fake, monkeypatch):
     assert SENTINEL not in resp.get_data(as_text=True)
 
 
-def test_nothing_that_serves_a_model_knows_this_read():
-    """The tool server and the chat bot hold the internal secret, so the
-    engine cannot refuse them the mint. This pins that neither names the
-    mint or the read; a tool that did would be a new reader to review."""
+def test_no_secret_holder_here_names_this_read():
+    """Each of these holds the internal secret, so the engine cannot refuse
+    it the mint. This pins that the tool server and the chat bot name neither
+    the mint nor the read, and that the client in this repository mints from
+    its two known places, both for an approval, and does not name the read. A
+    new one is a reader to review: does the text reach a model?"""
     root = pathlib.Path(__file__).resolve().parents[2]
-    files = [p for d in ('services/agent-orchestrator/src', 'openclaw')
-             for p in (root / d).rglob('*')
-             if p.suffix in ('.ts', '.js', '.py')]
-    assert len(files) > 5
-    naming = [str(p.relative_to(root)) for p in files
-              if 'transcript' in p.read_text().lower()
-              or 'approval-token' in p.read_text()]
-    assert naming == []
+    named = {}
+    for folder in ('services/agent-orchestrator/src', 'openclaw',
+                   'careagents'):
+        texts = [p.read_text() for p in (root / folder).rglob('*')
+                 if p.suffix in ('.ts', '.js', '.py', '.html')]
+        assert texts, folder
+        named[folder] = tuple(sum(t.count(path) for t in texts)
+                              for path in ('/transcript', '/approval-token'))
+    assert named == {'services/agent-orchestrator/src': (0, 0),
+                     'openclaw': (0, 0), 'careagents': (0, 2)}
 
 
 def test_only_the_app_loads_the_module_that_serves_the_text():
