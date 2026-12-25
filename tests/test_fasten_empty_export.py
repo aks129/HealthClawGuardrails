@@ -191,11 +191,14 @@ def test_a_stopped_empty_import_finishes_on_retry(client, runs):
     {"download_links": [], "org_connection_id": "oc-unknown"},
     {"download_links": [], "stats": DOCUMENTED_STATS},
     {"download_links": [], "stats": {
+        "total_resources": DOCUMENTED_STATS["total_resources"]}},
+    {"download_links": [], "stats": {
         "total_by_resource_type":
             DOCUMENTED_STATS["total_by_resource_type"]}},
 ], ids=["no-field", "object", "text", "entry-without-url", "blank-url",
         "no-task", "task-not-text", "no-connection", "unknown-connection",
-        "stats-count-records", "types-count-records"])
+        "stats-count-records", "total-only-counts-records",
+        "types-count-records"])
 def test_a_malformed_event_records_nothing(client, runs, fields):
     """MUTATION: treat any event without a usable link as empty."""
     assert _deliver(client, **fields) == 200
