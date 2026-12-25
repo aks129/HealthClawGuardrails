@@ -58,11 +58,6 @@ reached the code it names.
 
 ## Still not covered
 
-- `r6/actions/rails/form_fill.py::_resolve_questionnaire` (line 129) reads a
-  stored Questionnaire for labels. Only its `title` and item `text` are
-  rendered, and the canonical intake Questionnaire is the fallback, so a
-  tenant would have to have ingested a *Questionnaire* resource carrying
-  free text. Not probed — no ingest path in this repo writes Questionnaire.
 - The SMBP `?format=pdf` branch persists a second DocumentReference
   (`r6/smbp/routes.py::_persist_document_reference`). Its size-only shape is
   covered by tests/test_smbp_routes.py; not re-probed here.

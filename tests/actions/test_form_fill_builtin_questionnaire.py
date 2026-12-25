@@ -133,8 +133,12 @@ def _review_and_confirm(client, app, auth_headers, action_id):
 def test_a_planted_intake_does_not_print_an_nka_the_person_never_gave(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
-    """MUTATION: let review.py's _draft_qr read a stored Questionnaire
-    again -> red, the hidden leaf printed as "No known allergies: Yes"."""
+    """The #1170 exploit end to end. Three defences each stop it: the draft
+    reads only the built-in intake, the response is built from fixed ids,
+    and execute() refuses an off-form item. So putting the stored lookup
+    back in _draft_qr alone leaves this green; the direct pin for that is
+    test_review_flow.py::test_a_stored_questionnaire_never_drives_the_draft.
+    """
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
     rows, _calls = _spy_rows(monkeypatch)
     _seed(app, tenant_id, [PATIENT, ALLERGY_A])
@@ -362,7 +366,8 @@ def test_a_staged_review_with_a_known_linkid_out_of_place_is_refused(
     demographics group with a url-typed 'Yes', passed a check on the set of
     linkIds and printed under the intake's attestation label.
 
-    MUTATION: compare linkIds as a set again -> red."""
+    The parent rule and the answer-type rule both refuse this one. Each is
+    pinned alone in test_each_off_form_rule_refuses_on_its_own."""
     from r6.actions import review
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
     rows, _calls = _spy_rows(monkeypatch)
@@ -417,3 +422,92 @@ def test_two_answers_on_the_attestation_are_refused(
     _require(conf.status_code == 200, conf.get_data(as_text=True))
     assert _status(app, action_id) == 'needs_review'
     assert not rows, rows
+
+
+def _nka(qr):
+    (group,) = [g for g in qr['item'] if g['linkId'] == 'allergies']
+    (item,) = [i for i in group['item'] if i['linkId'] == NKA]
+    return group, item
+
+
+def _under_another_parent(qr):
+    qr['item'][0]['item'].append(
+        {'linkId': NKA, 'answer': [{'valueBoolean': True}]})
+
+
+def _another_answer_type(qr):
+    _nka(qr)[1]['answer'] = [{'valueString': 'Yes'}]
+
+
+def _a_second_copy(qr):
+    _nka(qr)[0]['item'].append(
+        {'linkId': NKA, 'answer': [{'valueBoolean': True}]})
+
+
+def _a_leaf_with_children(qr):
+    _nka(qr)[1]['item'] = [
+        {'linkId': NKA, 'answer': [{'valueBoolean': True}]}]
+
+
+def _a_group_with_an_answer(qr):
+    _nka(qr)[0]['answer'] = [{'valueBoolean': True}]
+
+
+def _a_text_of_its_own(qr):
+    _nka(qr)[1]['text'] = 'Patient reports any known allergies'
+
+
+def _too_malformed_to_walk(qr):
+    _nka(qr)[1]['answer'] = 5
+
+
+@pytest.mark.parametrize('plant', [
+    _under_another_parent, _another_answer_type, _a_second_copy,
+    _a_leaf_with_children, _a_group_with_an_answer, _a_text_of_its_own,
+    _too_malformed_to_walk,
+])
+def test_each_off_form_rule_refuses_on_its_own(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch, plant):
+    """Each plant breaks one rule of _off_form and no other.
+
+    MUTATION: drop any one rule (accept a linkId under any parent, skip the
+    answer-type check, the repeat check, the leaf-with-children check, the
+    group-answer check or the text check, or let the malformed case raise)
+    -> red, that rule's case only."""
+    from r6.actions import review
+    monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
+    rows, _calls = _spy_rows(monkeypatch)
+    _seed(app, tenant_id, [PATIENT, ALLERGY_A])
+    real_build = review._build_reviewed_qr
+
+    def old_build(draft_qr, *a, **kw):
+        qr = real_build(draft_qr, *a, **kw)
+        plant(qr)
+        return qr
+    monkeypatch.setattr(review, '_build_reviewed_qr', old_build)
+    action_id = _staged_form_fill(client, tenant_headers, auth_headers)
+    person = _review(client, approval_headers(app, auth_headers, action_id),
+                     action_id, {'allergy-0': 'confirm'})
+    _require(person.status_code == 200, person.get_data(as_text=True))
+    monkeypatch.setattr(review, '_build_reviewed_qr', real_build)  # deploy
+
+    conf = _confirm(client, app, auth_headers, action_id)
+    assert conf.status_code == 200, conf.get_data(as_text=True)
+    assert _status(app, action_id) == 'needs_review'
+    assert 'not on the intake form' in conf.get_data(as_text=True)
+    assert not rows, rows
+
+
+def test_every_intake_leaf_type_has_an_answer_type():
+    """A leaf type _ANSWER_KEYS does not know refuses every answered form."""
+    from r6.actions.rails.form_fill import _ANSWER_KEYS
+
+    def leaf_types(items):
+        for item in items:
+            if item['type'] == 'group':
+                yield from leaf_types(item['item'])
+            else:
+                yield item['type']
+    types = set(leaf_types(intake_questionnaire()['item']))
+    assert types and types <= set(_ANSWER_KEYS), types - set(_ANSWER_KEYS)
