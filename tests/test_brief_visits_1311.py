@@ -17,6 +17,8 @@ from r6.brief.engine import (
 from r6.models import R6Resource
 from r6.voice import SAMPLE
 
+pytestmark = pytest.mark.extension
+
 STORED = "2026-12-20T09:00:00Z"
 _NO_START = object()
 
