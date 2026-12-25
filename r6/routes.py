@@ -3310,7 +3310,8 @@ def share_bundle():
     Body (all optional JSON):
         patient_id      — if given, restrict to resources whose subject/patient/
                           beneficiary reference resolves to this patient id, plus
-                          the Patient resource itself.
+                          the Patient resource itself. Required (400) when
+                          the tenant holds more than one Patient (#1312).
         resource_types  — list of FHIR resource types to include; defaults to
                           the SHL intake set.
 
@@ -3364,6 +3365,26 @@ def share_bundle():
                 f'Unknown resource type(s): {", ".join(unknown)}'
             ), 400
         resource_types = list(requested_types)
+
+    # Whose share is this? Counted over the whole tenant, not the types asked
+    # for: two people's Conditions mix just as well without a Patient. After
+    # the grant, so only a token holder learns there is more than one. Two
+    # rows are enough to know.
+    if not patient_id and R6Resource.query.filter_by(
+            resource_type='Patient', tenant_id=tenant_id,
+            is_deleted=False).limit(2).count() > 1:
+        add_audit_event(
+            'read', resource_type='Bundle', resource_id='share-bundle',
+            agent_id=request.headers.get('X-Agent-Id'), tenant_id=tenant_id,
+            outcome='failure',
+            detail=f'share-bundle export (profile={profile}) refused: more '
+                   'than one patient record and no patient_id')
+        db.session.commit()
+        return _operation_outcome(
+            'error', 'multiple-matches',
+            'This account holds more than one patient record, so nothing was '
+            'shared. Name the patient with patient_id.'
+        ), 400
 
     # Query resources for this tenant
     query = R6Resource.query.filter(
@@ -3427,12 +3448,6 @@ def share_bundle():
         entries.append({'resource': resource})
         type_set.add(row.resource_type)
 
-    # Detect multi-patient tenant when no patient_id filter was applied
-    patient_rows = [r for r in all_rows if r.resource_type == 'Patient']
-    multi_patient_note = ''
-    if not patient_id and len(patient_rows) > 1:
-        multi_patient_note = ' [multi-patient tenant, no patient filter]'
-
     bundle = {
         'resourceType': 'Bundle',
         'type': 'collection',
@@ -3447,7 +3462,7 @@ def share_bundle():
         tenant_id=tenant_id,
         detail=(
             f'share-bundle export (profile={profile}): {len(entries)} resources '
-            f'across {len(type_set)} type(s){multi_patient_note}'
+            f'across {len(type_set)} type(s)'
         ),
     )
     db.session.commit()

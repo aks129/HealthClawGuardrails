@@ -7,6 +7,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- `$share-bundle` (intake and deidentified): with more than one patient
+  record in the account and no `patient_id`, it answers 400 and shares
+  nothing. Before, one bundle held every patient's records. A client that
+  relied on that must send `patient_id` (#1312).
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)
