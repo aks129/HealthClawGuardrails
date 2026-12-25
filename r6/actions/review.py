@@ -65,7 +65,12 @@ from r6.actions.vocabulary import MEDICINE_UNNAMED
 from r6.models import R6Resource
 from r6.redaction import apply_redaction
 from r6.sdc.intake import intake_questionnaire
-from r6.sdc.populate import POPULATED_ROW_SOURCE_URL, populate_questionnaire
+from r6.sdc.populate import (
+    MEDICATION_NOT_TO_USE,
+    POPULATED_ROW_SOURCE_URL,
+    medications_left_off,
+    populate_questionnaire,
+)
 from r6.terminology import ABSENCE_CONCEPTS, absence_text, is_absence_coding
 from r6 import voice as voices
 from r6.access import Scope, require_grant, require_open_tenant
@@ -669,6 +674,9 @@ def review_form(action_id):
         template, context = 'action_review.html', dict(
             action_id=action_id, demographics=demographics,
             meds=meds, allergies=allergies, conditions=conditions,
+            meds_left_off=[
+                {'name': name, 'not_to_use': reason == MEDICATION_NOT_TO_USE}
+                for name, reason in medications_left_off(content.resources)],
             record_readable=content.resolved, record_reason=content.reason)
         if voice == voices.SAMPLE:
             context.update(voice=voice, sample_banner=voices.SAMPLE_BANNER)

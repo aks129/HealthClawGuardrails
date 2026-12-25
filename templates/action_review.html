@@ -111,9 +111,22 @@ Check "I have no known allergies" if that is true for you, to continue.
           </div>
           {% endfor %}
           {% elif record_readable %}
-          <p class="text-muted mb-0">{% if voice == 'sample' %}No medications found in the sample records.{% else %}No medications found in your records.{% endif %}</p>
+          {% if not meds_left_off %}<p class="text-muted mb-0">{% if voice == 'sample' %}No medications found in the sample records.{% else %}No medications found in your records.{% endif %}</p>{% endif %}
           {% else %}
           <p class="text-muted mb-0">{% if voice == 'sample' %}We could not read the sample records, so no medications have been listed here.{% else %}We could not read your records, so no medications have been listed here.{% endif %}</p>
+          {% endif %}
+          {# Never dropped in silence: a list with a hole in it looks
+             complete (#1300). Text only, so the gate still counts rows. #}
+          {% if meds_left_off %}
+          <div id="meds-left-off" class="alert alert-warning mt-2 mb-0" role="note">
+            <strong>{% if voice == 'sample' %}Left off the sample person's form{% else %}Left off your form{% endif %}</strong>
+            <ul class="mb-2">
+              {% for med in meds_left_off %}
+              <li>{{ med.name or "A medicine we can't name" }}: {% if med.not_to_use %}there is an order on record not to use it.{% else %}we couldn't read all of this record, so we can't tell if it is a current medicine.{% endif %}</li>
+              {% endfor %}
+            </ul>
+            {% if voice == 'sample' %}If the sample person takes any of these, it would have to be added to the form by hand.{% else %}If you take any of these, add it to the form by hand or tell the clinic. If there is an order not to use it, check with a pharmacist or doctor first.{% endif %}
+          </div>
           {% endif %}
         </div>
       </div>

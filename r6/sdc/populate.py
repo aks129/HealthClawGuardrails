@@ -46,6 +46,7 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
+from r6.safe_read import as_dict, codes, codings
 from r6.sdc.expressions import build_context, evaluate
 
 #: Why attempted-but-unresolved leaves report, said ONCE PER RESPONSE. ONE
@@ -107,12 +108,10 @@ _ANSWER_KEY_BY_TYPE = {
 
 def _codeable_concept_text(concept):
     """Best-effort human text for a CodeableConcept: .text, else first coding.display."""
-    if not concept:
-        return None
-    text = concept.get("text")
+    text = as_dict(concept).get("text")
     if text:
         return text
-    for coding in concept.get("coding", []):
+    for coding in codings(concept):
         display = coding.get("display")
         if display:
             return display
@@ -148,17 +147,58 @@ def _condition_name(resource):
 
 
 _ACTIVE_MEDICATION_STATUSES = {"active", "on-hold"}
+#: The record says these are not current, so they are left off with no note.
+#: "ended" is R6. Any other status, "unknown" included, does not tell us.
+_PAST_MEDICATION_STATUSES = {"ended", "stopped", "completed", "cancelled",
+                             "entered-in-error", "draft"}
+#: Why a medicine was left off a filled form and the person is told (#1300).
+MEDICATION_NOT_TO_USE = "not-to-use"
+MEDICATION_UNREADABLE = "unreadable"
 _EXCLUDED_VERIFICATION_STATUSES = {"entered-in-error", "refuted"}
 _ACTIVE_CONDITION_CLINICAL_STATUSES = {"active", "recurrence", "relapse"}
 _CONFIRMED_CONDITION_VERIFICATION_STATUSES = {"confirmed", "provisional", "differential"}
 
 
 def _status_codes(resource, field):
-    return {c.get("code") for c in (resource.get(field) or {}).get("coding", [])}
+    return set(codes(resource.get(field)))
+
+
+def _medication_left_off(resource):
+    """Why this order is not listed as a current medicine and the person has
+    to be told: MEDICATION_NOT_TO_USE, MEDICATION_UNREADABLE, or None.
+
+    Ingest checks neither `status` nor `doNotPerform`, so either may be
+    missing or hold any JSON value. A flag that is not a real true or false
+    is unreadable: an order NOT to use a medicine must never be guessed into
+    a current one."""
+    status = resource.get("status")
+    if not isinstance(status, str):
+        status = ""
+    if status in _PAST_MEDICATION_STATUSES:
+        return None
+    not_to_use = resource.get("doNotPerform")
+    if not_to_use is True:
+        return MEDICATION_NOT_TO_USE
+    if (status not in _ACTIVE_MEDICATION_STATUSES
+            or not (not_to_use is None or not_to_use is False)):
+        return MEDICATION_UNREADABLE
+    return None
 
 
 def _medication_request_included(resource):
-    return resource.get("status") in _ACTIVE_MEDICATION_STATUSES
+    status = resource.get("status")
+    return (isinstance(status, str) and status in _ACTIVE_MEDICATION_STATUSES
+            and _medication_left_off(resource) is None)
+
+
+def medications_left_off(content_resources):
+    """(name or None, reason) for each MedicationRequest the form leaves off
+    and the person must be told about (#1300). The caller passes the content
+    it populated from: redacted, labelled by code, and one patient's."""
+    return [(_medication_name(r), _medication_left_off(r))
+            for r in content_resources
+            if r.get("resourceType") == "MedicationRequest"
+            and _medication_left_off(r) is not None]
 
 
 def _allergy_intolerance_included(resource):

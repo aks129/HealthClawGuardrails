@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: an order not to use a medicine (`doNotPerform`) is no longer
+  listed as a current medicine, and one record with a malformed status no
+  longer stops the form. A medicine left off because of either, or because
+  its status is missing or "unknown", is named on the review page with the
+  reason (#1300). `$populate` leaves the same orders off and does not say so.
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)
