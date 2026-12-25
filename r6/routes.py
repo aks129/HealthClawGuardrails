@@ -2129,7 +2129,8 @@ def seed_tenant():
 
     Body (all optional):
         tenant_id: str  — defaults to 'desktop-demo'
-        bundle: dict    — custom FHIR Bundle; if omitted, uses built-in sample
+        bundle: dict    — custom FHIR Bundle; if omitted, uses built-in sample.
+            409 `patient_id_in_use`: its Patient id is someone else's here.
     """
     from r6.seed import seed_demo_data
 

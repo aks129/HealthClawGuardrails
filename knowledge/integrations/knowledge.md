@@ -70,8 +70,11 @@ Simpler (no extra worker process), works on Railway and Docker Compose. Trade-of
 if gunicorn worker dies mid-download, job stays in `downloading` status. Acceptable
 for v1 — retry by re-triggering the Fasten export API.
 
-**Streaming, not buffering:** `httpx.stream()` with `iter_lines()` handles
-30MB–3GB files without memory pressure. Progress committed every 50 resources.
+**Downloaded whole, then stored:** `httpx.stream()` with `iter_lines()` copies a
+30MB–3GB export into a temporary file (in memory up to 32 MB), so a reused
+Patient id is found before any record is stored (#1321). It needs a disk-backed
+temporary directory with room for the export. Progress is committed every 10
+resources (`_PROGRESS_BATCH`).
 
 **Curatr scan opt-in:** `FASTEN_CURATR_SCAN=true` triggers quality evaluation
 on ingested Condition, AllergyIntolerance, MedicationRequest, Immunization,
