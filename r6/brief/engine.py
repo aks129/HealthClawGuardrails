@@ -118,7 +118,8 @@ MEDICINE_UNCLEAR = ("We couldn't read all of this record, so we can't tell if "
 #: source does not know.
 MEDICINE_NOT_STATED = ("This record doesn't say if this is a current "
                        "medicine. Check with a pharmacist or doctor.")
-#: A condition whose clinical status is there and has no code we can read.
+#: A condition whose clinical status is there and does not say, in a code
+#: FHIR defines, whether it is current: unreadable, unrecognised, "unknown".
 CONDITION_UNCLEAR = ("We couldn't read all of this record, so we can't tell "
                      "if this is a current condition. Check with a doctor.")
 #: An order NOT to use a medicine (MedicationRequest.doNotPerform, #1293).
@@ -131,14 +132,19 @@ NOT_TO_USE_UNNAMED = "a medicine we can't name"
 #: A result with a number in a unit the brief does not recognise. The
 #: number is not shown (R884-1: only an allowlisted unit is ever paired with
 #: one), but the row stays, so a clinician knows the test was done (#1038
-#: ruling F4). A result with no value at all is still left off.
+#: ruling F4). Also a coded result the source sent only as words, which are
+#: never shown (#877), or sent empty. Only a lab with no value element, or a
+#: null one, is left off.
 RESULT_ON_FILE = "Result on file \u2014 see your record"
-#: A coded result with no code we can read: a malformed one, an empty one, or
-#: one the source sent only as words, which are never shown (#877). The row
-#: stays, named by its own code: a lab that vanished would look not done.
+#: A malformed coded result. The row stays, named by its own code: a lab that
+#: vanished would look not done.
 RESULT_UNREADABLE = "We couldn't read this result"
 #: RESULT_ON_FILE about a made-up sample person (r6/voice.py).
 SAMPLE_RESULT_ON_FILE = "Result on file \u2014 see these made-up records"
+#: The last lab row, when there are more results than the list shows.
+MORE_RESULTS_NAME = "More results"
+MORE_RESULTS = "{} more on file \u2014 see your record"
+SAMPLE_MORE_RESULTS = "{} more on file \u2014 see these made-up records"
 
 
 #: SNOMED "no known allergy" (716186003 and its descendants) and "patient
@@ -335,8 +341,9 @@ def _unit(vq: dict, analyte_codes) -> str | None:
 def _obs_value(obs: dict) -> str:
     """Human-readable value + unit from an Observation: a finite number and
     the unit it stated; RESULT_ON_FILE for a number in a unit the brief does
-    not recognise; RESULT_UNREADABLE for a coded value with no code; or "" when
-    there is no value (the caller drops the row).
+    not recognise or a coded value with no code; RESULT_UNREADABLE for a
+    malformed coded value; or "" when there is no value (the caller drops
+    the row).
     """
     if "valueQuantity" in obs:
         vq = as_dict(obs["valueQuantity"])
@@ -357,7 +364,13 @@ def _obs_value(obs: dict) -> str:
         vcc = obs["valueCodeableConcept"]
         if _has_code(vcc):
             return _concept_label(vcc) or UNLABELLED
-        return "" if vcc is None else RESULT_UNREADABLE
+        if vcc is None:
+            return ""
+        coding = vcc.get("coding", []) if isinstance(vcc, dict) else None
+        if isinstance(coding, list) and all(
+                isinstance(c, dict) for c in coding):
+            return RESULT_ON_FILE
+        return RESULT_UNREADABLE
     return _blood_pressure(obs)
 
 
@@ -442,6 +455,9 @@ def _encounter_display(enc: dict) -> str:
 # ---------------------------------------------------------------------------
 
 _ACTIVE_CONDITION_STATUSES = {"active", "recurrence", "relapse"}
+#: The clinical statuses that say a condition is not current. Only these take
+#: one off the list; any other status there keeps it (CONDITION_UNCLEAR).
+_PAST_CONDITION_STATUSES = {"inactive", "remission", "resolved"}
 
 
 def _codings(resource: dict) -> list[tuple[str, str]]:
@@ -480,12 +496,15 @@ def _identity(resource: dict) -> frozenset | None:
 
 
 def _onset_key(resource: dict) -> str:
-    """The raw onset, for ordering repeats of one condition. ISO dates sort
-    as strings; an entry with no onset sorts before any that has one."""
-    onset = (resource.get("onsetDateTime")
-             or as_dict(resource.get("onsetPeriod")).get("start")
-             or resource.get("recordedDate") or "")
-    return onset if isinstance(onset, str) else ""
+    """The raw onset, for ordering repeats of one condition: the first of
+    the three that is a date. ISO dates sort as strings; an entry with no
+    onset sorts before any that has one."""
+    for onset in (resource.get("onsetDateTime"),
+                  as_dict(resource.get("onsetPeriod")).get("start"),
+                  resource.get("recordedDate")):
+        if _date_display(onset):
+            return onset
+    return ""
 
 
 def _names_a_visit(resource: dict) -> bool:
@@ -560,13 +579,17 @@ def _verification(resource: dict) -> set[str]:
 
 def build_problems(conditions: list[dict]) -> list[BriefField]:
     """Active problem list from Condition resources. One whose clinical
-    status is there but cannot be read keeps its row and says so."""
+    status is there but does not say if it is current keeps its row and says
+    so. One with no clinical status is left off (#1306)."""
     active = []
     for c in conditions:
         clinical = c.get("clinicalStatus")
-        status = next(iter(codes(clinical)), "")
-        unclear = clinical is not None and not status
-        if not (unclear or status in _ACTIVE_CONDITION_STATUSES) \
+        # The first code FHIR defines, so an unrecognised one listed before
+        # it hides nothing. "" when there is none.
+        status = next((s for s in codes(clinical)
+                       if s in _ACTIVE_CONDITION_STATUSES
+                       or s in _PAST_CONDITION_STATUSES), "")
+        if clinical is None or status in _PAST_CONDITION_STATUSES \
                 or _only_absences(c):
             continue
         if _names_a_visit(c) or _verification(c) & _NOT_THE_PERSONS:
@@ -633,13 +656,19 @@ def build_medications(medication_requests: list[dict]) -> list[BriefField]:
 
 
 _MAX_LABS = 10
+#: What a row says when its result, or the name of its test, cannot be shown.
+_RESULT_NOT_SHOWN = {RESULT_ON_FILE, RESULT_UNREADABLE, UNLABELLED}
+_TEST_NOT_NAMED = {UNLABELLED, UNKNOWN}
 
 
 def build_labs(observations: list[dict],
                voice: str = PATIENT) -> list[BriefField]:
     """Most recent lab results from Observation resources (capped at 10).
 
-    Only results with a value are listed. `voice` words RESULT_ON_FILE
+    A result we can name and show takes a place before one we cannot, however
+    much older it is; the ten then read newest first, and a last row counts
+    the rest. A lab with no value element, or a null one, is left off; an
+    empty or unreadable coded value keeps its row. `voice` words the rows
     about the sample person on made-up records."""
 
     def _sort_key(obs: dict) -> str:
@@ -652,21 +681,25 @@ def build_labs(observations: list[dict],
 
     sorted_obs = sorted((o for o in observations if not _only_absences(o)),
                         key=_sort_key, reverse=True)
-    out = []
-    for obs in sorted_obs:
-        if len(out) >= _MAX_LABS:
-            break
+    shown, not_shown = [], []
+    for place, obs in enumerate(sorted_obs):
         value = _obs_value(obs)
         if not value:
             # A row with no result tells a clinician nothing and pushed real
             # results out of the ten slots (visit brief, 2026-10-26, item
             # 4). Dropped here, not after the cap.
             continue
-        if value == RESULT_ON_FILE and voice == SAMPLE:
-            value = SAMPLE_RESULT_ON_FILE
         # LOINC's long name made plain ("Anion gap", not "Anion gap in
         # Serum or Plasma by calculation"), still keyed by code.
         label = _code_text(obs, terminology.lab_label)
+        (not_shown if value in _RESULT_NOT_SHOWN or label in _TEST_NOT_NAMED
+         else shown).append((place, obs, label, value))
+    found = shown + not_shown
+    out = []
+    for _, obs, label, value in sorted(found[:_MAX_LABS],
+                                       key=lambda row: row[0]):
+        if value == RESULT_ON_FILE and voice == SAMPLE:
+            value = SAMPLE_RESULT_ON_FILE
         date = _effective_display(obs)
         display_value = value + (f" ({date})" if date else "")
         out.append(BriefField(
@@ -674,6 +707,15 @@ def build_labs(observations: list[dict],
             value=display_value,
             source_type="Observation",
             source_id=obs.get("id", ""),
+        ))
+    more = len(found) - len(out)
+    if more:
+        out.append(BriefField(
+            label=MORE_RESULTS_NAME,
+            value=(SAMPLE_MORE_RESULTS if voice == SAMPLE
+                   else MORE_RESULTS).format(more),
+            source_type="Observation",
+            source_id="",
         ))
     return out
 

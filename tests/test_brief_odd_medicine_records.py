@@ -10,6 +10,7 @@ import json
 
 import pytest
 
+from r6.voice import SAMPLE
 from r6.brief.engine import (
     DOSE_NOT_LISTED,
     build_labs,
@@ -143,20 +144,87 @@ def test_a_lab_with_a_malformed_code_keeps_its_number(odd):
     assert (row.label, row.value) == ("Unknown", "5")
 
 
+def _lab(oid="o-1", when="2026-12-01", code="4548-4", **value):
+    return {"resourceType": "Observation", "id": oid,
+            "code": {"coding": [{"system": "http://loinc.org",
+                                 "code": code}]},
+            "effectiveDateTime": when, **value}
+
+
+_WORDS = {"valueCodeableConcept": {"text": "Positive"}}
+
+
+def _a1c(oid, when, value=9.1):
+    return _lab(oid, when, valueQuantity={"value": value, "unit": "%"})
+
+
 @pytest.mark.parametrize("odd", [
-    {"coding": 5}, {"coding": True}, {"coding": [5]}, "positive", [1],
-    # Well formed, with no code: empty, or only words, as sent and as
-    # redaction leaves them.
-    {"coding": []}, {"coding": [{}]}, {}, {"text": "Positive"},
-    {"coding": [{"display": "Positive"}], "text": "Positive"}])
-def test_a_lab_we_cannot_read_says_so_and_keeps_its_name(odd):
-    [row] = build_labs([{
-        "resourceType": "Observation", "id": "o-1",
-        "code": {"coding": [{"system": "http://loinc.org",
-                             "code": "4548-4"}]},
-        "effectiveDateTime": "2026-12-01", "valueCodeableConcept": odd}])
+    {"coding": 5}, {"coding": True}, {"coding": [5]}, {"coding": None},
+    "positive", [1]])
+def test_a_malformed_result_says_so_and_keeps_its_name(odd):
+    [row] = build_labs([_lab(valueCodeableConcept=odd)])
     assert row.label == "Hemoglobin A1c"
     assert row.value == "We couldn't read this result (Dec 1, 2026)"
+
+
+@pytest.mark.parametrize("words", [
+    # Empty, or only words, as sent and as redaction leaves them.
+    {"coding": []}, {"coding": [{}]}, {}, {"text": "Positive"},
+    {"coding": [{"display": "Positive"}], "text": "Positive"}])
+def test_a_result_sent_only_as_words_reads_as_on_file(words):
+    """We read it, and do not show the source's own words."""
+    [row] = build_labs([_lab(valueCodeableConcept=words)])
+    assert (row.label, row.value) == (
+        "Hemoglobin A1c",
+        "Result on file \u2014 see your record (Dec 1, 2026)")
+    [row] = build_labs([_lab(valueCodeableConcept=words)], voice=SAMPLE)
+    assert row.value.startswith("Result on file \u2014 see these made-up")
+
+
+_NOT_SHOWN = {
+    "words only": _WORDS,
+    "malformed": {"valueCodeableConcept": {"coding": 5}},
+    "unnamed value": {"valueCodeableConcept": {"coding": [
+        {"system": "urn:local", "code": "x-1"}]}},
+    "unknown unit": {"valueQuantity": {"value": 5, "unit": "zz"}},
+    "unnamed test": {"code": {"coding": [
+        {"system": "urn:local", "code": "x-1"}]},
+        "valueQuantity": {"value": 5, "unit": "%"}},
+    "no test code": {"code": {}, "valueQuantity": {"value": 5, "unit": "%"}},
+}
+
+
+@pytest.mark.parametrize("kind", _NOT_SHOWN)
+def test_a_result_we_cannot_show_never_takes_a_readable_ones_place(kind):
+    """Ten newer results we cannot show pushed an A1c of 9.1% off the ten."""
+    odd = [{**_lab(f"odd-{i}", f"2026-12-{i + 1:02d}"), **_NOT_SHOWN[kind]}
+           for i in range(10)]
+    rows = build_labs(odd + [_a1c("a1c", "2024-01-01")])
+    # The ten newest first: nine we cannot show, then the older A1c, and the
+    # one left out is the oldest we cannot show.
+    assert [r.source_id for r in rows] == [
+        *(f"odd-{i}" for i in range(9, 0, -1)), "a1c", ""]
+    assert rows[9].value == "9.1 % (Jan 1, 2024)"
+    assert (rows[-1].label, rows[-1].value) == (
+        "More results", "1 more on file \u2014 see your record")
+
+
+def test_more_than_ten_readable_results_shows_the_newest_and_counts_the_rest():
+    labs = [_a1c(f"a-{i}", f"2026-{i + 1:02d}-01", 5 + i) for i in range(12)]
+    rows = build_labs([_lab("w", "2026-12-31", **_WORDS), *labs,
+                       _lab("none", "2026-12-31")])
+    assert [r.source_id for r in rows] == [
+        *(f"a-{i}" for i in range(11, 1, -1)), ""]
+    # Two older ones and the words-only one. The lab with no value at all is
+    # not a result.
+    assert rows[-1].value == "3 more on file \u2014 see your record"
+    sample = build_labs(labs, voice=SAMPLE)[-1]
+    assert sample.value == "2 more on file \u2014 see these made-up records"
+
+
+def test_ten_results_or_fewer_say_nothing_about_more():
+    labs = [_a1c(f"a-{i}", f"2026-{i + 1:02d}-01") for i in range(10)]
+    assert "More results" not in [r.label for r in build_labs(labs)]
 
 
 def test_a_lab_with_no_result_at_all_is_still_left_off():
@@ -170,6 +238,13 @@ def test_a_lab_with_no_result_at_all_is_still_left_off():
 
 _MALFORMED = [5, "active", [5], {"coding": 5}, {"coding": []},
               {"coding": [5]}, {"coding": [{"code": ["active"]}]}]
+_CONDITION_UNCLEAR = (
+    "We couldn't read all of this record, so we can't tell if this is a "
+    "current condition. Check with a doctor.")
+
+
+def _status(*values):
+    return {"coding": [{"code": v} for v in values]}
 
 
 def _condition(**fields):
@@ -179,18 +254,45 @@ def _condition(**fields):
             "clinicalStatus": {"coding": [{"code": "active"}]}, **fields}
 
 
-@pytest.mark.parametrize("odd", _MALFORMED)
+@pytest.mark.parametrize("odd", _MALFORMED + [
+    _status("Active"), _status("nonsense"), _status("unknown"),
+    {"text": "Active"}, {}])
 def test_a_condition_whose_status_we_cannot_read_says_so(odd):
     """Listed, and never called active."""
     [row] = build_problems([_condition(clinicalStatus=odd)])
     assert row.label == "Type 2 diabetes mellitus"
-    assert row.value == (
-        "We couldn't read all of this record, so we can't tell if this is a "
-        "current condition. Check with a doctor.")
+    assert row.value == _CONDITION_UNCLEAR
+
+
+def test_an_unrecognised_status_code_does_not_hide_one_we_know():
+    [row] = build_problems([
+        _condition(clinicalStatus=_status("local-1", "active")),
+        _condition(id="c-2", clinicalStatus=_status("local-1", "resolved"))])
+    assert (row.source_id, row.value) == ("c-1", "Active")
+
+
+def test_one_condition_with_odd_statuses_is_listed_once():
+    assert len(build_problems([
+        _condition(clinicalStatus=_status("Active")),
+        _condition(id="c-2", clinicalStatus=_status("unknown"))])) == 1
+
+
+@pytest.mark.parametrize("odd", [
+    5, ["2020-01-01"], "soon", "", "2020-13-01", {"value": "2020-01-01"}])
+def test_an_unreadable_onset_falls_back_to_the_recorded_date(odd):
+    for field in ({"onsetDateTime": odd}, {"onsetPeriod": {"start": odd}}):
+        [row] = build_problems([_condition(recordedDate="2021-03-04",
+                                           **field)])
+        assert row.value == "Active since Mar 2021"
+    # A year alone is a date, so it stands.
+    [row] = build_problems([_condition(recordedDate="2021-03-04",
+                                       onsetDateTime="2019")])
+    assert row.value == "Active"
 
 
 @pytest.mark.parametrize("fields", [
-    {"clinicalStatus": {"coding": [{"code": "resolved"}]}},
+    *({"clinicalStatus": _status(s)}
+      for s in ("inactive", "remission", "resolved")),
     {"clinicalStatus": None},
     {"clinicalStatus": 5,
      "verificationStatus": {"coding": [{"code": "refuted"}]}}])

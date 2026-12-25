@@ -17,8 +17,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   `medicationReference`; the `coding` of a medicine, a condition, a lab, a
   coded lab result or a visit type; and a condition's clinical status,
   verification status and onset. Malformed lab dates and visit fields still
-  can (#1306). A condition whose clinical status cannot be read, and a lab
-  whose coded result has no code, are listed and say so.
+  can (#1306).
+- Visit brief: a condition whose clinical status is malformed, `unknown` or a
+  code FHIR does not define is listed and says we can't tell if it is current;
+  before, it caused a 500 or was left out. One with no clinical status at all
+  is still left out (#1306). A malformed onset falls back to the recorded
+  date.
+- Visit brief: a lab result sent only as words reads "Result on file". A
+  result that can be shown now takes one of the ten places before one that
+  cannot, and a last row says how many more are on file.
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)

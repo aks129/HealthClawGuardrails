@@ -301,7 +301,10 @@ class TestPartialRecords:
             for i in range(15)
         ]
         labs = build_labs(observations)
-        assert len(labs) == 10
+        assert len(labs) == 11
+        # The last row counts what the ten leave out.
+        assert (labs[-1].label, labs[-1].value) == (
+            "More results", "5 more on file \u2014 see your record")
 
     def test_source_ids_preserved(self):
         result = generate_brief(
