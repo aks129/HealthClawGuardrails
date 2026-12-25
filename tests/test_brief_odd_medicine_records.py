@@ -93,6 +93,17 @@ def test_a_malformed_medicine_reference_does_not_raise(reference):
     assert value == DOSE_NOT_LISTED
 
 
+@pytest.mark.parametrize("fields", [
+    {}, {"status": ["active"]}, {"doNotPerform": True}])
+def test_no_row_repeats_the_feeds_own_words(fields):
+    """Redaction strips these first; the engine must not lean on that."""
+    planted = "Zz Planted Name"
+    order = _order(medicationReference={"display": planted},
+                   medicationCodeableConcept={"text": planted, "coding": [
+                       {"code": "local-1", "display": planted}]}, **fields)
+    assert planted not in str(_rows(order))
+
+
 def test_ingest_stores_the_odd_records_and_the_brief_still_answers(
         client, tenant_id, tenant_headers):
     """The whole path. Ingest takes all of them, and the brief shows each,
