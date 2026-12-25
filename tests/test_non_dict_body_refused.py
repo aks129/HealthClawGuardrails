@@ -25,10 +25,12 @@ from __future__ import annotations
 import pytest
 
 # (method, path) for every write path reachable with only a tenant header.
+# smbp/enroll left this list with #1217: it now gates before it parses, so a
+# tenant-header-only row answers 401 and never reaches its non-object check.
+# test_an_enroll_with_a_non_object_body_is_refused below carries a token.
 WRITE_PATHS = [
     ('post', '/r6/fhir/Patient'),
     ('post', '/r6/fhir/Bundle/$ingest-context'),
-    ('post', '/r6/smbp/enroll'),
     ('post', '/r6/actions/propose'),
 ]
 
@@ -84,6 +86,31 @@ def test_an_update_with_a_non_object_body_is_refused_not_crashed(
     assert response.status_code < 500, (
         f'PUT answered {response.status_code} for a non-object body {body!r}; '
         'a malformed body must be refused, not raise')
+
+
+@pytest.mark.extension
+@pytest.mark.parametrize('body', NON_DICT_BODIES)
+def test_an_enroll_with_a_non_object_body_is_refused(client, auth_headers,
+                                                     body):
+    """POST /r6/smbp/enroll with a write grant and a non-object body: 400.
+
+    Since #1217 enroll checks its write grant before it parses, so the
+    tenant-header-only rows above could no longer reach this check; this row
+    carries a token so it does. 400 exactly, not < 500: a 401 here would mean
+    the row stopped reaching the parser again.
+
+    MUTATION: delete the `isinstance(body, dict)` check from
+    r6/smbp/routes.py::enroll -> the truthy bodies go red (AttributeError on
+    body.get). 'null' and '[]' are falsy and become {} before that check.
+    """
+    response = client.post(
+        '/r6/smbp/enroll', data=body,
+        headers={**auth_headers, 'Content-Type': 'application/json'})
+    assert response.status_code == 400, response.get_data(as_text=True)
+    if body not in ('null', '[]'):
+        # The falsy two become {} and fail on the missing patient_ref instead.
+        assert response.get_json()['issue'][0]['diagnostics'] == (
+            'request body must be a JSON object')
 
 
 def test_the_human_in_the_loop_hook_tolerates_a_non_dict_body():

@@ -11,8 +11,9 @@ import json
 
 import pytest
 
-from r6.actions.playbooks import PlaybookError, load_all, load_playbook
+from r6.actions.playbooks import PlaybookError, load_playbook
 from r6.actions.playbooks.render import RenderError, render_call_script
+from tests.call_playbook_helpers import person_office_info
 
 NAME = 'Sunny'
 PHONE = '+14125550177'
@@ -21,7 +22,8 @@ FACTS = {'preferred_name': NAME, 'callback_phone': PHONE}
 
 
 def _office_info():
-    return load_all()['office-info']
+    # The person-identified path: see tests/call_playbook_helpers.py.
+    return person_office_info()
 
 
 def _render(playbook=None, **over):
@@ -76,10 +78,11 @@ def test_a_service_or_premium_callback_number_is_refused(number):
         _render(facts=dict(FACTS, callback_phone=number))
 
 
-def test_the_opening_and_voicemail_are_the_owner_ruled_text_byte_for_byte():
+def test_the_opening_and_voicemail_are_this_text_byte_for_byte():
     script = _render()
     assert script.first_message == (
-        'Hi, this is an AI assistant, and this call is being transcribed. '
+        'Hi, this is an AI assistant, and this call is being recorded and '
+        'transcribed. '
         "I'm calling on behalf of Sunny. "
         'Am I speaking with Northside Family Practice?')
     assert script.voicemail_message == (

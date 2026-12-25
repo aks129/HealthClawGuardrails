@@ -370,14 +370,15 @@ describe("Tool Schema Tests", () => {
     expect(propose.annotations.destructiveHint).toBe(false);
   });
 
-  // Hosts auto-run tools that claim to be read-only. Only a tool a consented
-  // connection may call is a read; anything that proposes, stages, writes,
-  // sends, or issues a credential must say so.
-  it("no tool outside the OAuth read allow-list claims readOnlyHint: true", () => {
+  // Hosts auto-run tools that claim to be read-only. Only the reads named
+  // above may claim it; anything that proposes, stages, writes, sends, or
+  // issues a credential must say so. The signed-in path offers fewer tools
+  // than claim it, so the list is the literal one, not that path's set.
+  it("no tool outside the read-only list claims readOnlyHint: true", () => {
     const claimsReadOnly = schemas
       .filter((t) => t.annotations.readOnlyHint)
       .map((t) => t.name)
-      .filter((name) => !OAUTH_READ_TOOL_NAMES.has(name));
+      .filter((name) => !READ_ONLY_TOOL_NAMES.includes(name));
     expect(claimsReadOnly).toEqual([]);
   });
 
@@ -2916,6 +2917,7 @@ describe("Express App Tests", () => {
     const SESSION_TTL_MS = 30 * 60 * 1000;
     const runtime = indexModule as unknown as {
       cleanupExpiredRuntimeStateForTests: (now: number) => void;
+      resetRateLimitForTests: () => void;
       getRuntimeStateForTests: () => {
         streamableSessions: number;
         rateLimitBuckets: number;
@@ -3007,7 +3009,9 @@ describe("Express App Tests", () => {
     });
 
     it("removes expired rate-limit buckets", async () => {
-      await request(loopback).get("/health").expect(200);
+      // /health is outside the limiter, so a transport request makes the bucket.
+      runtime.resetRateLimitForTests();
+      await request(loopback).get("/mcp");
       expect(runtime.getRuntimeStateForTests().rateLimitBuckets).toBeGreaterThan(0);
 
       runtime.cleanupExpiredRuntimeStateForTests(Date.now() + 60_001);

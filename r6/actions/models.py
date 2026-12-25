@@ -24,7 +24,7 @@ from models import db
 PROPOSAL_TTL_MINUTES = 30
 
 VALID_KINDS = ('phone-call', 'sms', 'form-fill', 'insurance-call',
-               'webhook-poster', 'curatr-fix')
+               'webhook-poster', 'curatr-fix', 'delegated-call')
 
 # The recipient as summary() states it: one fixed label per kind, never the
 # payload's free-text `to` (#1001), unless `to` is in SAFE_TO_LABELS below. A raw propose can put a name and number
@@ -39,6 +39,9 @@ RECIPIENT_LABELS = {
     'insurance-call': 'an insurer',
     'webhook-poster': 'a webhook',
     'curatr-fix': 'your record',
+    # Which business a person calls is health-adjacent: the label stays
+    # fixed and the contact's own name never reaches summary().
+    'delegated-call': 'a saved contact',
 }
 
 # The only `to` values summary() passes through, per kind: fixed labels a
@@ -162,8 +165,25 @@ class ProposedAction(db.Model):
 
     def to_dict(self):
         """Full representation for the owning tenant (includes draft)."""
+        if self.kind == 'delegated-call':
+            return self._call_view()
         d = self.summary()
         d['payload'] = self.payload
         d['external_ref'] = self.external_ref
+        d['outcome_summary'] = self.outcome_summary
+        return d
+
+    def _call_view(self):
+        """A call plan holds the number called and, on a person-identified
+        call, the person's name and callback number (a service-identified
+        call holds the service's name and calling line instead), which an
+        agent's tenant token must not read. It gets
+        the summary, each disclosure's slot name and source, and the fixed
+        outcome code; the values and the script stay on the approval page."""
+        d = self.summary()
+        d['disclosures'] = [
+            {'slot': x.get('slot'), 'source': x.get('source')}
+            for x in self.payload.get('disclosures', [])
+            if isinstance(x, dict)]
         d['outcome_summary'] = self.outcome_summary
         return d

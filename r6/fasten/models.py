@@ -83,8 +83,13 @@ class TenantClosure(db.Model):
 
     Tenant-wide, and no new records may arrive in a closed tenant. The
     Fasten paths (webhooks, retry, the boot reaper, a running ingest, the
-    connect page) and the wearables poller ask `tenant_closed`; every
-    record-writing route asks it through r6.access.require_open_tenant.
+    connect page) and the wearables poller ask `tenant_closed`; a
+    record-writing route asks it through r6.access.require_open_tenant,
+    which refuses the request. Two writers ask `tenant_closed` themselves,
+    because the rest of their work must still happen: the SMBP report is
+    read but not filed, and a delegated call that was already placed still
+    ends, with its disposition kept and nothing said on it stored
+    (r6/actions/call_records.py). SMBP enroll does not ask yet (#914).
     Reads, audit writes and purge stay open.
 
     It lives with the Fasten models because Fasten is why it exists: a

@@ -246,6 +246,12 @@ def _register_blueprints(flask_app: Flask) -> None:
     # facts under /facts.
     import r6.actions.contacts  # noqa: F401
     import r6.actions.facts  # noqa: F401
+    # And the delegated-call builder under /calls/propose.
+    import r6.actions.calls  # noqa: F401
+    # And the signed voice webhook.
+    import r6.actions.call_routes  # noqa: F401
+    # And the outcome read of a finished call.
+    import r6.actions.call_outcome  # noqa: F401
 
     flask_app.register_blueprint(actions_blueprint)
     logger.info(
@@ -256,6 +262,11 @@ def _register_blueprints(flask_app: Flask) -> None:
     from r6.ops.routes import ops_blueprint
 
     flask_app.register_blueprint(ops_blueprint)
+
+    # The operator's caller settings for delegated calls, under /r6/admin.
+    from r6.actions.caller_settings import admin_blueprint
+
+    flask_app.register_blueprint(admin_blueprint)
 
     # SDC delivery Blueprint — public signed download route for intake PDFs
     # (Task 7). On its OWN blueprint (not r6_blueprint) so it is reachable
@@ -282,6 +293,10 @@ def _register_blueprints(flask_app: Flask) -> None:
     from r6.email_inbound import email_blueprint
 
     flask_app.register_blueprint(email_blueprint)
+
+    from r6.directory_routes import directory_blueprint
+
+    flask_app.register_blueprint(directory_blueprint)
 
     # The durable run queue. Last of the core blueprints, so its rules sit
     # where they did when an extension registered them.
