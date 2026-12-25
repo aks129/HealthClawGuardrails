@@ -12,7 +12,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   account holds several patient records, when there is no such live patient,
   and when `patient_id` is not text. Before, one bundle could hold several
   people's records. A record that names no patient, or a second one, is now
-  left out of every profile, and nothing in the answer says so.
+  left out of every profile.
+- `$share-bundle` (`intake`, `deidentified`) says when it left records out
+  because it could not tell whose they are: a `may-be-incomplete` tag on the
+  Bundle, and a count in the audit entry. `checkin` answers 422 for a patient
+  with no live record, and the token is not spent.
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)

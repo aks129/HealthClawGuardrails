@@ -39,7 +39,7 @@ from r6.log_safety import loggable_id, payload_shape, vendor_request_id
 from r6.discovery_paths import (_is_exempt_discovery_path,
                                 refuse_resource_rule_on_exempt_path)
 from r6.resource_ids import refuse_malformed_resource_id
-from r6.safe_read import is_about_patient
+from r6.safe_read import patient_named
 from r6.search_fidelity import (_SEARCH_PARAMETER_SPECS, _SUPPORTED_PARAMS_TEXT,
                                 _SUPPORTED_SEARCH_PARAMS, classify_search_args,
                                 error_fidelity_outcome, lenient_search_warnings,
@@ -3313,10 +3313,12 @@ def share_bundle():
                           left out when the tenant holds exactly one. The
                           bundle is that Patient and the records that name
                           them, and nobody else, as subject, patient or
-                          beneficiary. A record naming no patient is left out
-                          and not counted, so the bundle is not proof of a
-                          complete record. No such live Patient, several and
-                          none named, or not text: 400 (#1312).
+                          beneficiary. A record we cannot give to any live
+                          patient is left out: the audit entry has the count,
+                          and the Bundle a `may-be-incomplete` tag. No tag is
+                          not proof of a complete record. No such live
+                          Patient, several and none named, or not text: 400
+                          (#1312).
         resource_types  — list of FHIR resource types to include; defaults to
                           the SHL intake set.
 
@@ -3389,9 +3391,10 @@ def share_bundle():
                        'patient_id must be text. Nothing was shared.')
     # Compared here, not in SQL: a NUL or a lone surrogate in the caller's
     # text would be a database error, not a miss.
-    people = [pid for (pid,) in R6Resource.query.filter_by(
+    live = [pid for (pid,) in R6Resource.query.filter_by(
         resource_type='Patient', tenant_id=tenant_id, is_deleted=False
-    ).with_entities(R6Resource.id) if not patient_id or pid == patient_id]
+    ).with_entities(R6Resource.id)]
+    people = [pid for pid in live if not patient_id or pid == patient_id]
     if len(people) > 1:
         return refused(
             'multiple-matches',
@@ -3405,15 +3408,20 @@ def share_bundle():
     [patient_id] = people
 
     # That Patient, and the records that name them and nobody else
-    # (is_about_patient). A record naming no patient stays out: a deleted
-    # person's leftovers look the same.
-    all_rows = [row for row in R6Resource.query.filter(
-        R6Resource.tenant_id == tenant_id,
-        R6Resource.is_deleted == False,  # noqa: E712
-        R6Resource.resource_type.in_(resource_types),
-    ).all() if (row.id == patient_id if row.resource_type == 'Patient'
-                else is_about_patient(json.loads(row.resource_json),
-                                      patient_id))]
+    # (patient_named). A record naming no patient stays out: a deleted
+    # person's leftovers look the same. `left_out` counts the ones we cannot
+    # give to any live patient; another live patient's own are not missing.
+    all_rows, left_out = [], 0
+    for row in R6Resource.query.filter(
+            R6Resource.tenant_id == tenant_id,
+            R6Resource.is_deleted == False,  # noqa: E712
+            R6Resource.resource_type.in_(resource_types)).all():
+        whose = (row.id if row.resource_type == 'Patient'
+                 else patient_named(json.loads(row.resource_json)))
+        if whose == patient_id:
+            all_rows.append(row)
+        elif whose not in live:
+            left_out += 1
 
     # Apply profile-appropriate handling to every resource
     entries = []
@@ -3443,6 +3451,14 @@ def share_bundle():
         'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z',
         'entry': entries,
     }
+    if left_out:
+        # On the Bundle, so it reaches whoever opens it, and with no number.
+        bundle['meta'] = {'tag': [{
+            'system': 'https://healthclaw.io/share-completeness',
+            'code': 'may-be-incomplete',
+            'display': 'Some records were left out because we could not tell '
+                       'whose they are. This may not be a complete record.',
+        }]}
 
     add_audit_event(
         'read',
@@ -3451,7 +3467,7 @@ def share_bundle():
         tenant_id=tenant_id,
         detail=(
             f'share-bundle export (profile={profile}): {len(entries)} resources '
-            f'across {len(type_set)} type(s)'
+            f'across {len(type_set)} type(s); left_out={left_out}'
         ),
     )
     db.session.commit()

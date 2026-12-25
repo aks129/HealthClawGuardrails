@@ -100,20 +100,24 @@ def referenced_patient_id(ref):
 _PATIENT_FIELDS = ("subject", "patient", "beneficiary")
 
 
+def patient_named(resource):
+    """The id of the one patient `resource` names as its subject, patient or
+    beneficiary, or None: it names nobody, two people, or somebody in a shape
+    we cannot read."""
+    ids = {referenced_patient_id(as_dict(resource[f]).get("reference"))
+           for f in _PATIENT_FIELDS if resource.get(f) is not None}
+    return ids.pop() if len(ids) == 1 else None
+
+
 def is_about_patient(resource, patient_id):
-    """True when `resource` names this patient, and nobody else, as its
-    subject, patient or beneficiary.
+    """True when `resource` names this patient and nobody else.
 
     The rule for a record leaving the account, so it never guesses: one that
     names no patient, or names one in a shape we cannot read, is not shown to
     be this patient's and is False (#1312). `subject_match` in r6/caregaps
     gives such a record to the only patient; that is a read by its owner.
     """
-    named = [resource[f] for f in _PATIENT_FIELDS
-             if resource.get(f) is not None]
-    return bool(named) and all(
-        referenced_patient_id(as_dict(ref).get("reference")) == patient_id
-        for ref in named)
+    return patient_id is not None and patient_named(resource) == patient_id
 
 
 def codings(concept):

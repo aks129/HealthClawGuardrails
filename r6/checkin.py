@@ -243,14 +243,21 @@ def _payor_ids(resource):
     return ids
 
 
+def has_live_patient(tenant, patient_id):
+    """Whether this tenant holds this Patient, not deleted."""
+    return R6Resource.query.filter_by(
+        resource_type='Patient', id=patient_id, tenant_id=tenant.id,
+        is_deleted=False).first() is not None
+
+
 def collect(tenant, types, patient_id, profile, *, stamp=True):
     """The entries an export sends, the types among them, and a count of
     the records kept home, by (type, reason).
 
     Only `types`, only rows of the one patient (a Patient by id, anything
     else by its subject/patient/beneficiary reference, none of them
-    naming anyone else: is_about_patient), not deleted, and nothing at
-    all when that patient has no live Patient record (#1312). Each
+    naming anyone else: is_about_patient), not deleted. The caller
+    refuses when that patient has no live Patient record (#1312). Each
     row goes through `profile`, then the payor Organizations its Coverage
     references are fetched by id in this tenant, never by type. An entry
     without a fullUrl we would serve is not sent.
@@ -273,11 +280,6 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
     `classify`, one claimed on arrival for the required elements and
     references the export's drops and strips could take (`lost_required`),
     so no claim goes out on a record the export broke."""
-    if R6Resource.query.filter_by(
-            resource_type='Patient', id=patient_id, tenant_id=tenant.id,
-            is_deleted=False).first() is None:
-        return [], set(), {}
-
     rows = R6Resource.query.filter(
         R6Resource.tenant_id == tenant.id,
         R6Resource.is_deleted == False,  # noqa: E712
@@ -464,6 +466,8 @@ def export(tenant, body):
       or rows r6/us_core_profiles.py classify passes, which then carry
       that claim (collect, #1058). The rest are counted by fixed reason in
       the X-Records-Held header and the audit row; no record content.
+    - No live Patient of that id (absent, deleted): 422, audited, token not
+      spent.
     - References naming nothing in the bundle are dropped (collect).
     - Each row goes through r6/access.py _checkin_profile. Payor Organizations
       are fetched by the ids the exported Coverage references, in this
@@ -513,6 +517,20 @@ def export(tenant, body):
                  audience=AUDIENCE, operation=operation(types),
                  absent_status=401, rejected_status=401)
     access.require_grant(**grant)
+
+    # Refused, not an empty bundle that reads as "no records", and the token
+    # is not spent. After the grant, so only its holder learns it.
+    if not has_live_patient(tenant, patient_id):
+        add_audit_event(
+            'read', resource_type='Bundle', resource_id='share-bundle',
+            agent_id=AUDIT_AGENT, tenant_id=tenant.id, outcome='failure',
+            detail='share-bundle export (profile=checkin) refused: '
+                   'no live patient record')
+        db.session.commit()
+        return jsonify({'resourceType': 'OperationOutcome', 'issue': [{
+            'severity': 'error', 'code': 'not-found',
+            'diagnostics': 'the named patient has no patient record '
+                           'here'}]}), 422
 
     entries, type_set, held = collect(tenant, types, patient_id,
                                       access._checkin_profile)

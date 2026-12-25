@@ -9,7 +9,7 @@ import pytest
 
 from models import db
 from r6.models import AuditEventRecord, R6Resource
-from r6.safe_read import is_about_patient
+from r6.safe_read import is_about_patient, patient_named
 from tests.test_share_bundle import _seed_resource
 
 ROUTE = "/r6/fhir/$share-bundle"
@@ -236,11 +236,10 @@ def test_the_reference_forms_that_name_the_patient(field, ref, mine):
 # --- the profiles with their own tokens ---------------------------------------
 
 @pytest.mark.parametrize("case,ids", [
-    ("live", ["ci-cond", "ci-pt-1"]), ("two-names", ["ci-pt-1"]),
-    ("deleted", [])])
+    ("live", ["ci-cond", "ci-pt-1"]), ("two-names", ["ci-pt-1"])])
 def test_checkin_shares_only_a_live_patients_own(app, client, case, ids):
-    """ktc sends what the same `collect` gives it. MUTATION: drop collect's live-Patient check, or let its first matching
-    reference do -> red."""
+    """ktc sends what the same `collect` gives it. MUTATION: let the first
+    matching reference do -> red."""
     from tests import checkin_fixtures as f
     f.seed(app, f.patient())
     cond = f.condition()
@@ -248,10 +247,90 @@ def test_checkin_shares_only_a_live_patients_own(app, client, case, ids):
     if case == "two-names":
         cond["patient"] = {"reference": f"Patient/{f.SIBLING}"}
     f.seed(app, cond)
-    if case == "deleted":
-        _delete(f.TENANT, f.PT)
     types = ["Condition", "Patient"]
     resp = f.export(client, f.token(client, types), types)
     assert resp.status_code == 200
     assert sorted(r["id"] for r in f.resources(resp)) == [
         i.replace("ci-pt-1", f.PT) for i in ids]
+
+
+def test_checkin_refuses_a_deleted_patient_and_keeps_the_token(app, client):
+    """The retry with the same single-use token works once the record is
+    back. MUTATION: refuse after the token is spent, or answer an empty
+    bundle -> red."""
+    from tests import checkin_fixtures as f
+    f.seed(app, f.patient(), f.condition())
+    _delete(f.TENANT, f.PT)
+    types = ["Condition", "Patient"]
+    tok = f.token(client, types)
+    resp = f.export(client, tok, types)
+    assert resp.status_code == 422
+    assert [i["code"] for i in resp.get_json()["issue"]] == ["not-found"]
+    assert f.PT not in resp.get_data(as_text=True)
+    [row] = AuditEventRecord.query.filter_by(
+        tenant_id=f.TENANT, resource_id="share-bundle").all()
+    assert (row.outcome, row.detail) == (
+        "failure", "share-bundle export (profile=checkin) refused: "
+                   "no live patient record")
+    R6Resource.query.filter_by(resource_type="Patient", id=f.PT,
+                               tenant_id=f.TENANT).one().is_deleted = False
+    db.session.commit()
+    resp = f.export(client, tok, types)
+    assert resp.status_code == 200
+    assert len(f.resources(resp)) == 2
+
+
+def test_checkin_does_not_say_a_patient_is_missing_without_a_token(client):
+    """MUTATION: refuse before the grant -> red."""
+    from tests import checkin_fixtures as f
+    assert f.export(client, None, ["Patient"]).status_code == 401
+
+
+# --- saying that something was left out ---------------------------------------
+
+_TAG = {"system": "https://healthclaw.io/share-completeness",
+        "code": "may-be-incomplete",
+        "display": "Some records were left out because we could not tell "
+                   "whose they are. This may not be a complete record."}
+
+
+def _audit(tenant_id):
+    [row] = AuditEventRecord.query.filter_by(
+        resource_id="share-bundle", tenant_id=tenant_id).all()
+    return row
+
+
+@pytest.mark.parametrize("profile", ["intake", "deidentified"])
+def test_left_out_records_are_counted_and_the_bundle_says_so(
+        client, auth_headers, tenant_id, leftovers, profile):
+    """Six odd records and the deleted patient's one. The number is in the
+    audit entry only. MUTATION: do not count, or do not tag -> red."""
+    resp = client.post(ROUTE, headers=auth_headers, json={"profile": profile})
+    assert resp.get_json()["meta"] == {"tag": [_TAG]}
+    row = _audit(tenant_id)
+    assert (row.outcome, row.detail) == (
+        "success", f"share-bundle export (profile={profile}): 2 resources "
+                   "across 2 type(s); left_out=7")
+
+
+def test_only_the_types_asked_for_are_counted(
+        client, auth_headers, tenant_id, leftovers):
+    resp = client.post(ROUTE, headers=auth_headers,
+                       json={"resource_types": ["Patient"]})
+    assert "meta" not in resp.get_json()
+    assert _audit(tenant_id).detail.endswith("; left_out=0")
+
+
+def test_another_live_patients_records_are_not_missing(
+        client, auth_headers, tenant_id, two_people):
+    """MUTATION: count every record that is not this patient's -> red."""
+    resp = client.post(ROUTE, headers=auth_headers, json={"patient_id": "pt-a"})
+    assert resp.status_code == 200
+    assert "meta" not in resp.get_json()
+    assert _audit(tenant_id).detail.endswith("; left_out=0")
+
+
+def test_a_record_that_names_nobody_is_not_none_s():
+    """MUTATION: drop the None check -> red."""
+    assert patient_named({}) is None
+    assert is_about_patient({}, None) is False
