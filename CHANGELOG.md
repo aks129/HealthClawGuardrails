@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Visit brief: a visit with a date takes a place on the list before one
+  without, whichever FHIR version dated it. An undated visit no longer shows
+  the day we stored it, a planned one says "planned for", and one entered in
+  error is left off. When there are more than five, a last row says so
+  (#1311).
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)
