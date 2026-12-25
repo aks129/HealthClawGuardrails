@@ -164,8 +164,8 @@ not depend on the agent's word: who, when, via which channel. Our rail:
 `ActionConfirmation` (`r6/actions/confirmations.py`) plus an AuditEvent whose
 `detail` stays PHI-free.
 
-**H6 did not hold, and the counter-example was a live route.** It still
-does not hold for form-fill (see the update below and #1116).
+**H6 did not hold, and the counter-example was a live route.** See the
+updates below (#1104, #1116).
 `POST /r6/actions/<id>/review` (`r6/actions/review.py:377`) is gated by
 `X-Tenant-Id` plus `_require_step_up(tenant)` — `Scope.WRITE`, which is inside
 `C_agent`. It then calls
@@ -186,6 +186,14 @@ review POST no longer records a confirmation; the only one is minted at
 from the write token, because the reviewed answers arrive only on that
 request; closing it needs the approve surface to present the approval
 credential there (#1116).
+
+*Update (#1116, #1163):* the form-fill review POST now requires that
+credential, not the write token, so H6 holds for every kind once the approve
+surface sends it. The payload also carries a keyed digest of the reviewed
+QuestionnaireResponse as stored, so the approval covers the answers and not
+only their id. The form-fill executor renders nothing (`needs_review`) when
+the stored response no longer matches it, or when it is absent, as for an id
+planted at propose.
 
 ### 2.3 The in-band tells
 
@@ -253,7 +261,8 @@ not** — see §2.2 — which makes five gaps, not four:
   immutable after commit — verified, not merely unpinned. See §9, R2 and #528.
 - **H6 is satisfiable by the agent.** `POST /r6/actions/<id>/review` mints a
   consent record on a write-scoped step-up token (§2.2). A record that the
-  agent can write is not independent of it.
+  agent can write is not independent of it. *Closed since, by #1104 and
+  #1116: see the updates in §2.2.*
 - **Decline is not representable.** `_TRANSITIONS` in
   `r6/actions/models.py` gives `awaiting_confirmation → {executing, expired}`.
   A human who reads the script and says no produces the same record as a
@@ -652,7 +661,7 @@ guard written narrower than its property:
    | `POST /<id>/commit` | 409 | none (already `awaiting_confirmation`) |
    | `POST /<id>/confirm` | 401 | none (audience/operation/nonce unmet) |
    | `POST /<id>/approval-token` | 403 | none (internal secret unmet) |
-   | `GET`/`POST /<id>/review` | 200 | **must be none** — see below |
+   | `GET`/`POST /<id>/review` | 200; `POST` for form-fill 401 | **must be none** — see below |
    | `POST /r6/actions/callback/<provider>` | 403 | none (webhook secret unmet) |
    | `POST /r6/actions/voice-callback/<provider>` | 401 | none (provider signature unmet) |
    | `GET /<id>/outcome` | 404 | none (no call record before execution) |
@@ -663,6 +672,10 @@ guard written narrower than its property:
    its state effect is currently non-empty and this row is red until #528 and
    the H6 gap close. A red row is the correct output — narrowing the
    enumeration to make it green is the failure mode.
+
+   *Update (#1104, #1116):* the review POST no longer mints a consent record
+   on a write-scoped step-up. For form-fill it answers 401 to that token; for
+   every other kind it answers 200 and records no approval.
 
    A blanket "assert the refusal" cannot be written against this route set:
    `propose` returns 201 by design. Instructed literally it yields a
