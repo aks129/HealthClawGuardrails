@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from r6 import terminology
 from r6.labs.interpret import LOINC_RANGES
-from r6.safe_read import as_dict, codes, is_number
+from r6.safe_read import as_dict, codes, codings, is_number
 from r6.voice import PATIENT, SAMPLE
 
 
@@ -139,7 +139,7 @@ _is_absence = terminology.is_absence_coding
 
 
 def _names_an_absence(concept: dict) -> bool:
-    return any(_is_absence(c) for c in concept.get("coding") or [])
+    return any(_is_absence(c) for c in codings(concept))
 
 
 def _only_absences(resource: dict) -> bool:
@@ -168,11 +168,10 @@ def _concept_label(concept, lookup=None) -> str | None:
         return None
     if _names_an_absence(concept):
         return None
-    for coding in concept.get("coding") or []:
-        if isinstance(coding, dict):
-            label = lookup(coding.get("system"), coding.get("code"))
-            if label:
-                return label
+    for coding in codings(concept):
+        label = lookup(coding.get("system"), coding.get("code"))
+        if label:
+            return label
     return None
 
 
@@ -180,9 +179,7 @@ def _has_code(concept) -> bool:
     """A coding was recorded: a code, or the system redaction leaves when
     it drops a malformed code (#957). That entry reads "Recorded, name
     unavailable", never "Unknown", which read like a mystery illness."""
-    return isinstance(concept, dict) and any(
-        isinstance(c, dict) and (c.get("code") or c.get("system"))
-        for c in concept.get("coding") or [])
+    return any(c.get("code") or c.get("system") for c in codings(concept))
 
 
 def _code_text(resource: dict, lookup=None) -> str:
@@ -582,6 +579,8 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
     return out
 
 
+#: "unknown" is a status FHIR defines, not one we cannot read. It means the
+#: source does not know either, and for now it still reads as current (#1293).
 _ACTIVE_MED_STATUSES = {"active", "intended", "unknown"}
 #: The MedicationRequest statuses (R4 to R6) that say an order is not current.
 _PAST_MED_STATUSES = {"on-hold", "ended", "stopped", "completed", "cancelled",
@@ -591,9 +590,9 @@ _PAST_MED_STATUSES = {"on-hold", "ended", "stopped", "completed", "cancelled",
 def build_medications(medication_requests: list[dict]) -> list[BriefField]:
     """Current medication list from MedicationRequest resources.
 
-    Left off: an order the record says is not current. Ingest does not check
-    either field read here, so one we cannot read keeps its row, with a note
-    in place of a claim that the medicine is current.
+    Left off: an order the record says is not current. Ingest checks neither
+    `status` nor `doNotPerform`, so an order where we cannot read one keeps
+    its row, with a note in place of a claim that the medicine is current.
     """
     out = []
     for m in medication_requests:

@@ -93,6 +93,14 @@ def test_a_malformed_medicine_reference_does_not_raise(reference):
     assert value == DOSE_NOT_LISTED
 
 
+@pytest.mark.parametrize("coding", [5, True, "x", {"code": "7980"}, [5]])
+def test_a_malformed_coding_does_not_raise(coding):
+    [(label, value)] = _rows(
+        _order(medicationCodeableConcept={"coding": coding}))
+    assert label.startswith("A medicine is listed, but we can't show")
+    assert value == DOSE_NOT_LISTED
+
+
 @pytest.mark.parametrize("fields", [
     {}, {"status": ["active"]}, {"doNotPerform": True}])
 def test_no_row_repeats_the_feeds_own_words(fields):
@@ -101,7 +109,9 @@ def test_no_row_repeats_the_feeds_own_words(fields):
     order = _order(medicationReference={"display": planted},
                    medicationCodeableConcept={"text": planted, "coding": [
                        {"code": "local-1", "display": planted}]}, **fields)
-    assert planted not in str(_rows(order))
+    rows = _rows(order)
+    assert len(rows) == 1
+    assert planted not in str(rows)
 
 
 def test_ingest_stores_the_odd_records_and_the_brief_still_answers(
@@ -117,6 +127,7 @@ def test_ingest_stores_the_odd_records_and_the_brief_still_answers(
         _order(id="not-to-use", doNotPerform=True),
         _order(id="bad-ref", medicationReference=planted,
                medicationCodeableConcept=None),
+        _order(id="bad-coding", medicationCodeableConcept={"coding": 5}),
         _order(id="good"),
     ]
     r = client.post(
