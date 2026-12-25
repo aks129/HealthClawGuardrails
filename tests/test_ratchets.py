@@ -537,7 +537,10 @@ def test_no_resource_query_file_ignores_soft_delete():
 #: 3744 -> 3747 (FHI-60): purge and Fasten revoke log the exception class
 #: instead of a traceback, and connect-diagnostic logs Fasten's request id
 #: under the security ruling (r6/log_safety.py vendor_request_id).
-_GOD_MODULE_LINES = 3747
+#: 3747 -> 3764 (#1171): PUT, $ingest-context and /internal/ingest-bundle each
+#: refuse a write to a completed form's records. Only the calls are here; the
+#: rule is in r6/actions/rails/form_fill.py, the refusal in r6/record_lock.py.
+_GOD_MODULE_LINES = 3764
 
 
 def test_the_god_module_only_shrinks():
