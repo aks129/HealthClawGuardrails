@@ -414,7 +414,7 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                 msg_lines.append('Try `/summary`, `/conditions`, `/curatr`, or `/dashboard`.')
                 if not download_links:   # an empty export (routes.py)
                     msg_lines = ['*Import finished*',
-                                 'Your portal sent no records this time.']
+                                 'Your health system sent no records this time.']
                 notify_tenant(tenant_id, '\n'.join(msg_lines))
             except Exception as notify_exc:  # pragma: no cover - defensive
                 logger.warning('Fasten notify push failed: %s',

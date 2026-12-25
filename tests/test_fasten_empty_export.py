@@ -163,6 +163,25 @@ def test_links_that_come_later_for_the_same_export_are_imported(client, runs):
     assert runs == [[], ["https://export.invalid/x.jsonl"]]
 
 
+def test_a_link_in_the_deprecated_field_is_still_a_link(client, runs):
+    """MUTATION: call an event empty without looking at `download_link`."""
+    _job(status="pending",
+         download_links_json=json.dumps(["https://export.invalid/old"]))
+    _deliver(client, download_links=[],
+             download_link="https://export.invalid/new")
+    assert _jobs() == [(TASK, "pending", 0, None)]
+    assert runs == [["https://export.invalid/new"]]
+
+
+def test_a_stopped_empty_import_finishes_on_retry(client, runs):
+    """MUTATION: refuse a retry whose stored list of links is empty."""
+    _job(status="downloading", download_links_json="[]")
+    assert client.post(f"/fasten/jobs/{TASK}/retry", headers={
+        "X-Tenant-Id": TENANT,
+        "X-Step-Up-Token": generate_step_up_token(TENANT)}).status_code == 202
+    assert _jobs() == EMPTY
+
+
 @pytest.mark.parametrize("fields", [
     {"download_links": ...}, {"download_links": {}}, {"download_links": ""},
     {"download_links": [{}]}, {"download_links": [{"url": ""}]},
@@ -171,9 +190,12 @@ def test_links_that_come_later_for_the_same_export_are_imported(client, runs):
     {"download_links": [], "org_connection_id": ...},
     {"download_links": [], "org_connection_id": "oc-unknown"},
     {"download_links": [], "stats": DOCUMENTED_STATS},
+    {"download_links": [], "stats": {
+        "total_by_resource_type":
+            DOCUMENTED_STATS["total_by_resource_type"]}},
 ], ids=["no-field", "object", "text", "entry-without-url", "blank-url",
         "no-task", "task-not-text", "no-connection", "unknown-connection",
-        "total-says-records"])
+        "stats-count-records", "types-count-records"])
 def test_a_malformed_event_records_nothing(client, runs, fields):
     """MUTATION: treat any event without a usable link as empty."""
     assert _deliver(client, **fields) == 200
@@ -219,4 +241,4 @@ def test_a_linked_chat_is_not_told_that_records_came(
                         lambda tenant, text: sent.append((tenant, text)))
     _deliver(client, download_links=[])
     assert sent == [(TENANT, "*Import finished*\n"
-                             "Your portal sent no records this time.")]
+                             "Your health system sent no records this time.")]

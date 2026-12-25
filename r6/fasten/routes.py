@@ -133,9 +133,10 @@ def _handle_export_success(payload: dict) -> None:
         if (d.get('url') if isinstance(d, dict) else d)
     ]
 
-    empty = _is_empty_export(payload)
+    empty = not raw_links and _is_empty_export(payload)
     if not task_id or not org_connection_id or not (download_links or empty):
-        logger.warning('Fasten export_success: missing required fields')
+        logger.warning(
+            'Fasten export_success: missing or unusable required fields')
         return
 
     conn = FastenConnection.query.filter_by(
@@ -165,19 +166,19 @@ def _handle_export_success(payload: dict) -> None:
         db.session.commit()
         return
 
-    # Idempotency with recovery: skip only a COMPLETED job. A job stranded in
-    # a non-terminal state (a redeploy/crash killed the daemon thread) or a
-    # failed one is reset and re-run — otherwise the records are stuck forever.
+    # Idempotency with recovery. An event with links skips a COMPLETED job,
+    # unless that job was an empty export ('[]'): then the links still run. A
+    # job stranded in a non-terminal state (a redeploy/crash killed the daemon
+    # thread) or a failed one is reset and re-run — otherwise the records are
+    # stuck forever. An empty event finishes only a pending job with no stored
+    # links (the boot reaper leaves those), and no other existing job.
     existing = FastenJob.query.filter_by(task_id=task_id).first()
     if existing:
         if empty and not (existing.status == 'pending'
                           and not existing.download_links_json):
-            # Only a job still waiting for its links is finished by an empty
-            # delivery. One that had links, or failed, keeps what it says.
             logger.info('Fasten: empty delivery for job %s in state %s — '
                         'skipping', task_id, existing.status)
             return
-        # '[]' is an export that was empty: links that come later still run.
         if existing.status == 'complete' and existing.download_links_json != '[]':
             logger.info('Fasten: job %s complete — skipping (idempotent)', task_id)
             return
@@ -218,11 +219,11 @@ def _is_empty_export(payload: dict) -> bool:
     export runs the ordinary ingest with no links and finishes with zero
     records. `download_links` must be there, as [] or null: a missing or
     unreadable field may be a changed payload, and reading that as "no
-    records" would be false. So would a total that counts some:
-    `stats.total_resources` is in Fasten's documented example of this event
+    records" would be false. So would `stats` that count some: both fields
+    read here are in Fasten's documented example of this event
     (https://docs.connect.fastenhealth.com/webhooks/events, read 2026-12-25).
     """
-    if 'download_links' not in payload or payload.get('download_link'):
+    if 'download_links' not in payload:
         return False
     if payload['download_links'] not in ([], None):
         return False
@@ -230,7 +231,15 @@ def _is_empty_export(payload: dict) -> bool:
                for k in ('task_id', 'org_connection_id')):
         return False
     stats = payload.get('stats')
-    return not (isinstance(stats, dict) and stats.get('total_resources'))
+    if not isinstance(stats, dict):
+        return True
+    by_type = stats.get('total_by_resource_type')
+    if stats.get('total_resources') or (
+            isinstance(by_type, dict) and any(by_type.values())):
+        logger.warning('Fasten export_success: no links, but stats count '
+                       'records')
+        return False
+    return True
 
 
 def _launch_ingest(job_id, download_links, tenant_id, task_id):
@@ -251,7 +260,8 @@ def retry_job(task_id):
 
     Recovery hatch for jobs stuck by a redeploy/crash mid-ingest, or failed
     ones. Tenant-scoped; refuses completed jobs (409) and jobs without stored
-    links (409, cannot recover without the signed URLs).
+    links (409, cannot recover without the signed URLs). A stranded empty
+    export ('[]') has no URLs to need, so it runs and finishes.
 
     A retry writes a full ingest into the tenant, so it needs what any other
     write needs: a step-up token bound to that tenant (#912). The grant is
