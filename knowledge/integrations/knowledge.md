@@ -71,10 +71,10 @@ if gunicorn worker dies mid-download, job stays in `downloading` status. Accepta
 for v1 — retry by re-triggering the Fasten export API.
 
 **Downloaded whole, then stored:** `httpx.stream()` with `iter_lines()` copies a
-30MB–3GB export into a temporary file (in memory up to 32 MB), so a reused
+30MB–3GB export into a temporary file (in memory up to `_EXPORT_IN_MEMORY`), so a reused
 Patient id is found before any record is stored (#1321). It needs a disk-backed
 temporary directory with room for the export. An export over `_EXPORT_MAX_BYTES`
-is refused whole, and so is any import while less than that is free. Progress is committed every `_PROGRESS_BATCH` resources.
+is refused whole, and so is any import with links while less than that is free. Progress is committed every `_PROGRESS_BATCH` resources.
 
 **Curatr scan opt-in:** `FASTEN_CURATR_SCAN=true` triggers quality evaluation
 on ingested Condition, AllergyIntolerance, MedicationRequest, Immunization,

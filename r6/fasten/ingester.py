@@ -9,7 +9,7 @@ Design:
   into a temporary file, so the whole export is checked before any is stored.
   Past _EXPORT_IN_MEMORY that needs a disk-backed TMPDIR with room for it.
   An export over _EXPORT_MAX_BYTES is refused, and none of it is stored. So
-  is any import when that much space is not free
+  is one with links when that much space is not free.
 - Runs in a daemon thread so the webhook handler returns 200 immediately
 - Commits progress every _PROGRESS_BATCH resources (avoids long DB locks)
 - Skips unsupported resource types gracefully (no crash, counted per type
@@ -356,7 +356,7 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
             logger.info('Fasten: streaming download for job %s; temporary '
                         'directory %s, %d MB free', task_id, folder,
                         free // 1024 ** 2)
-            if free < _EXPORT_MAX_BYTES:
+            if download_links and free < _EXPORT_MAX_BYTES:
                 raise ExportRefused(NO_ROOM_CODE, NO_ROOM_MESSAGE)
             # An unnamed file, gone when it is closed, and on disk only past
             # _EXPORT_IN_MEMORY: exports run to gigabytes.

@@ -609,6 +609,21 @@ def test_an_import_without_room_for_the_largest_export_is_refused(
         'job=one-job reason=no_room_for_export kept=0']
 
 
+def test_an_empty_export_needs_no_room(client, tenant_id, monkeypatch, told):
+    """MUTATION: look at the space without links -> red. It has no file."""
+    monkeypatch.setattr(ingester.shutil, 'disk_usage',
+                        lambda _path: shutil._ntuple_diskusage(0, 0, 0))
+    job = FastenJob(task_id='empty', org_connection_id='conn-1',
+                    tenant_id=tenant_id, status='pending')
+    db.session.add(job)
+    db.session.commit()
+    job_id = job.id
+    ingester.stream_ingest(client.application, job_id, [], tenant_id)
+    db.session.expire_all()
+    assert db.session.get(FastenJob, job_id).status == 'complete'
+    assert ['No records came through' in message for message in told] == [True]
+
+
 def test_a_database_error_still_ends_the_job(client, tenant_id, monkeypatch):
     """MUTATION: do not roll back first -> red, the job stays unfinished."""
     from sqlalchemy.exc import IntegrityError
