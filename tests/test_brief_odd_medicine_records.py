@@ -502,7 +502,8 @@ def test_an_older_blood_pressure_we_cannot_read_takes_nothing_down(odd):
            "code": {"coding": [{"system": "http://loinc.org",
                                 "code": "85354-9"}]}}
     rows = build_labs(labs + [old])
-    assert [r.source_id for r in rows] == [f"l{i}" for i in range(9, -1, -1)]
+    assert [r.source_id for r in rows] == [
+        f"l{i}" for i in range(9, -1, -1)] + [""]
     # With a place free it says so. MUTATION: skip the odd part -> red.
     [row] = build_labs([old])
     assert (row.label, row.value) == (

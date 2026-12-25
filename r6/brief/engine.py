@@ -142,7 +142,7 @@ NOT_TO_USE_UNNAMED = "a medicine we can't name"
 #: never shown (#877), or sent empty. Only a lab with no value element, or a
 #: null one, is left off.
 RESULT_ON_FILE = "Result on file \u2014 see your record"
-#: A malformed coded result or `component`. The row stays, named by its own
+#: A malformed number, coded result or `component`. The row stays, named by its own
 #: code: a lab that vanished would look not done.
 RESULT_UNREADABLE = "We couldn't read this result"
 #: A lab or a visit that failed while we read it. It keeps a row that says
@@ -326,6 +326,15 @@ def _number(value) -> str | None:
     return str(int(value)) if float(value).is_integer() else f"{value:g}"
 
 
+def _odd_number(vq) -> bool:
+    """True when a `valueQuantity` is there and we cannot read its number.
+    One with no number at all says nothing, so it is not odd."""
+    if vq is None:
+        return False
+    return not isinstance(vq, dict) or (
+        vq.get("value") is not None and _number(vq["value"]) is None)
+
+
 def _unit(vq: dict, analyte_codes) -> str | None:
     """The unit the reading stated, as the brief shows it, or None when it
     stated one the brief does not recognise (#884 QA F1).
@@ -357,14 +366,15 @@ def _obs_value(obs: dict) -> str:
     """Human-readable value + unit from an Observation: a finite number and
     the unit it stated; RESULT_ON_FILE for a number in a unit the brief does
     not recognise or a coded value with no code; RESULT_UNREADABLE for a
-    malformed coded value or `component`; or "" when there is no value (the
+    malformed number, coded value or `component`; or "" when there is no value (the
     caller drops the row).
     """
     if "valueQuantity" in obs:
         vq = as_dict(obs["valueQuantity"])
         value = _number(vq.get("value"))
         if value is None:
-            return ""
+            return (RESULT_UNREADABLE if _odd_number(obs["valueQuantity"])
+                    else "")
         unit = _unit(vq, codes(obs.get("code")))
         if unit is None:
             return RESULT_ON_FILE
@@ -401,9 +411,10 @@ def _blood_pressure(obs: dict) -> str:
     """"120/80 mmHg" from a panel's components (#884 G7: the row showed a
     date and no numbers), RESULT_ON_FILE when a reading is in a unit the
     brief does not recognise, RESULT_UNREADABLE when `component` is not a
-    list of components, or ""."""
+    list of components or a number in it is malformed, or ""."""
     values = {}
     unit = ""
+    odd = False
     components = obs.get("component")
     if components is not None and not (isinstance(components, list) and all(
             isinstance(c, dict) for c in components)):
@@ -413,6 +424,7 @@ def _blood_pressure(obs: dict) -> str:
         vq = as_dict(comp.get("valueQuantity"))
         value = _number(vq.get("value"))
         if value is None:
+            odd = odd or _odd_number(comp.get("valueQuantity"))
             continue
         for key in (_SYSTOLIC, _DIASTOLIC):
             if key in comp_codes:
@@ -423,7 +435,7 @@ def _blood_pressure(obs: dict) -> str:
                 values[key] = value
                 unit = unit or comp_unit
     if _SYSTOLIC not in values or _DIASTOLIC not in values:
-        return ""
+        return RESULT_UNREADABLE if odd else ""
     return f"{values[_SYSTOLIC]}/{values[_DIASTOLIC]} {unit}".strip()
 
 
@@ -781,10 +793,10 @@ def build_labs(observations: list[dict],
 
     A result we can name and show takes a place before one we cannot, however
     much older it is; the ten then read newest first. Vitals can take a place
-    but are not counted in the last row, which is about labs. A lab with no
-    value element, or a null one, is left off; an empty or unreadable coded
-    value, or an unreadable `component`, keeps its row. `voice` words the rows
-    about the sample person on made-up records."""
+    but are not counted in the last row, which is about labs, unless we could
+    not read them. A lab with no value element, or a null one, is left off; an
+    empty coded value, or a result we cannot read, keeps its row. `voice`
+    words the rows about the sample person on made-up records."""
 
     def _sort_key(obs: dict) -> str:
         return _day(
@@ -836,7 +848,9 @@ def build_labs(observations: list[dict],
             source_type="Observation",
             source_id=obs.get("id", ""),
         ))
-    more = sum(_is_lab(obs) for _, obs, _, _ in found[_MAX_LABS:])
+    # One we could not read is counted whatever it is: it must not vanish.
+    more = sum(value in (RECORD_UNREADABLE, RESULT_UNREADABLE) or _is_lab(obs)
+               for _, obs, _, value in found[_MAX_LABS:])
     if more:
         out.append(BriefField(
             label=MORE_RESULTS_NAME,

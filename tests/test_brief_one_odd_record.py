@@ -169,11 +169,43 @@ def test_no_result_and_a_bad_date_is_left_off_and_not_counted(fields):
     assert len(build_labs(full + [odd])) == 10
 
 
-def test_a_vital_we_cannot_read_is_not_counted_as_a_lab():
-    """MUTATION: count every record we could not read -> red."""
+@pytest.mark.parametrize("fields", [
+    {"effectiveDateTime": 5}, {"valueQuantity": 5},
+    {"valueQuantity": {"value": "72"}}])
+@pytest.mark.parametrize("code", ["8867-4", "4548-4"])
+def test_a_result_we_cannot_read_never_vanishes_behind_ten_others(
+        code, fields):
+    """A vital sign too, though one we can read is not counted. MUTATION:
+    count labs only -> red."""
     full = [_lab(id=f"l{i}") for i in range(10)]
-    pulse = _lab(id="odd", effectiveDateTime=5, code=_coded(_LOINC, "8867-4"))
-    assert len(build_labs(full + [pulse])) == 10
+    pulse = _lab(id="odd", code=_coded(_LOINC, code), **fields)
+    rows = build_labs(full + [pulse])
+    assert [r.source_id for r in rows] == [f"l{i}" for i in range(10)] + [""]
+    assert rows[10].value.startswith("1 more on file")
+    fine = _lab(id="fine", code=_coded(_LOINC, "8867-4"),
+                effectiveDateTime="2020-01-01")
+    assert len(build_labs(full + [fine])) == 10
+
+
+@pytest.mark.parametrize("vq,row", [
+    (5, True), ("6.1", True), ([], True), (True, True),
+    ({"value": "6.1", "unit": "%"}, True), ({"value": True}, True),
+    ({"value": 10 ** 400}, True), ({"value": [6.1]}, True),
+    (None, False), ({}, False), ({"unit": "%"}, False),
+    ({"value": None}, False)])
+def test_a_number_we_cannot_read_says_so_and_no_number_is_left_off(vq, row):
+    """A lab that vanished would look not done. MUTATION: leave off a number
+    we cannot read -> red."""
+    want = [("odd", "We couldn't read this result (Jan 1, 2026)")] * row
+    assert [(r.source_id, r.value) for r in build_labs(
+        [_lab(id="odd", valueQuantity=vq)])] == want
+    panel = {"resourceType": "Observation", "id": "odd",
+             "effectiveDateTime": "2026-01-01",
+             "code": _coded(_LOINC, "85354-9"), "component": [
+                 {"code": _coded(_LOINC, "8480-6"), "valueQuantity": vq},
+                 {"code": _coded(_LOINC, "8462-4"),
+                  "valueQuantity": {"value": 80, "unit": "mm[Hg]"}}]}
+    assert [(r.source_id, r.value) for r in build_labs([panel])] == want
 
 
 def _fails_on(monkeypatch, name, exc):

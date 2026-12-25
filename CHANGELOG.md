@@ -28,6 +28,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   before, it caused a 500 or was left out. One with no clinical status at all
   is still left out (#1306). A malformed onset falls back to the recorded
   date.
+- Visit brief: a lab or a blood pressure whose number is malformed says we
+  couldn't read the result. Before, it was left off without a word.
 - Visit brief: a lab result sent only as words reads "Result on file". A
   result that can be shown now takes one of the ten places before one that
   cannot, and a last row says how many more labs are on file.
