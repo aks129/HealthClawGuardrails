@@ -72,10 +72,13 @@ def test_two_portals_with_the_same_person_are_read_together(
     (_name("O'Brien-Lee", ["José"]), _name("OBRIEN LEE", ["JOSE"])),
     (_name("Testerly", ["Avery", "Quinn"]), _name("Testerly", ["Avery", "Q."])),
     (_name("Testerly", ["Avery", "Quinn"]), _name("Testerly", ["Avery"])),
+    (_name("Testerly", ["Avery", "Quinn", "Lee"]),
+     _name("Testerly", ["Avery", "Q", "L"])),
     (_name(), _name(use="usual")),
 ])
 def test_two_spellings_of_one_name_agree(app, client, tenant_id,
                                          tenant_headers, first, second):
+    """MUTATION: compare middle names without allowing an initial -> red."""
     _store(app, tenant_id, _patient("a", first), _patient("b", second))
     assert _gaps(client, tenant_headers)[0]["state"] == "same-person"
 
@@ -91,6 +94,8 @@ OTHER = {
     "twin": _patient("b", _name(given=["Blake"])),
     "twin told apart by the middle name":
         _patient("b", _name(given=["Avery", "Beth"])),
+    "twin whose middle name starts with the other's":
+        _patient("b", _name(given=["Avery", "Anna"])),
     "twin with both names in one string":
         _patient("b", _name(given=["Avery Beth"])),
     "twin of the other sex": _patient("b", gender="male"),
@@ -123,12 +128,15 @@ def test_anything_missing_or_different_stays_ambiguous(
 
 @pytest.mark.parametrize("fields", [
     {"birthDate": None}, {"birthDate": "1970"}, {"birthDate": "1970-05"},
-    {"birthDate": "1970-13-45"}, {"gender": "unknown"}, {"gender": None},
+    {"birthDate": "1970-13-45"}, {"birthDate": "19700501"},
+    {"birthDate": "1970-W18-5"}, {"birthDate": "1970-05-01T00:00:00Z"}, {"gender": "unknown"}, {"gender": None},
     {"name": []}, {"name": None}, {"name": [_name(family=None)]},
     {"name": [_name(given=[])]}])
 def test_two_rows_missing_the_same_field_do_not_agree(
         app, client, tenant_id, tenant_headers, fields):
-    """Two blanks are equal and prove nothing."""
+    """Two blanks are equal and prove nothing, nor does a date we cannot read
+    as a day. MUTATION: drop the birth date pattern, or the calendar check
+    -> red."""
     _store(app, tenant_id, *({**_patient(p), **fields} for p in "ab"))
     assert _gaps(client, tenant_headers)[0]["state"] == "ambiguous-patient"
 

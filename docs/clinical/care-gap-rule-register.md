@@ -216,8 +216,9 @@ what a verdict above means.
   type read here except `Immunization`, which names its patient in `patient`
   (#880). Relative, absolute and `urn:uuid:` references all resolve (#867).
 - A record that names **nobody** (neither `subject` nor `patient`) counts as
-  the patient's when the tenant holds exactly one Patient, and as nobody's
-  otherwise (#878). This is a disclosed policy, not a finding: on a
+  the patient's when the tenant holds exactly one Patient, or when all its
+  Patient rows are read as one person (below), and as nobody's otherwise
+  (#878). This is a disclosed policy, not a finding: on a
   one-Patient tenant, a record with no patient reference closes that
   patient's gap.
 - **`Immunization` is the exception: one with no `patient` is nobody's**, on
@@ -227,7 +228,8 @@ what a verdict above means.
 - **Several Patient rows are read as one person** — **awaiting clinician
   initial** — only when the caller named no subject and every row agrees on
   full birth date, sex, last name and first given name, with no conflicting
-  middle names. Then a record that names any of those rows, or nobody, counts.
+  middle names (an initial agrees with the name it starts). Two people who
+  agree on all of that would be read as one. Then a record that names any of those rows, or nobody, counts.
   Otherwise no rule is evaluated and the patient is told why.
 - A record carrying the reference its type does not use (an `Immunization`
   with a `subject`), or a reference of the wrong shape, is unreadable and

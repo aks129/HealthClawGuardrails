@@ -181,16 +181,16 @@ def subject_field(resource_type):
     return _SUBJECT_FIELD.get(resource_type, "subject")
 
 
-def subject_match(res, patient_id, sole_id, field="subject"):
+def subject_match(res, patient_id, unnamed_is_theirs, field="subject"):
     """True when `res` is this patient's, False when it is not, and None when
     its subject cannot be read at all (malformed, #869).
 
     `field` is where this resource type names its patient (`subject_field`).
 
-    A resource that names nobody belongs to the tenant's one Patient when the
-    tenant has exactly one and it is the one asked about: a single-patient
-    record set is that person's. With two or more it belongs to nobody we
-    can name, and is left out rather than guessed. "Names nobody" means
+    A resource that names nobody is this patient's only when the caller says
+    `unnamed_is_theirs`: the tenant's one Patient is the one asked about, or
+    every Patient row in it matches as one person. Otherwise it belongs to
+    nobody we can name, and is left out rather than guessed. "Names nobody" means
     neither `subject` nor `patient` is present. A resource carrying the field
     its type does not use, an Immunization with a `subject`, names somebody
     we do not read, and is unreadable rather than the sole Patient's (#880).
@@ -200,7 +200,7 @@ def subject_match(res, patient_id, sole_id, field="subject"):
     if subject is None:
         if any(res.get(f) is not None for f in _REFERENCE_FIELDS):
             return None
-        return sole_id is not None and sole_id == patient_id
+        return unnamed_is_theirs
     if not isinstance(subject, dict):
         return None
     ref = subject.get("reference")
@@ -230,11 +230,9 @@ def subject_rows(resource_type, subject, tenant_id, limit=None,
     exact-string comparison rather than to nothing.
     """
     patient_id = referenced_patient_id(subject)
-    sole_id = (sole_patient_id(tenant_id)
-               if patient_id and resource_type not in _PATIENT_REQUIRED
-               else None)
-    if patient_ids and resource_type not in _PATIENT_REQUIRED:
-        sole_id = patient_id
+    unnamed_is_theirs = bool(
+        patient_id and resource_type not in _PATIENT_REQUIRED
+        and (patient_ids or sole_patient_id(tenant_id) == patient_id))
     field = subject_field(resource_type)
     query = R6Resource.query.filter_by(
         resource_type=resource_type, tenant_id=tenant_id, is_deleted=False)
@@ -248,9 +246,9 @@ def subject_rows(resource_type, subject, tenant_id, limit=None,
             ref = res.get(field)
             match = isinstance(ref, dict) and ref.get("reference") == subject
         else:
-            match = subject_match(res, patient_id, sole_id, field)
+            match = subject_match(res, patient_id, unnamed_is_theirs, field)
             if match is False and patient_ids:
-                match = any(subject_match(res, pid, None, field)
+                match = any(subject_match(res, pid, False, field)
                             for pid in patient_ids)
         if match is None:
             unreadable += 1
