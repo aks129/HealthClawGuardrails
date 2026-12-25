@@ -29,6 +29,9 @@ from r6.audit import add_audit_event
 from r6.fasten.models import connection_revoked, tenant_closed
 from r6.log_safety import loggable_id
 from r6.models import RECORD_SOURCES, R6Resource
+from r6.patient_identity import (REFUSED_CODE, REFUSED_MESSAGE,
+                                 ReusedPatientId, refuse_reused_id,
+                                 refuse_reused_ids)
 
 logger = logging.getLogger(__name__)
 
@@ -239,6 +242,49 @@ def _stopped_by_disconnect(job_id: int, task_id: str, tenant_id: str,
     return True
 
 
+def _open_export(url: str):
+    """Open one export link for streaming.
+
+    Fasten's download endpoint requires Basic auth (it 302s to a signed URL;
+    httpx drops the auth header on cross-host redirects, so the signed hop
+    stays clean).
+    """
+    auth = None
+    pub = os.environ.get('FASTEN_PUBLIC_KEY', '').strip()
+    priv = os.environ.get('FASTEN_PRIVATE_KEY', '').strip()
+    if pub and priv and _is_fasten_download_host(url):
+        auth = (pub, priv)
+    return httpx.stream('GET', url, timeout=_DOWNLOAD_TIMEOUT,
+                        follow_redirects=True, auth=auth)
+
+
+def _export_patients(download_links: list):
+    """Each Patient in the export, one at a time, storing nothing."""
+    for url in download_links:
+        with _open_export(url) as resp:
+            resp.raise_for_status()
+            for line in resp.iter_lines():
+                if '"Patient"' not in line:
+                    continue
+                try:
+                    yield json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # counted as failed when the import reads it
+
+
+def _refuse_reused_patient_in(download_links: list, tenant_id: str) -> None:
+    """Read the export once for its Patients before storing any of it (#1321).
+
+    The import commits as it goes and a Patient may be its last line, so the
+    check at the write alone would leave the earlier records behind. A tenant
+    with no Patient has nothing to clash with and skips the second download.
+    """
+    if R6Resource.query.filter_by(tenant_id=tenant_id,
+                                  resource_type='Patient').first() is None:
+        return
+    refuse_reused_ids(tenant_id, _export_patients(download_links), 'fasten')
+
+
 def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> None:
     """
     Background worker: stream-download NDJSON export files and ingest FHIR resources.
@@ -274,20 +320,10 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
         curatr_eligible_ids: list[tuple[str, str]] = []  # (resource_type, resource_id)
 
         try:
+            _refuse_reused_patient_in(download_links, tenant_id)
             for url in download_links:
                 logger.info('Fasten: streaming download for job %s', job.task_id)
-                # Fasten's download endpoint requires Basic auth (it 302s to
-                # a signed URL; httpx drops the auth header on cross-host
-                # redirects, so the signed hop stays clean).
-                _auth = None
-                _pub = os.environ.get('FASTEN_PUBLIC_KEY', '').strip()
-                _priv = os.environ.get('FASTEN_PRIVATE_KEY', '').strip()
-                if _pub and _priv and _is_fasten_download_host(url):
-                    _auth = (_pub, _priv)
-                with httpx.stream(
-                    'GET', url, timeout=_DOWNLOAD_TIMEOUT,
-                    follow_redirects=True, auth=_auth
-                ) as resp:
+                with _open_export(url) as resp:
                     resp.raise_for_status()
 
                     if _stopped_by_disconnect(job_id, task_id, tenant_id,
@@ -318,6 +354,8 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                                 skipped_types[safe_skipped_type(resource)] += 1
                         except json.JSONDecodeError:
                             failed += 1
+                        except ReusedPatientId:
+                            raise  # ends the import, not one line of it
                         except Exception as exc:
                             failed += 1
                             # CRITICAL: roll back the failed flush so the
@@ -417,6 +455,26 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                 logger.warning('Fasten notify push failed: %s',
                                type(notify_exc).__name__)
 
+        except ReusedPatientId:
+            db.session.rollback()
+            job.status = 'failed'
+            job.failure_reason = REFUSED_CODE
+            job.completed_at = datetime.now(timezone.utc)
+            add_audit_event(
+                event_type='fasten_import_refused',
+                agent_id='fasten-connect',
+                tenant_id=tenant_id,
+                outcome='failure',
+                detail=f'job={task_id} reason={REFUSED_CODE}',
+            )
+            db.session.commit()
+            logger.warning('Fasten job %s refused: %s', task_id, REFUSED_CODE)
+            try:
+                from r6.telegram_push import notify_tenant
+                notify_tenant(tenant_id, REFUSED_MESSAGE)
+            except Exception:  # pragma: no cover - defensive
+                pass
+
         except Exception as exc:
             job.status = 'failed'
             # Persist only a bounded category. Exception strings from HTTP and
@@ -458,7 +516,8 @@ def _ingest_one(resource: dict, tenant_id: str,
     types, ('forbidden', None) for a type excluded by `allowed_types`, or
     ('invalid_id', None) for a caller-supplied id outside the FHIR id shape
     or not a string (an int is coerced; a bool, float, list or object is not).
-    Raises on unexpected DB errors.
+    Raises on unexpected DB errors, and ReusedPatientId when a Patient would
+    overwrite someone else's (#1321); the caller then drops the whole import.
 
     `agent_id` and `detail` parameterize the audit event so a caller other
     than Fasten (e.g. the #227 direct-upload path) records honest provenance
@@ -513,6 +572,8 @@ def _ingest_one(resource: dict, tenant_id: str,
         tenant_id=tenant_id, resource_type=resource_type, id=resource_id
     ).first()
     if existing:
+        if resource_type == 'Patient':
+            refuse_reused_id(existing, resource, source)
         # Re-ingest of a row we already hold — including one that was
         # soft-deleted: a fresh import of the same (tenant, type, id)
         # revives it rather than colliding with the tombstone.

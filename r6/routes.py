@@ -52,6 +52,8 @@ from r6.access import (Scope, Tenant, TenantRejected, TenantSource,
                        tenant_from_request)
 from r6.stepup import generate_step_up_token
 from r6.oauth import register_oauth_routes
+from r6.patient_identity import (REFUSED_CODE, REFUSED_MESSAGE,
+                                 ReusedPatientId)
 from r6.read_auth import (
     authenticate_tenant_read,
     read_auth_enabled as _read_auth_enabled,
@@ -1103,6 +1105,14 @@ def ingest_context():
         return jsonify(result), 201
     except ValueError as e:
         return _operation_outcome('error', 'invalid', str(e)), 400
+    except ReusedPatientId:
+        db.session.rollback()
+        add_audit_event('create', 'Bundle', None,
+                        agent_id=request.headers.get('X-Agent-Id'),
+                        tenant_id=tenant_id, outcome='failure',
+                        detail=f'refused: {REFUSED_CODE}')
+        db.session.commit()
+        return _operation_outcome('error', 'conflict', REFUSED_MESSAGE), 409
     except Exception as exc:
         db.session.rollback()
         logger.error('Failed to ingest bundle: %s', type(exc).__name__)
@@ -2375,6 +2385,18 @@ def ingest_bundle():
                     agent_id='direct-upload',
                     detail='Ingested via patient direct upload',
                     allowed_types=_INGEST_BUNDLE_ALLOWED_TYPES, source='upload')
+        except ReusedPatientId:
+            # The one entry that refuses the whole upload (#1321): the other
+            # entries may be this second person's records.
+            db.session.rollback()
+            add_audit_event(
+                event_type='ingest_bundle', agent_id='direct-upload',
+                tenant_id=tenant_id, outcome='failure',
+                detail=(f'entries={len(entries_raw)} refused: {REFUSED_CODE} '
+                        f'correlation={correlation_id}'))
+            db.session.commit()
+            return jsonify({'error': REFUSED_CODE,
+                            'message': REFUSED_MESSAGE}), 409
         except Exception as exc:  # noqa: BLE001
             # NEVER return `str(exc)` — SQL driver messages can echo
             # statements and parameters that carry PHI. Log ONLY the

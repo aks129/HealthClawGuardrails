@@ -1,0 +1,358 @@
+"""An import never joins two people who share a Patient id (#1321).
+
+Rows are keyed by (tenant, type, id). A Patient id is only unique inside the
+system that issued it, so two sources can each hold a Patient "1". The second
+import used to overwrite the first person's Patient and leave both people's
+records pointing at it. Now the whole import is refused and nothing of it is
+stored. All people here are made up.
+"""
+import json
+import logging
+
+import pytest
+
+from models import db
+from r6.fasten import ingester
+from r6.fasten.models import FastenJob
+from r6.models import AuditEventRecord, ContextEnvelope, R6Resource
+from r6.patient_identity import (REFUSED_CODE, REFUSED_MESSAGE,
+                                 ReusedPatientId, same_person_refresh)
+
+SECRET = 'reused-id-secret'
+PID = '1'
+
+ANN = {'resourceType': 'Patient', 'id': PID, 'birthDate': '1950-03-04',
+       'gender': 'female', 'name': [{'family': 'Testa', 'given': ['Ann']}],
+       'address': [{'city': 'Oldtown'}]}
+BEN = {'resourceType': 'Patient', 'id': PID, 'birthDate': '1988-11-12',
+       'gender': 'male', 'name': [{'family': 'Sample', 'given': ['Ben']}]}
+
+
+def reading(rid, value=120):
+    return {'resourceType': 'Observation', 'id': rid, 'status': 'final',
+            'code': {'coding': [{'system': 'http://loinc.org',
+                                 'code': '8480-6'}]},
+            'subject': {'reference': f'Patient/{PID}'},
+            'valueQuantity': {'value': value}}
+
+
+def rows(tenant):
+    db.session.expire_all()
+    return {(r.resource_type, r.id): json.loads(r.resource_json)
+            for r in R6Resource.query.filter_by(tenant_id=tenant)}
+
+
+def audits(tenant):
+    return AuditEventRecord.query.filter_by(tenant_id=tenant).all()
+
+
+def store(tenant, *resources, source=None):
+    """Rows already on file, with the channel recorded or (None) unknown."""
+    for resource in resources:
+        db.session.add(R6Resource(
+            resource_type=resource['resourceType'], resource_id=resource['id'],
+            resource_json=json.dumps(resource), tenant_id=tenant,
+            source=source))
+    db.session.commit()
+
+
+# --- One way in per source. Each returns True when the import was refused. ---
+
+def by_file(client, tenant, resources, monkeypatch):
+    monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', SECRET)
+    r = client.post('/r6/fhir/internal/ingest-bundle',
+                    json={'bundle': {'resourceType': 'Bundle',
+                                     'type': 'collection',
+                                     'entry': [{'resource': x}
+                                               for x in resources]}},
+                    headers={'X-Tenant-Id': tenant,
+                             'X-Internal-Secret': SECRET})
+    if r.status_code == 200:
+        return False
+    assert r.status_code == 409
+    assert r.get_json() == {'error': REFUSED_CODE, 'message': REFUSED_MESSAGE}
+    return True
+
+
+class _Now:
+    """The connected-app import, run in the request instead of a thread."""
+    def __init__(self, target, args, daemon):
+        self.target, self.args = target, args
+
+    def start(self):
+        self.target(*self.args)
+
+
+def by_connected_app(client, tenant, resources, monkeypatch):
+    monkeypatch.setenv('SHC_WEBHOOK_SECRET', SECRET)
+    monkeypatch.setattr('r6.shc.routes.threading.Thread', _Now)
+    r = client.post('/shc/ingest',
+                    json={'resourceType': 'Bundle', 'type': 'transaction',
+                          'entry': [{'resource': x} for x in resources]},
+                    headers={'X-Tenant-Id': tenant,
+                             'Authorization': f'Bearer {SECRET}'})
+    if r.status_code == 200:
+        return False
+    assert r.status_code == 409, r.get_data(as_text=True)
+    assert r.get_json() == {'error': REFUSED_CODE, 'message': REFUSED_MESSAGE}
+    return True
+
+
+class _Export:
+    def __init__(self, resources):
+        self.lines = [json.dumps(x) for x in resources]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def raise_for_status(self):
+        pass
+
+    def iter_lines(self):
+        return iter(self.lines)
+
+
+def by_portal(client, tenant, resources, monkeypatch, task='job-1'):
+    monkeypatch.setattr(ingester.httpx, 'stream',
+                        lambda *a, **k: _Export(resources))
+    job = FastenJob(task_id=f'{tenant}-{task}-{len(rows(tenant))}',
+                    org_connection_id=f'conn-{task}', tenant_id=tenant,
+                    status='pending')
+    db.session.add(job)
+    db.session.commit()
+    job_id = job.id
+    ingester.stream_ingest(client.application, job_id,
+                           ['https://example.test/export'], tenant)
+    db.session.expire_all()
+    job = db.session.get(FastenJob, job_id)
+    if job.status == 'complete':
+        return False
+    assert (job.status, job.failure_reason) == ('failed', REFUSED_CODE)
+    return True
+
+
+def by_context(client, tenant, resources, monkeypatch):
+    from r6.stepup import generate_step_up_token
+    r = client.post('/r6/fhir/Bundle/$ingest-context',
+                    json={'resourceType': 'Bundle', 'type': 'transaction',
+                          'entry': [{'resource': x} for x in resources]},
+                    headers={'X-Tenant-Id': tenant, 'X-Step-Up-Token':
+                             generate_step_up_token(tenant)})
+    if r.status_code == 201:
+        return False
+    assert r.status_code == 409, r.get_data(as_text=True)
+    assert r.get_json()['issue'][0]['diagnostics'] == REFUSED_MESSAGE
+    return True
+
+
+WAYS = {'file': by_file, 'connected-app': by_connected_app,
+        'portal': by_portal, 'context': by_context}
+every_way = pytest.mark.parametrize('way', WAYS.values(), ids=WAYS)
+
+
+@every_way
+@pytest.mark.parametrize('patient_last', [False, True],
+                         ids=['patient-first', 'records-first'])
+def test_another_person_with_the_same_id_is_refused_whole(
+        client, tenant_id, monkeypatch, way, patient_last):
+    """More records than one commit batch, so an import that commits as it goes
+    would have kept some."""
+    store(tenant_id, ANN, reading('ann-bp'))
+    before = rows(tenant_id)
+    records = [reading(f'ben-{n}', 180) for n in range(25)]
+    resources = [*records, BEN] if patient_last else [BEN, *records]
+
+    assert way(client, tenant_id, resources, monkeypatch) is True
+
+    assert rows(tenant_id) == before
+    assert ContextEnvelope.query.filter_by(tenant_id=tenant_id).count() == 0
+
+
+@every_way
+def test_the_refusal_is_audited_without_health_details(
+        client, tenant_id, monkeypatch, caplog, way):
+    store(tenant_id, ANN)
+    with caplog.at_level(logging.DEBUG):
+        way(client, tenant_id, [BEN, reading('ben-bp')], monkeypatch)
+    failures = [a for a in audits(tenant_id) if a.outcome == 'failure']
+    assert len(failures) == 1
+    assert REFUSED_CODE in failures[0].detail
+    said = failures[0].detail + caplog.text + REFUSED_MESSAGE
+    for private in ('Testa', 'Ann', 'Sample', 'Ben', '1950', '1988'):
+        assert private not in said
+    assert [a for a in audits(tenant_id) if a.outcome == 'success'] == []
+
+
+@every_way
+@pytest.mark.parametrize('first,second', [(ANN, BEN), (BEN, ANN)],
+                         ids=['ann-then-ben', 'ben-then-ann'])
+def test_either_order_of_the_same_two_people(
+        client, tenant_id, monkeypatch, way, first, second):
+    assert way(client, tenant_id, [first, reading('a')], monkeypatch) is False
+    assert way(client, tenant_id, [second, reading('b')], monkeypatch) is True
+    assert rows(tenant_id) == {('Patient', PID): first,
+                               ('Observation', 'a'): reading('a')}
+
+
+@every_way
+def test_a_refresh_with_a_new_name_and_address_still_works(
+        client, tenant_id, monkeypatch, way):
+    moved = {**ANN, 'name': [{'family': 'Newname', 'given': ['Ann']}],
+             'address': [{'city': 'Newtown'}]}
+    assert way(client, tenant_id, [ANN, reading('a')], monkeypatch) is False
+    assert way(client, tenant_id, [reading('b'), moved], monkeypatch) is False
+    after = rows(tenant_id)
+    assert after[('Patient', PID)] == moved
+    assert ('Observation', 'a') in after and ('Observation', 'b') in after
+
+
+@every_way
+def test_a_row_from_before_the_source_was_kept_can_be_refreshed(
+        client, tenant_id, monkeypatch, way):
+    store(tenant_id, ANN)
+    assert way(client, tenant_id, [ANN, reading('a')], monkeypatch) is False
+    assert ('Observation', 'a') in rows(tenant_id)
+
+
+SOURCED = {'upload': by_file, 'connected-app': by_connected_app,
+           'fasten': by_portal}
+
+
+@pytest.mark.parametrize('second', SOURCED)
+@pytest.mark.parametrize('first', SOURCED)
+def test_each_pair_of_sources(client, tenant_id, monkeypatch, first, second):
+    """A different recorded source is refused even when the details match: ids
+    of its readings may clash as well. The same source is a refresh."""
+    assert SOURCED[first](client, tenant_id, [ANN], monkeypatch) is False
+    assert R6Resource.query.filter_by(
+        tenant_id=tenant_id).one().source == first
+    refused = SOURCED[second](client, tenant_id, [ANN, reading('a')],
+                              monkeypatch)
+    assert refused is (first != second)
+    assert (('Observation', 'a') in rows(tenant_id)) is (first == second)
+
+
+@every_way
+def test_two_people_with_one_id_inside_one_import(
+        client, tenant_id, monkeypatch, way):
+    assert way(client, tenant_id, [ANN, reading('a'), BEN],
+               monkeypatch) is True
+    assert rows(tenant_id) == {}
+
+
+@every_way
+def test_a_deleted_person_is_not_brought_back_as_someone_else(
+        client, tenant_id, monkeypatch, way):
+    """Their records can still be live, so the row is still theirs."""
+    store(tenant_id, ANN, reading('ann-bp'))
+    row = R6Resource.query.filter_by(tenant_id=tenant_id, id=PID).one()
+    row.is_deleted = True
+    db.session.commit()
+    assert way(client, tenant_id, [BEN], monkeypatch) is True
+    assert rows(tenant_id)[('Patient', PID)] == ANN
+
+
+@every_way
+def test_other_ids_and_other_tenants_are_untouched(
+        client, tenant_id, monkeypatch, way):
+    store('someone-elses-tenant', BEN)
+    store(tenant_id, {**BEN, 'id': '2'})
+    assert way(client, tenant_id, [ANN, reading('a')], monkeypatch) is False
+
+
+def test_an_export_that_meets_the_clash_midway_still_fails(
+        client, tenant_id, monkeypatch):
+    """The look ahead can be out of date: another import may store the Patient
+    in between. The write itself refuses too, and its open batch is dropped."""
+    store(tenant_id, ANN)
+    monkeypatch.setattr(ingester, '_refuse_reused_patient_in',
+                        lambda *a, **k: None)
+    assert by_portal(client, tenant_id, [reading('b'), BEN, reading('c')],
+                     monkeypatch) is True
+    assert rows(tenant_id) == {('Patient', PID): ANN}
+
+
+def test_a_connected_app_import_that_meets_the_clash_late(
+        client, tenant_id):
+    from r6.shc.routes import _ingest_bundle
+    store(tenant_id, ANN)
+    counts = _ingest_bundle(client.application, [reading('b'), BEN],
+                            tenant_id, 'smart', 'job1')
+    assert (counts['ingested'], counts['refused']) == (0, 2)
+    assert rows(tenant_id) == {('Patient', PID): ANN}
+    assert not [a for a in audits(tenant_id)
+                if a.event_type == 'shc_import_complete']
+
+
+# --- Who counts as the same person ------------------------------------------
+
+def person(birth=None, given='Ann', family='Testa', gender='female'):
+    out = {'resourceType': 'Patient', 'id': PID}
+    if birth:
+        out['birthDate'] = birth
+    if gender:
+        out['gender'] = gender
+    if given or family:
+        out['name'] = [{'given': [given] if given else [],
+                        **({'family': family} if family else {})}]
+    return out
+
+
+BARE = person(given=None, family=None, gender=None)
+
+
+@pytest.mark.parametrize('stored,incoming,known,unknown', [
+    # The same full birth date. A recorded source vouches for any new name;
+    # an unknown one needs part of the name to stay.
+    (person('1950-03-04'), person('1950-03-04', family='New'), True, True),
+    (person('1950-03-04'), person('1950-03-04', 'Zed', 'New'), True, False),
+    (person('1950-03-04'), person('1950-03-04', None, None), True, True),
+    (person('1950-03-04'), person('1950-03-04', gender='male'), True, True),
+    # A different one.
+    (person('1950-03-04'), person('1950-03-05'), False, False),
+    (person('1950'), person('1951-03-04'), False, False),
+    # A birth year only, or none, needs the full name and no other conflict.
+    (person('1950'), person('1950-03-04'), True, True),
+    (person('1950'), person('1950-03-04', family='New'), False, False),
+    (person('1950'), person('1950-03-04', given='Zed'), False, False),
+    (person(), person('1950-03-04'), True, True),
+    (person(), person(gender='male'), False, False),
+    (person(), person(given='Zed'), False, False),
+    # Details on one side only show nothing.
+    (BARE, person('1950-03-04'), False, False),
+    (person('1950-03-04'), BARE, False, False),
+    (person('1950-03-04', None, None), person(), False, False),
+    # Identical details are a refresh, even when there are few or none.
+    (person('1950', None, None), person('1950', None, None), True, True),
+    (BARE, dict(BARE), True, True),
+    # Spelling that is not a difference.
+    (person('1950'), person('1950', 'ANN', 'testa'), True, True),
+])
+def test_who_is_the_same_person(stored, incoming, known, unknown):
+    for a, b in ((stored, incoming), (incoming, stored)):
+        assert same_person_refresh(a, 'upload', b, 'upload') is known
+        assert same_person_refresh(a, None, b, 'upload') is unknown
+        assert same_person_refresh(a, 'upload', b, None) is unknown
+        assert same_person_refresh(a, 'fasten', b, 'upload') is False
+
+
+def test_a_name_kept_only_as_text_is_still_compared():
+    ann = {**BARE, 'name': [{'text': 'Ann Testa'}]}
+    assert same_person_refresh(ann, None, person(gender=None), None) is True
+    ben = {**BARE, 'name': [{'text': 'Ben Sample'}]}
+    assert same_person_refresh(ann, None, ben, None) is False
+
+
+@pytest.mark.parametrize('broken', [
+    {'name': 'Ann'}, {'name': [None, 3, {'given': 'Ann', 'family': 7}]},
+    {'birthDate': 1950}, {'gender': ['female']}])
+def test_a_badly_formed_patient_is_not_an_error(broken):
+    assert same_person_refresh(ANN, None, {**BARE, **broken}, None) is False
+
+
+def test_the_message_names_no_cause_we_cannot_know():
+    assert str(ReusedPatientId()) == REFUSED_MESSAGE
+    assert 'Nothing from this import was saved' in REFUSED_MESSAGE

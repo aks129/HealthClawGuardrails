@@ -1,0 +1,105 @@
+"""Is an incoming Patient the person already stored under that id? (#1321)
+
+A row is keyed by (tenant, type, id), and a Patient id is unique only inside
+the system that issued it. Small FHIR servers and hand-made files use ids like
+"1", so two people can arrive with the same one. Overwriting the first with
+the second leaves both people's readings pointing at one Patient, so an import
+that would do it is refused whole.
+
+The recorded channel (`R6Resource.source`) is unknown on older rows and is the
+same for two portals or two connected apps, so the people are compared too.
+The details are compared in memory only: never log, audit or return them.
+"""
+import json
+
+from r6.models import R6Resource
+
+REFUSED_CODE = 'patient_id_in_use'
+REFUSED_MESSAGE = (
+    'These records were not added. They use a patient number that other '
+    'records here already use, and we could not tell that both are about the '
+    'same person. Nothing from this import was saved.')
+
+
+class ReusedPatientId(Exception):
+    """The import must stop, and the caller must keep none of it."""
+
+    def __init__(self):
+        super().__init__(REFUSED_MESSAGE)
+
+
+def _words(value):
+    """Lower-case words of a string or a list of strings; else none."""
+    values = value if isinstance(value, list) else [value]
+    return frozenset(word for v in values if isinstance(v, str)
+                     for word in v.casefold().split())
+
+
+def _details(patient):
+    """(birth date, sex, given names, family names), '' or empty if absent."""
+    birth = patient.get('birthDate')
+    gender = patient.get('gender')
+    names = patient.get('name')
+    given, family = frozenset(), frozenset()
+    for name in names if isinstance(names, list) else []:
+        if not isinstance(name, dict):
+            continue
+        first, last = _words(name.get('given')), _words(name.get('family'))
+        if not first and not last:
+            # Only free text: any word of it may be either.
+            first = last = _words(name.get('text'))
+        given, family = given | first, family | last
+    return (birth if isinstance(birth, str) else '',
+            gender if isinstance(gender, str) and gender != 'unknown' else '',
+            given, family)
+
+
+def same_person_refresh(stored, stored_source, incoming, incoming_source):
+    """True when `incoming` may replace `stored` as a refresh of one person."""
+    if stored_source and incoming_source and stored_source != incoming_source:
+        return False
+    old, new = _details(stored), _details(incoming)
+    if old == new:
+        return True
+    old_birth, old_sex, old_given, old_family = old
+    new_birth, new_sex, new_given, new_family = new
+    # A year or a month agrees with a full date inside it.
+    if old_birth and new_birth and not (old_birth.startswith(new_birth)
+                                        or new_birth.startswith(old_birth)):
+        return False
+    if old_birth == new_birth and len(old_birth) == len('YYYY-MM-DD'):
+        # People change their name and sex on record, not their birth date.
+        old_name, new_name = old_given | old_family, new_given | new_family
+        return bool((stored_source and incoming_source)
+                    or not old_name or not new_name or old_name & new_name)
+    return bool(old_given & new_given and old_family & new_family
+                and not (old_sex and new_sex and old_sex != new_sex))
+
+
+def refuse_reused_id(row, incoming, source):
+    """Raise ReusedPatientId unless `incoming` refreshes the stored `row`.
+
+    A deleted row counts: that person's other records may still be live."""
+    if not same_person_refresh(json.loads(row.resource_json), row.source, incoming, source):
+        raise ReusedPatientId()
+
+
+def refuse_reused_ids(tenant_id, resources, source):
+    """The same check before anything is written, over any iterable of parsed
+    resources. `_ingest_one` checks again at each write."""
+    seen = {}
+    for patient in resources:
+        if not isinstance(patient, dict) or (
+                patient.get('resourceType') != 'Patient'):
+            continue
+        patient_id = str(patient.get('id') or '')
+        if not patient_id:
+            continue  # stored under a new id of our own
+        row = R6Resource.query.filter_by(
+            tenant_id=tenant_id, resource_type='Patient',
+            id=patient_id).first()
+        if row is not None:
+            refuse_reused_id(row, patient, source)
+        first = seen.setdefault(patient_id, patient)
+        if not same_person_refresh(first, source, patient, source):
+            raise ReusedPatientId()

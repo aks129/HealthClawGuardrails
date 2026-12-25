@@ -50,6 +50,8 @@ from r6.access import (TenantRejected, TenantSource, require_open_tenant,
                        tenant_from_request)
 from r6.audit import add_audit_event
 from r6.log_safety import loggable_id
+from r6.patient_identity import (REFUSED_CODE, REFUSED_MESSAGE,
+                                 ReusedPatientId, refuse_reused_ids)
 
 logger = logging.getLogger(__name__)
 
@@ -235,6 +237,13 @@ def ingest():
         return jsonify({'received': True, 'ingested': 0, 'message': 'empty bundle'}), 200
 
     job_id = str(uuid.uuid4())[:8]
+    # Checked before the 200, so the sender hears about it (#1321).
+    try:
+        refuse_reused_ids(tenant_id, entries, 'connected-app')
+    except ReusedPatientId:
+        _audit_reused_patient_id(tenant_id, source, job_id)
+        return jsonify({'error': REFUSED_CODE,
+                        'message': REFUSED_MESSAGE}), 409
     logger.info('SHC ingest: source=%s tenant=%s entries=%d job=%s',
                 loggable_id(source), loggable_id(tenant_id), len(entries),
                 job_id)
@@ -251,6 +260,20 @@ def ingest():
 
 
 # ── Background ingest ─────────────────────────────────────────────────────────
+
+def _audit_reused_patient_id(tenant_id: str, source: str, job_id: str) -> None:
+    """Drop whatever the import had written and record why (#1321)."""
+    db.session.rollback()
+    add_audit_event(
+        event_type='shc_import_refused',
+        agent_id=f'shc-{source}',
+        tenant_id=tenant_id,
+        outcome='failure',
+        detail=f'job={job_id} reason={REFUSED_CODE}',
+    )
+    db.session.commit()
+    logger.warning('SHC job %s refused: %s', job_id, REFUSED_CODE)
+
 
 def _ingest_bundle(app, entries: list, tenant_id: str, source: str,
                    job_id: str) -> dict:
@@ -283,6 +306,12 @@ def _ingest_bundle(app, entries: list, tenant_id: str, source: str,
                 else:
                     skipped += 1
                     skipped_types[ingester.safe_skipped_type(resource)] += 1
+            except ReusedPatientId:
+                # Another import stored that Patient since the route looked.
+                # Nothing here is committed before the end, so all of it goes.
+                _audit_reused_patient_id(tenant_id, source, job_id)
+                return {'ingested': 0, 'skipped': 0, 'refused': len(entries),
+                        'failed': 0, 'skipped_types': {}}
             except Exception as exc:
                 failed += 1
                 # CRITICAL: roll back the failed flush so the session isn't
