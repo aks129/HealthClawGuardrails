@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: once a form is being made or is finished, its PDF and the
+  answers the person approved cannot be rewritten. A PUT on either answers 403,
+  `Bundle/$ingest-context` answers 400, and an import counts the entry as
+  refused. The name in the PDF title comes from the approved answers, so a
+  later rename does not change it (#1171).
 - Intake form: only the built-in intake form is used, for the questions and
   for the printed labels. Proposing any other Questionnaire answers 422
   `payload_invalid`. An approved form holding anything the intake form does
