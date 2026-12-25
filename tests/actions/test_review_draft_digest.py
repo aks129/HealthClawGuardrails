@@ -55,6 +55,7 @@ OUT_OF_DATE = 'This page is out of date'
     SENTENCE,
 ])
 def test_real_names_and_numbers_are_printable(value):
+    """MUTATION: refuse every modifier letter in printable_answer -> red."""
     from r6.actions.rails.form_fill import printable_answer
     assert printable_answer(value), value
 
@@ -182,7 +183,9 @@ def test_the_confirmed_allergy_row_is_the_row_the_page_showed(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
     """F1b: an allergy swapped after the page was shown, here through the
-    #214 header the agent can send itself, is refused."""
+    #214 header the agent can send itself, is refused.
+
+    MUTATION: leave the allergies out of _draft_digest -> red."""
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
                         monkeypatch)
     shown = reviewed(client, auth_headers, action_id, {'allergy-0': 'confirm'})
@@ -209,6 +212,10 @@ def test_the_confirmed_allergy_row_is_the_row_the_page_showed(
 def test_a_submit_without_the_pages_digest_is_refused(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
+    """Missing, empty, forged and altered digests all record nothing.
+
+    MUTATION: accept a submit with no digest, or skip the comparison
+    -> red."""
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
                         monkeypatch)
     real = page_digest(client, auth_headers, action_id)
@@ -427,7 +434,9 @@ def test_a_digest_from_another_actions_page_is_refused(
 def test_an_unanswered_row_on_a_current_page_is_still_named(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch, answers, message):
-    """Nothing changed, so the refusal says what is missing, not reload."""
+    """Nothing changed, so the refusal says what is missing, not reload.
+
+    MUTATION: skip the check on unanswered medicine rows -> red."""
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
                         monkeypatch, resources=(PATIENT, MED_A, ALLERGY_A))
     r = _submit(client, app, auth_headers, action_id, reviewed(
@@ -441,7 +450,9 @@ def test_an_unanswered_row_on_a_current_page_is_still_named(
 def test_a_post_view_rename_cannot_put_a_label_and_value_in_the_title(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
-    """F1c, after the page was shown: refused by the digest."""
+    """F1c, after the page was shown: refused by the digest.
+
+    MUTATION: skip the digest comparison in review_submit -> red."""
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
                         monkeypatch)
     shown = reviewed(client, auth_headers, action_id, {'allergy-0': 'confirm'})
@@ -485,6 +496,7 @@ def test_a_label_and_value_in_the_name_is_never_shown_stored_or_printed(
 def test_real_names_and_phone_numbers_pass_the_bound(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
+    """MUTATION: refuse digits in printable_answer -> red."""
     _rows, calls = _spy_rows(monkeypatch)
     person = copy.deepcopy(PATIENT)
     person['name'] = [{'given': ['Zoë'], 'family': "O'Brien-Núñez"}]
@@ -536,7 +548,9 @@ def test_a_response_reviewed_before_the_bound_is_refused_at_execution(
 def test_the_digest_rides_in_no_payload(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
-    """It is a check on the submit, not a record: nothing new is sealed."""
+    """It is a check on the submit, not a record: nothing new is sealed.
+
+    MUTATION: write the digest into the payload -> red."""
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
                         monkeypatch)
     _require(_submit(client, app, auth_headers, action_id, reviewed(

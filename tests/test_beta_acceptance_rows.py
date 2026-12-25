@@ -367,7 +367,9 @@ def test_form_review_fails_when_the_gate_accepts_silence(run):
 def test_form_review_passes_only_on_the_allergy_gates_own_refusal(
         run, digest, error, status, detail):
     """A stale page is refused with 422 too, so the status alone would pass
-    a row whose allergy check never ran."""
+    a row whose allergy check never ran.
+
+    MUTATION: accept any 422 in row_form_review -> red."""
     review = ('/review/a/x <input type="radio" name="med-0" value="yes">'
               '<input type="checkbox" name="nka" id="nka" value="true">'
               + (_DIGEST_INPUT if digest else ''))
