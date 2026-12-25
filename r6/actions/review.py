@@ -20,7 +20,8 @@ Two routes on the actions blueprint:
        (#1174); a missing or different one answers 422 and records no review.
        Then it requires: every med row acted on, every allergy row acted on,
        AND (the NKA box affirmed OR >=1 allergy confirmed; a recorded "no
-       known allergy" entry is not one, FHI-58). A crafted POST that skips the allergy attestation is
+       known allergy" entry is not one, FHI-58). A crafted POST that skips
+       the allergy attestation is
        rejected 422 — silence about allergies is never consent, and NKA is
        never inferred from the absence of allergy data. On success it builds
        the reviewed QuestionnaireResponse (status completed, author = reviewing
