@@ -348,9 +348,16 @@ def _status_writes(tree):
 def test_only_the_state_machine_writes_an_actions_status():
     """The table above binds only writers that go through it. Reads
     every tracked Python file outside tests/, migrations included, that is in
-    r6/actions/ or names the model or its table. Two things would pass: a
-    file elsewhere that is handed an action and names neither, and a column
-    name built at run time."""
+    r6/actions/ or names the model or its table.
+
+    It catches the common ways to write a status, not every way. These are
+    some that would pass, so a review of any new writer still matters:
+      - a status in a dict built elsewhere, then update(changes);
+      - a helper that forwards its keywords: update(fields);
+      - a second updates['status'] in state.py that skips the table, since
+        this pins the file and the text, not the function or the count;
+      - a file elsewhere that is handed an action and names neither;
+      - a column name built at run time."""
     root = pathlib.Path(__file__).resolve().parents[2]
     listed = subprocess.run(['git', 'ls-files', '-z', '*.py'], cwd=root,
                             check=True, capture_output=True, text=True).stdout
