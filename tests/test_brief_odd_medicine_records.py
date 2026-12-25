@@ -40,10 +40,22 @@ def _rows(*orders):
 
 
 @pytest.mark.parametrize("status", [
-    ["active"], {"code": "active"}, 1, True, None, "", "Active", "nonsense",
-    "unknown"])
+    ["active"], {"code": "active"}, 1, True, None, "", "Active", "nonsense"])
 def test_an_unreadable_status_is_shown_and_never_called_current(status):
     assert _rows(_order(status=status)) == [("Penicillin", _UNCLEAR)]
+
+
+def test_an_unknown_status_says_the_record_does_not_say():
+    """The record was read. It is the source that does not know."""
+    assert _rows(_order(status="unknown")) == [("Penicillin", (
+        "This record doesn't say if this is a current medicine. "
+        "Check with a pharmacist or doctor."))]
+    # A flag we cannot read is still the bigger problem, and an order not to
+    # use it still says that.
+    assert _rows(_order(status="unknown", doNotPerform="x")) == [
+        ("Penicillin", _UNCLEAR)]
+    assert _rows(_order(status="unknown", doNotPerform=True)) == [
+        ("Order not to use: Penicillin", _NOT_TO_USE)]
 
 
 def test_a_missing_status_is_shown_with_the_note():
@@ -132,7 +144,11 @@ def test_a_lab_with_a_malformed_code_keeps_its_number(odd):
 
 
 @pytest.mark.parametrize("odd", [
-    {"coding": 5}, {"coding": True}, {"coding": [5]}, "positive", [1]])
+    {"coding": 5}, {"coding": True}, {"coding": [5]}, "positive", [1],
+    # Well formed, with no code: empty, or only words, as sent and as
+    # redaction leaves them.
+    {"coding": []}, {"coding": [{}]}, {}, {"text": "Positive"},
+    {"coding": [{"display": "Positive"}], "text": "Positive"}])
 def test_a_lab_we_cannot_read_says_so_and_keeps_its_name(odd):
     [row] = build_labs([{
         "resourceType": "Observation", "id": "o-1",
@@ -141,6 +157,56 @@ def test_a_lab_we_cannot_read_says_so_and_keeps_its_name(odd):
         "effectiveDateTime": "2026-12-01", "valueCodeableConcept": odd}])
     assert row.label == "Hemoglobin A1c"
     assert row.value == "We couldn't read this result (Dec 1, 2026)"
+
+
+def test_a_lab_with_no_result_at_all_is_still_left_off():
+    lab = {"resourceType": "Observation", "id": "o-1",
+           "code": {"coding": [{"system": "http://loinc.org",
+                                "code": "4548-4"}]}}
+    kept = dict(lab, id="o-2", valueCodeableConcept={})
+    rows = build_labs([lab, dict(lab, valueCodeableConcept=None), kept])
+    assert [row.source_id for row in rows] == ["o-2"]
+
+
+_MALFORMED = [5, "active", [5], {"coding": 5}, {"coding": []},
+              {"coding": [5]}, {"coding": [{"code": ["active"]}]}]
+
+
+def _condition(**fields):
+    return {"resourceType": "Condition", "id": "c-1",
+            "code": {"coding": [{"system": "http://snomed.info/sct",
+                                 "code": "44054006"}]},
+            "clinicalStatus": {"coding": [{"code": "active"}]}, **fields}
+
+
+@pytest.mark.parametrize("odd", _MALFORMED)
+def test_a_condition_whose_status_we_cannot_read_says_so(odd):
+    """Listed, and never called active."""
+    [row] = build_problems([_condition(clinicalStatus=odd)])
+    assert row.label == "Type 2 diabetes mellitus"
+    assert row.value == (
+        "We couldn't read all of this record, so we can't tell if this is a "
+        "current condition. Check with a doctor.")
+
+
+@pytest.mark.parametrize("fields", [
+    {"clinicalStatus": {"coding": [{"code": "resolved"}]}},
+    {"clinicalStatus": None},
+    {"clinicalStatus": 5,
+     "verificationStatus": {"coding": [{"code": "refuted"}]}}])
+def test_a_condition_left_off_before_is_still_left_off(fields):
+    kept = _condition(id="c-2")
+    assert [r.source_id for r in build_problems(
+        [_condition(**fields), kept])] == ["c-2"]
+
+
+@pytest.mark.parametrize("fields", [
+    *({"verificationStatus": odd} for odd in _MALFORMED),
+    {"onsetDateTime": 5}, {"onsetPeriod": 5}, {"onsetPeriod": {"start": 5}},
+    {"recordedDate": ["2020-01-01"]}])
+def test_an_odd_verification_or_onset_does_not_raise(fields):
+    [row] = build_problems([_condition(**fields)])
+    assert (row.label, row.value) == ("Type 2 diabetes mellitus", "Active")
 
 
 @_ODD_CODING
@@ -183,6 +249,8 @@ def test_ingest_stores_the_odd_records_and_the_brief_still_answers(
     others = [
         {"resourceType": "Condition", "id": "c-1", "code": {"coding": 5},
          "clinicalStatus": {"coding": [{"code": "active"}]}},
+        _condition(id="c-odd", clinicalStatus={"coding": 5, "text": planted},
+                   verificationStatus={"coding": 5}, onsetDateTime=5),
         {"resourceType": "Observation", "id": "o-1", "status": "final",
          "code": {"coding": [{"system": "http://loinc.org",
                               "code": "4548-4"}]},
@@ -211,7 +279,11 @@ def test_ingest_stores_the_odd_records_and_the_brief_still_answers(
         rows = [json.loads(e["valueString"]) for e in section["extension"]]
         return [(row["label"], row["value"]) for row in rows]
 
-    assert listed("problems") == [("Unknown", "Active")]
+    assert sorted(listed("problems")) == [
+        ("Type 2 diabetes mellitus", (
+            "We couldn't read all of this record, so we can't tell if this "
+            "is a current condition. Check with a doctor.")),
+        ("Unknown", "Active")]
     assert listed("labs") == [
         ("Hemoglobin A1c", "We couldn't read this result")]
     assert listed("visits") == [("Visit (Jan 5, 2027)", "Planned")]

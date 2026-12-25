@@ -109,12 +109,18 @@ from r6.actions.vocabulary import MEDICINE_UNNAMED  # noqa: E402
 #: out is the directions, Dosage.text, which is free text from the source
 #: system (#884 QA F3). No "your", so it reads the same on sample records.
 DOSE_NOT_LISTED = "How to take it isn't shown here."
-#: An order whose status is "unknown", or whose status or "do not perform"
-#: flag we cannot read.
+#: An order whose status or "do not perform" flag we cannot read.
 #: Shown, never dropped: a list with a hole in it looks complete (#1297).
 MEDICINE_UNCLEAR = ("We couldn't read all of this record, so we can't tell if "
                     "this is a current medicine. Check with a pharmacist or "
                     "doctor.")
+#: An order whose status is "unknown": the record was read, and it says the
+#: source does not know.
+MEDICINE_NOT_STATED = ("This record doesn't say if this is a current "
+                       "medicine. Check with a pharmacist or doctor.")
+#: A condition whose clinical status is there and has no code we can read.
+CONDITION_UNCLEAR = ("We couldn't read all of this record, so we can't tell "
+                     "if this is a current condition. Check with a doctor.")
 #: An order NOT to use a medicine (MedicationRequest.doNotPerform, #1293).
 #: The name carries it too, because a page may list names alone under
 #: "Current medicines".
@@ -127,8 +133,9 @@ NOT_TO_USE_UNNAMED = "a medicine we can't name"
 #: one), but the row stays, so a clinician knows the test was done (#1038
 #: ruling F4). A result with no value at all is still left off.
 RESULT_ON_FILE = "Result on file \u2014 see your record"
-#: A result whose coded value is not in a shape we can read. The row stays,
-#: named by its own code: a lab that vanished would look like one not done.
+#: A coded result with no code we can read: a malformed one, an empty one, or
+#: one the source sent only as words, which are never shown (#877). The row
+#: stays, named by its own code: a lab that vanished would look not done.
 RESULT_UNREADABLE = "We couldn't read this result"
 #: RESULT_ON_FILE about a made-up sample person (r6/voice.py).
 SAMPLE_RESULT_ON_FILE = "Result on file \u2014 see these made-up records"
@@ -233,13 +240,8 @@ def _date_display(value: str) -> str:
 
 def _onset_display(resource: dict) -> str:
     """Best onset date string from a Condition resource."""
-    onset = (
-        resource.get("onsetDateTime")
-        or resource.get("onsetPeriod", {}).get("start")
-        or resource.get("recordedDate")
-        or ""
-    )
-    if onset and len(onset) >= 7:
+    onset = _onset_key(resource)
+    if len(onset) >= 7:
         return _date_display(onset[:7])  # month precision: "Mar 2021"
     return ""
 
@@ -333,7 +335,7 @@ def _unit(vq: dict, analyte_codes) -> str | None:
 def _obs_value(obs: dict) -> str:
     """Human-readable value + unit from an Observation: a finite number and
     the unit it stated; RESULT_ON_FILE for a number in a unit the brief does
-    not recognise; RESULT_UNREADABLE for a malformed coded value; or "" when
+    not recognise; RESULT_UNREADABLE for a coded value with no code; or "" when
     there is no value (the caller drops the row).
     """
     if "valueQuantity" in obs:
@@ -355,8 +357,7 @@ def _obs_value(obs: dict) -> str:
         vcc = obs["valueCodeableConcept"]
         if _has_code(vcc):
             return _concept_label(vcc) or UNLABELLED
-        odd = not isinstance(vcc, dict) or "coding" in vcc
-        return RESULT_UNREADABLE if vcc is not None and odd else ""
+        return "" if vcc is None else RESULT_UNREADABLE
     return _blood_pressure(obs)
 
 
@@ -554,19 +555,19 @@ _STATUS_WORD = {"active": "Active", "recurrence": "Recurrence",
 
 
 def _verification(resource: dict) -> set[str]:
-    return {c.get("code") for c in
-            as_dict(resource.get("verificationStatus")).get("coding") or []
-            if isinstance(c, dict)}
+    return set(codes(resource.get("verificationStatus")))
 
 
 def build_problems(conditions: list[dict]) -> list[BriefField]:
-    """Active problem list from Condition resources."""
+    """Active problem list from Condition resources. One whose clinical
+    status is there but cannot be read keeps its row and says so."""
     active = []
     for c in conditions:
-        status = (c.get("clinicalStatus") or {}).get("coding", [{}])[0].get(
-            "code", ""
-        )
-        if status not in _ACTIVE_CONDITION_STATUSES or _only_absences(c):
+        clinical = c.get("clinicalStatus")
+        status = next(iter(codes(clinical)), "")
+        unclear = clinical is not None and not status
+        if not (unclear or status in _ACTIVE_CONDITION_STATUSES) \
+                or _only_absences(c):
             continue
         if _names_a_visit(c) or _verification(c) & _NOT_THE_PERSONS:
             continue
@@ -575,7 +576,8 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
     for c, status in _first_of_each(active):
         label = _code_text(c)
         onset = _onset_display(c)
-        value = f"{_STATUS_WORD[status]}{f' since {onset}' if onset else ''}"
+        value = (f"{_STATUS_WORD[status]}{f' since {onset}' if onset else ''}"
+                 if status else CONDITION_UNCLEAR)
         out.append(BriefField(
             label=label,
             value=value,
@@ -585,9 +587,8 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
     return out
 
 
-#: Not "unknown": the source does not know if the order is current, so its
-#: row gets the same note as a status we cannot read (#1293).
-_ACTIVE_MED_STATUSES = {"active", "intended"}
+#: "unknown" keeps its row, which says so (MEDICINE_NOT_STATED).
+_ACTIVE_MED_STATUSES = {"active", "intended", "unknown"}
 #: The MedicationRequest statuses (R4 to R6) that say an order is not current.
 _PAST_MED_STATUSES = {"on-hold", "ended", "stopped", "completed", "cancelled",
                       "entered-in-error", "draft"}
@@ -616,8 +617,11 @@ def build_medications(medication_requests: list[dict]) -> list[BriefField]:
             label = NOT_TO_USE_NAME.format(
                 NOT_TO_USE_UNNAMED if label == MEDICINE_UNNAMED else label)
             value = NOT_TO_USE
-        elif (status not in _ACTIVE_MED_STATUSES
-              or not (not_to_use is None or not_to_use is False)):
+        elif not (not_to_use is None or not_to_use is False):
+            value = MEDICINE_UNCLEAR
+        elif status == "unknown":
+            value = MEDICINE_NOT_STATED
+        elif status not in _ACTIVE_MED_STATUSES:
             value = MEDICINE_UNCLEAR
         out.append(BriefField(
             label=label,
