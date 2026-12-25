@@ -172,7 +172,12 @@ def by_seed(client, tenant, resources, monkeypatch):
 
 WAYS = {'file': by_file, 'connected-app': by_connected_app,
         'portal': by_portal, 'context': by_context}
-every_way = pytest.mark.parametrize('way', WAYS.values(), ids=WAYS)
+#: The core build has no Bundle/$ingest-context (bundled_extensions.py), so the
+#: core-only CI job deselects that way and runs the others.
+every_way = pytest.mark.parametrize('way', [
+    pytest.param(way, id=name,
+                 marks=[pytest.mark.extension] if way is by_context else [])
+    for name, way in WAYS.items()])
 
 
 @every_way
