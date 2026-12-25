@@ -178,6 +178,8 @@ class FormFillExecutor:
             # rollback first: a failed flush (an id taken, say) leaves the
             # session unusable, and the ref update then raised instead,
             # stranding the action in 'executing' behind a 500.
+            # If only the link failed, the document is already committed: it
+            # stays stored, unlocked, with no link or ref to it.
             db.session.rollback()
             if docref_id is not None:
                 _set_ref(action, docref_id, None)
@@ -299,6 +301,10 @@ def delivered_record_locked(tenant_id, resource_type, resource_id):
     execute() records in external_ref before persisting. Never on the
     document's own content, which a write token can set on any document
     (#1173 R2-3: a `relatesTo` key let it pin forged content for good).
+
+    Known gap (#1332): this only reads, so a write to the
+    QuestionnaireResponse checked just before execution starts can still
+    commit just after. The PDF keeps the reviewed answers.
     """
     from r6.actions.models import ProposedAction
     if resource_type not in ('DocumentReference', 'QuestionnaireResponse'):
@@ -308,6 +314,7 @@ def delivered_record_locked(tenant_id, resource_type, resource_id):
         ProposedAction.kind == 'form-fill',
         ProposedAction.status.in_(('executing', 'completed')))
     if resource_type == 'QuestionnaireResponse':
+        # Decodes every such form-fill of the tenant on each write (#1333).
         return any(a.payload.get('reviewed_qr_id') == resource_id
                    for a in actions)
     return actions.filter(

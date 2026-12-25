@@ -195,6 +195,11 @@ def test_a_patient_name_changed_after_review_is_not_printed(
     _require(conf.status_code == 200, conf.get_data(as_text=True))
     _require(calls, 'nothing rendered')
     assert calls[-1].get('subject_label') == 'John Smith', calls
+    # Nor is the printed name given back to the agent's token.
+    status = client.get('/r6/actions/%s' % action_id, headers=auth_headers)
+    _require(status.status_code == 200, status.get_data(as_text=True))
+    for body in (conf.get_data(as_text=True), status.get_data(as_text=True)):
+        assert action_id in body and 'Smith' not in body, body
 
 
 def test_a_label_planted_in_the_payload_is_not_printed(

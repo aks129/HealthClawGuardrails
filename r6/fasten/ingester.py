@@ -404,7 +404,9 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                     except json.JSONDecodeError:
                         failed += 1
                     except ReusedPatientId:
-                        raise  # ends the import, not one line of it
+                        # Ends the import, not one line of it. A locked
+                        # record's uncommitted refusal row goes too (#1171).
+                        raise
                     except Exception as exc:
                         failed += 1
                         # CRITICAL: roll back the failed flush so the

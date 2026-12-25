@@ -308,7 +308,8 @@ def _ingest_bundle(app, entries: list, tenant_id: str, source: str,
                     skipped_types[ingester.safe_skipped_type(resource)] += 1
             except ReusedPatientId:
                 # Another import stored that Patient since the route looked.
-                # Nothing here is committed before the end, so all of it goes.
+                # Nothing here is committed before the end, so all of it goes,
+                # a locked record's refusal row included (#1171, not kept yet).
                 _audit_reused_patient_id(tenant_id, source, job_id)
                 try:  # the sender already has its 200, so tell the person
                     from r6.telegram_push import notify_tenant

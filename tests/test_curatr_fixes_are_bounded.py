@@ -119,6 +119,17 @@ def test_a_present_patient_link_is_never_re_pointed():
     assert refusal and "already set" in refusal
 
 
+def test_no_fix_can_rewrite_an_approved_forms_records():
+    """apply_fix is a direct UPDATE that skips update_resource, and so the
+    lock on an approved form's records (#1171). This table is what keeps it
+    off them. MUTATION: add either type to FIXABLE_ROOTS -> red."""
+    for rtype in ("DocumentReference", "QuestionnaireResponse"):
+        assert rtype not in FIXABLE_ROOTS, rtype
+        assert fix_refusal(rtype, {"status": "current"},
+                           [{"field_path": f"{rtype}.status",
+                             "new_value": "superseded"}], "t")
+
+
 def test_every_type_the_evaluator_knows_has_a_vocabulary():
     import r6.curatr
     src = open(r6.curatr.__file__).read()
