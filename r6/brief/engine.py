@@ -116,6 +116,12 @@ DOSE_NOT_LISTED = "How to take it isn't shown here."
 RESULT_ON_FILE = "Result on file \u2014 see your record"
 #: RESULT_ON_FILE about a made-up sample person (r6/voice.py).
 SAMPLE_RESULT_ON_FILE = "Result on file \u2014 see these made-up records"
+#: The last visit row, when there are more visits than the list shows. No
+#: number: it is the sixth row, which the chat model still gets, and a model
+#: handed a count reads it to the person (#939).
+MORE_VISITS_NAME = "More visits"
+MORE_VISITS = "More on file \u2014 see your record"
+SAMPLE_MORE_VISITS = "More on file \u2014 see these made-up records"
 
 
 #: SNOMED "no known allergy" (716186003 and its descendants) and "patient
@@ -415,13 +421,18 @@ def _visit_kind(enc: dict) -> str:
     return ""
 
 
+def _visit_start(enc: dict) -> str:
+    """The day the record says the visit started, or "". Never
+    `meta.lastUpdated`: that is the day we stored the record (#1311)."""
+    start = as_dict(enc.get("period")).get("start")
+    return start if _date_display(start) else ""
+
+
 def _encounter_display(enc: dict) -> str:
     """Human-readable label for an Encounter: the visit type by code, never
     its upstream text."""
     type_text = _visit_kind(enc)
-    period = enc.get("period", {})
-    date = _date_display(
-        period.get("start") or enc.get("meta", {}).get("lastUpdated", ""))
+    date = _date_display(_visit_start(enc))
     return (type_text or "Visit") + (f" ({date})" if date else "")
 
 
@@ -740,16 +751,24 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
     return CareGapsSection(fields=out, status=CARE_GAPS_OK, reason="")
 
 
-def build_visits(encounters: list[dict]) -> list[BriefField]:
-    """Recent and upcoming encounters from Encounter resources."""
+_MAX_VISITS = 5
 
-    def _sort_key(enc: dict) -> str:
-        period = enc.get("period", {})
-        return period.get("start") or enc.get("meta", {}).get("lastUpdated", "")
 
-    sorted_encs = sorted(encounters, key=_sort_key, reverse=True)
+def build_visits(encounters: list[dict],
+                 voice: str = PATIENT) -> list[BriefField]:
+    """Five recent and upcoming visits from Encounter resources, newest
+    first, and a last row when there are more.
+
+    A visit with a date takes a place before one without (#1311). One
+    entered in error did not happen: it is left off, and is not "more"."""
+    # Dated newest first, then undated, the last one stored first.
+    visits = sorted(
+        (e for e in encounters if e.get("status") != "entered-in-error"),
+        key=lambda e: (bool(_visit_start(e)), _visit_start(e)
+                       or e.get("meta", {}).get("lastUpdated", "")),
+        reverse=True)
     out = []
-    for enc in sorted_encs[:5]:
+    for enc in visits[:_MAX_VISITS]:
         label = _encounter_display(enc)
         status = enc.get("status", "")
         out.append(BriefField(
@@ -757,6 +776,13 @@ def build_visits(encounters: list[dict]) -> list[BriefField]:
             value=status.capitalize() if status else "Scheduled",
             source_type="Encounter",
             source_id=enc.get("id", ""),
+        ))
+    if len(visits) > _MAX_VISITS:
+        out.append(BriefField(
+            label=MORE_VISITS_NAME,
+            value=SAMPLE_MORE_VISITS if voice == SAMPLE else MORE_VISITS,
+            source_type="Encounter",
+            source_id="",
         ))
     return out
 
@@ -789,7 +815,7 @@ def generate_brief(
         labs=build_labs(observations, voice),
         lab_trends=build_lab_trends(lab_trends or []),
         care_gaps=gaps.fields,
-        visits=build_visits(encounters),
+        visits=build_visits(encounters, voice),
         care_gaps_status=gaps.status,
         care_gaps_reason=gaps.reason,
         care_gaps_cause=gaps.cause,
