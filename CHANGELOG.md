@@ -17,6 +17,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   because it could not tell whose they are: a `may-be-incomplete` tag on the
   Bundle, and a count in the audit entry. `checkin` answers 422 for a patient
   with no live record, and the token is not spent.
+- A patient id may be as long as the store holds (255 characters) wherever a
+  record is matched to its patient. Labs, care gaps and quality skipped the
+  records of a patient whose id was over 128, without saying so.
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)

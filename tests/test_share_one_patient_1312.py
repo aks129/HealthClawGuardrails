@@ -246,8 +246,11 @@ def test_a_long_patient_id_keeps_its_records(
     from r6.stepup import generate_step_up_token
     monkeypatch.setenv("KTC_EXPORT_ENABLED", "true")
     pid = "e" * length
-    f.seed(app, f.patient(pid), f.condition("ci-cond", pid))
-    types = ["Condition", "Patient"]
+    # One record for each field that names a patient.
+    f.seed(app, f.patient(pid), f.condition("ci-cond", pid),
+           f.nka_allergy("ci-nka", pid), f.coverage("ci-cov", pid),
+           f.organization())
+    types = ["AllergyIntolerance", "Condition", "Coverage", "Patient"]
     if profile in ("checkin", "ktc"):
         mint = f.mint(client, types, purpose=profile)
         assert mint.status_code == 200, mint.get_data(as_text=True)
@@ -259,7 +262,9 @@ def test_a_long_patient_id_keeps_its_records(
                        json={"profile": profile, "patient_id": pid,
                              "resource_types": types})
     assert resp.status_code == 200, resp.get_data(as_text=True)
-    assert sorted(r["id"] for r in f.resources(resp)) == ["ci-cond", pid]
+    ids = sorted(r["id"] for r in f.resources(resp)
+                 if r["resourceType"] != "Organization")
+    assert ids == ["ci-cond", "ci-cov", "ci-nka", pid]
 
 
 @pytest.mark.parametrize("profile", [
