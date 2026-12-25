@@ -132,10 +132,10 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
         # patient=None, and every brief said the review had nothing to read
         # while $care-gaps found screenings due on the same record (#435).
         combine = asks_to_read_together(request.args)
-        subject, state, patient_ids = resolve_person(
+        subject, state, one_person = resolve_person(
             None, tenant_id, combine=combine)
         subject_resources = partial(gaps.subject_resources,
-                                    patient_ids=patient_ids)
+                                    one_person=one_person)
         if state in ("no-patient", "ambiguous-patient"):
             # Not guessed and not evaluated: with no one identified, the rules
             # would report on nobody (#542). The caller reason says which.
@@ -161,7 +161,7 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
         consumer = build_consumer_summary(results, voice=voice)
         return {"consumer": consumer,
                 "read_together_note": (READ_TOGETHER_NOTES[voice]
-                                       if patient_ids else "")}
+                                       if one_person else "")}
     except Exception as exc:
         logger.warning("appointment brief: care-gaps evaluation failed (%s)",
                        type(exc).__name__)

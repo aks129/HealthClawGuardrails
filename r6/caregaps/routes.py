@@ -12,6 +12,7 @@ failure when none could.
 """
 import logging
 import re
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from flask import request, jsonify
@@ -37,14 +38,42 @@ _DISCLAIMER = ("Preventive-care decision support based on published guidelines "
               "certified measure engines.")
 
 
+def _patient_rows(tenant_id):
+    """The tenant's live Patient rows. One more than is ever compared is
+    enough to know there are too many."""
+    return R6Resource.query.filter_by(
+        resource_type="Patient", tenant_id=tenant_id,
+        is_deleted=False).order_by(R6Resource.id).limit(MAX_ROWS + 1).all()
+
+
+@dataclass(frozen=True)
+class OnePerson:
+    """Every live Patient row of `tenant_id`, matched as one person.
+
+    Making one reads the rows and runs the match itself, and raises
+    ValueError when they do not match. So whoever holds one has a match, and
+    `subject_rows` combines for nothing else: not a list of ids, and not a
+    match from another tenant. Only `resolve_person` makes one, because only
+    there is it known that the client shows the warning.
+    """
+    tenant_id: str
+    patient_ids: tuple = field(init=False)
+
+    def __post_init__(self):
+        rows = _patient_rows(self.tenant_id)
+        if not same_person([row.to_fhir_json() for row in rows]):
+            raise ValueError("these Patient rows do not match as one person")
+        object.__setattr__(self, "patient_ids", tuple(row.id for row in rows))
+
+
 def resolve_person(supplied, tenant_id, combine=False):
-    """Return (subject_reference, state, patient_ids).
+    """Return (subject_reference, state, one_person).
 
     With `combine`, several rows that match as one person
-    (r6/caregaps/same_person.py) come back as state `same-person`, with the
-    id of every row in `patient_ids`. Pass those to `subject_resources` so
-    all of their resources are read together. Otherwise `patient_ids` is
-    empty and several rows are `ambiguous-patient`, never compared. Two
+    (r6/caregaps/same_person.py) come back as state `same-person`, with a
+    `OnePerson`. Pass that to `subject_resources` so all of their resources
+    are read together. Otherwise `one_person` is None and several rows are
+    `ambiguous-patient`, never compared. Two
     people can match on everything compared, so pass `combine` only when the
     answer's reader is told the records were read together.
 
@@ -79,23 +108,25 @@ def resolve_person(supplied, tenant_id, combine=False):
     feature modules added later did not.
     """
     if supplied:
-        return supplied, "supplied", ()
-    # One more row than is ever compared is enough to know it is too many.
-    rows = R6Resource.query.filter_by(
-        resource_type="Patient", tenant_id=tenant_id,
-        is_deleted=False).order_by(R6Resource.id).limit(MAX_ROWS + 1).all()
+        return supplied, "supplied", None
+    rows = _patient_rows(tenant_id)
     if not rows:
-        return None, "no-patient", ()
-    subject = f"Patient/{rows[0].id}"
+        return None, "no-patient", None
     if len(rows) == 1:
-        return subject, "tenant-default", ()
-    if combine and same_person([row.to_fhir_json() for row in rows]):
-        return subject, "same-person", tuple(row.id for row in rows)
-    return None, "ambiguous-patient", ()
+        return f"Patient/{rows[0].id}", "tenant-default", None
+    if combine:
+        try:
+            one_person = OnePerson(tenant_id)
+        except ValueError:
+            pass
+        else:
+            return (f"Patient/{one_person.patient_ids[0]}", "same-person",
+                    one_person)
+    return None, "ambiguous-patient", None
 
 
 def resolve_subject(supplied, tenant_id):
-    """`resolve_person` without the ids: several rows are never combined."""
+    """`resolve_person` without the match: several rows are never combined."""
     return resolve_person(supplied, tenant_id)[:2]
 
 
@@ -219,7 +250,7 @@ def subject_match(res, patient_id, unnamed_is_theirs, field="subject"):
 
 
 def subject_rows(resource_type, subject, tenant_id, limit=None,
-                 patient_ids=()):
+                 one_person=None):
     """(resources, unreadable_count) for the patient `subject` names.
 
     The one reader labs, care gaps and the brief share, so the three agree
@@ -228,14 +259,22 @@ def subject_rows(resource_type, subject, tenant_id, limit=None,
     stops after `limit` of the patient's own: another person's newer rows
     do not take this patient's slots.
 
-    `patient_ids`, from `resolve_person`, are every Patient row in the tenant
-    when all of them are one person: a row that names any of them is theirs,
-    and so is one that names nobody, as on a one-Patient tenant.
+    `one_person`, from `resolve_person`, says every Patient row in the tenant
+    is one person: a row that names any of them is theirs, and so is one that
+    names nobody, as on a one-Patient tenant. Anything but a match of this
+    tenant's rows, `subject` among them, is refused with a TypeError.
 
     A `subject` that is not a Patient reference falls back to the old
     exact-string comparison rather than to nothing.
     """
     patient_id = referenced_patient_id(subject)
+    patient_ids = ()
+    if one_person is not None:
+        if (type(one_person) is not OnePerson
+                or one_person.tenant_id != tenant_id
+                or patient_id not in one_person.patient_ids):
+            raise TypeError("records are combined only for a OnePerson")
+        patient_ids = one_person.patient_ids
     unnamed_is_theirs = bool(
         patient_id and resource_type not in _PATIENT_REQUIRED
         and (patient_ids or sole_patient_id(tenant_id) == patient_id))
@@ -266,7 +305,7 @@ def subject_rows(resource_type, subject, tenant_id, limit=None,
 
 
 def subject_resources(resource_type, subject, tenant_id, limit=None,
-                      patient_ids=()):
+                      one_person=None):
     """The clinical evidence a gap is evaluated against.
 
     The most consequential of the three. These rows are what CLOSES a
@@ -280,11 +319,11 @@ def subject_resources(resource_type, subject, tenant_id, limit=None,
     reference, or no subject on a one-Patient tenant, counts as the
     patient's (#867), and a malformed subject is skipped (#869).
 
-    `patient_ids` must come from `resolve_person` for this same subject: rows
-    that name any of them, or nobody, are read as this person's.
+    With `one_person`, rows that name any of its Patients, or nobody, are
+    read as this person's (`subject_rows`).
     """
     return subject_rows(resource_type, subject, tenant_id, limit,
-                        patient_ids)[0]
+                        one_person)[0]
 
 
 def register_caregaps_routes(blueprint, deps):
@@ -311,7 +350,7 @@ def register_caregaps_routes(blueprint, deps):
 
         supplied = _subject_from_request()
         combine = asks_to_read_together(request.args)
-        subject, state, patient_ids = resolve_person(
+        subject, state, one_person = resolve_person(
             supplied, tenant_id, combine=combine)
         not_evaluated = (state if state in ("no-patient", "ambiguous-patient")
                          else None)
@@ -348,7 +387,7 @@ def register_caregaps_routes(blueprint, deps):
         def _for(resource_type):
             return subject_resources(
                 resource_type, subject, tenant_id,
-                patient_ids=patient_ids) if subject else []
+                one_person=one_person) if subject else []
 
         as_of = datetime.now(timezone.utc).date().isoformat()
         # A subject we could not resolve is not evaluated, full stop (#542).
@@ -384,11 +423,12 @@ def register_caregaps_routes(blueprint, deps):
         summary["evaluated"] = not_evaluated is None
         consumer = build_consumer_summary(
             results, not_evaluated=not_evaluated, compared=combine,
-            read_together=bool(patient_ids) and not_evaluated is None)
+            read_together=one_person is not None and not_evaluated is None)
 
         # How many Patient rows were read as one person: a count, never ids
         # or which details agreed.
-        together = f" patients={len(patient_ids)}" if patient_ids else ""
+        together = (f" patients={len(one_person.patient_ids)}"
+                    if one_person else "")
         add_audit_event(
             "read", resource_type="Patient", resource_id=None,
             agent_id=request.headers.get("X-Agent-Id"), tenant_id=tenant_id,

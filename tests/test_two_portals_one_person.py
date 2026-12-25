@@ -219,7 +219,7 @@ def test_a_result_that_names_nobody_is_theirs_and_a_strangers_is_not(
 
 def test_the_brief_lists_gaps_for_two_portals_too(
         app, client, tenant_id, tenant_headers):
-    """MUTATION: drop patient_ids in r6/brief/routes.py -> red."""
+    """MUTATION: drop one_person in r6/brief/routes.py -> red."""
     _store(app, tenant_id, _patient("a"), _patient("b"),
            _bp("o1", "Patient/a"), _lipid("o2", "Patient/b"))
     body = client.get("/r6/fhir/AppointmentBrief?include=read-together",
@@ -484,12 +484,78 @@ def test_only_the_two_screening_routes_can_combine():
         "r6/caregaps/routes.py": ["combine"],
         "r6/brief/routes.py": ["combine"]}
     for where in ("r6/caregaps/routes.py", "r6/brief/routes.py"):
-        values = [ast.unparse(n.value) for n in ast.walk(ast.parse(using[where]))
-                  if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign,
-                                    ast.NamedExpr))
-                  and "combine" in {getattr(t, "id", "") for t in
-                                    getattr(n, "targets", None) or [n.target]}]
-        assert values == ["asks_to_read_together(request.args)"], where
+        nodes = list(ast.walk(ast.parse(using[where])))
+        assert [ast.unparse(n) for n in nodes if isinstance(n, ast.Assign)
+                and ast.unparse(n.targets[0]) == "combine"] == [
+            "combine = asks_to_read_together(request.args)"], where
+        # And it is set nowhere else: not again, in a loop, or in a tuple.
+        assert len([n for n in nodes if isinstance(n, ast.Name)
+                    and n.id == "combine"
+                    and isinstance(n.ctx, ast.Store)]) == 1, where
+
+
+def test_only_resolve_person_makes_a_match():
+    """A match made anywhere else would combine without the warning.
+    MUTATION: make a `OnePerson` in another module, or a second time -> red."""
+    uses = {where: sorted(ast.unparse(n) for n in _uses(text, "OnePerson"))
+            for where, text in _our_python() if "OnePerson" in text}
+    assert uses == {"r6/caregaps/routes.py": [
+        "OnePerson",  # the check in `subject_rows`
+        "OnePerson(tenant_id)"]}
+
+
+@pytest.mark.parametrize("given", [
+    ("a", "b"), ["a", "b"], (), True, "Patient/a", "look-alike",
+    "another tenant's", "another subject"])
+def test_records_are_combined_for_nothing_but_a_match(app, tenant_id, given):
+    """MUTATION: accept a list of ids, or drop the check of the type, the
+    tenant or the subject -> red."""
+    from types import SimpleNamespace
+    from r6.caregaps.routes import (
+        OnePerson, subject_resources, subject_rows)
+    other = f"{tenant_id}-other"
+    _store(app, tenant_id, _patient("a"), _patient("b"),
+           _bp("o1", "Patient/a"), _bp("o2", "Patient/b"), _bp("o3", None))
+    _store(app, other, _patient("a"), _patient("b"))
+    subject = "Patient/a"
+    with app.app_context():
+        match = OnePerson(tenant_id)
+        rows, _ = subject_rows("Observation", subject, tenant_id,
+                               one_person=match)
+        assert sorted(r["id"] for r in rows) == ["o1", "o2", "o3"]
+        if given == "look-alike":
+            given = SimpleNamespace(tenant_id=tenant_id,
+                                    patient_ids=("a", "b"))
+        elif given == "another tenant's":
+            given = OnePerson(other)
+        elif given == "another subject":
+            given, subject = match, "Patient/c"
+        for read in (subject_rows, subject_resources):
+            with pytest.raises(TypeError):
+                read("Observation", subject, tenant_id, one_person=given)
+
+
+@pytest.mark.parametrize("rows", [
+    [], [_patient("a")], [_patient("a"), OTHER["parent"]],
+    [_patient("a"), _patient("b"), dict(OTHER["parent"], id="c")]])
+def test_a_match_cannot_be_made_for_rows_that_do_not_match(
+        app, tenant_id, rows):
+    """The match is run where the object is made, on every row, and its ids
+    cannot be given or changed. MUTATION: skip the match there -> red."""
+    from dataclasses import FrozenInstanceError
+    from r6.caregaps.routes import OnePerson
+    _store(app, tenant_id, *rows)
+    _store(app, f"{tenant_id}-two", _patient("a"), _patient("b"))
+    with app.app_context():
+        with pytest.raises(ValueError):
+            OnePerson(tenant_id)
+        with pytest.raises(TypeError):
+            OnePerson(tenant_id, ("a", "b"))
+        match = OnePerson(f"{tenant_id}-two")
+        for name, value in (("patient_ids", ("a", "c")),
+                            ("tenant_id", tenant_id)):
+            with pytest.raises(FrozenInstanceError):
+                setattr(match, name, value)
 
 
 def test_only_the_brief_uses_the_helper_that_can_combine():
