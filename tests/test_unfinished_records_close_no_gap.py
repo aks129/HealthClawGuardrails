@@ -11,7 +11,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-from r6.caregaps.evaluate import CARE_GAP_RULES, evaluate_care_gaps
+from r6.caregaps.evaluate import (
+    _ON_FILE_NOTES,
+    CARE_GAP_RULES,
+    evaluate_care_gaps,
+)
 from r6.caregaps.report import build_consumer_summary
 from r6.voice import PATIENT, SAMPLE
 
@@ -35,7 +39,9 @@ NOT_DONE = {
 UNREADABLE = (None, "", ["completed", "final"], {"code": "final"})
 RULES = {r["id"]: r["satisfied_by"] for r in CARE_GAP_RULES
          if r["satisfied_by"]["resource"] in DONE}
-
+OBSERVED = [i for i, s in RULES.items() if s["resource"] == "Observation"]
+FINISHED = [(i, status) for i, s in RULES.items()
+            for status in DONE[s["resource"]]]
 
 #: Rules that answer "ask your doctor" when they find nothing, never "due".
 ASKS = {r["id"] for r in CARE_GAP_RULES if r.get("unread_evidence")}
@@ -131,11 +137,18 @@ def test_a_flu_shot_not_given_keeps_the_usual_words(status, voice):
     assert "We didn't find one in your records" in row["note"]
 
 
-ABSENT = {"dataAbsentReason": {"coding": [{"code": "not-performed"}]}}
+def _absent(code):
+    return {"dataAbsentReason": {"coding": [{"code": code}]}}
+
+
+ABSENT = _absent("not-performed")
 VALUE = {"valueQuantity": {"value": 120}}
-#: (what the Observation holds, whether it shows a result)
+#: (what the Observation holds, whether it closes the gap). A result may exist
+#: when the reason is `masked` or `as-text`, so the words must be true of those.
 RESULTS = [
     (ABSENT, False),
+    (_absent("masked"), False),
+    ({**_absent("as-text"), "text": {"div": "<div>5.4 %</div>"}}, False),
     ({"component": [ABSENT, ABSENT]}, False),
     ({**ABSENT, "valueString": None, "component": ["x", None]}, False),
     ({"component": [ABSENT, VALUE]}, True),
@@ -146,26 +159,34 @@ RESULTS = [
 
 
 @pytest.mark.parametrize("voice", [PATIENT, SAMPLE])
-@pytest.mark.parametrize("holds, shows_a_result", RESULTS)
-@pytest.mark.parametrize("rule_id", [
-    rule_id for rule_id, s in RULES.items() if s["resource"] == "Observation"])
-def test_a_final_record_that_says_it_has_no_result_closes_nothing(
-        rule_id, holds, shows_a_result, voice):
+@pytest.mark.parametrize("holds, closes_the_gap", RESULTS)
+@pytest.mark.parametrize("rule_id", OBSERVED)
+def test_a_final_record_that_shows_no_result_closes_nothing(
+        rule_id, holds, closes_the_gap, voice):
     """MUTATION: ignore `_no_result`, its components, or a value beside the
-    reason; or drop the `no-result` wording in either voice -> red."""
+    reason; let `masked` or `as-text` count; drop the `no-result` wording, or
+    say "has no result" again, in either voice -> red."""
     row = _row(rule_id, {**_record(rule_id, "final"), **holds})
-    if shows_a_result:
+    if closes_the_gap:
         assert (row["status"], row["on_file"]) == ("up_to_date", None)
         return
     assert (row["status"], row["on_file"]) == ("due", "no-result")
     said = _said(row, voice)
-    assert "has no result" in said and "isn't marked" not in said
+    assert "has no result" not in said and "isn't marked" not in said
+    assert "doesn't show a result" in row["note"]
+    if voice == SAMPLE:
+        assert "show one without a result" in said
     assert "didn't find" not in said and "Nothing in these" not in said
 
 
-@pytest.mark.parametrize("rule_id, status", [
-    (rule_id, status) for rule_id, s in RULES.items()
-    for status in DONE[s["resource"]]])
+def test_the_sample_voice_has_words_for_every_reason():
+    """MUTATION: add a reason to `_ON_FILE_NOTES` alone -> red."""
+    for why in _ON_FILE_NOTES:
+        said = _said({**_row("lipid-screening"), "on_file": why}, SAMPLE)
+        assert "These made-up records show one" in said, why
+
+
+@pytest.mark.parametrize("rule_id, status", FINISHED)
 def test_a_finished_record_still_closes_the_gap(rule_id, status):
     """MUTATION, one per status: take it out of `_DONE_STATUS` -> red."""
     assert _status(rule_id, _record(rule_id, status)) == "up_to_date"
@@ -173,8 +194,10 @@ def test_a_finished_record_still_closes_the_gap(rule_id, status):
 
 def test_every_rule_that_reads_these_types_is_covered():
     """Six rules; the seventh reads Immunizations (#880). MUTATION: move one
-    rule to a type not listed in DONE -> red."""
+    rule to a type not listed in DONE, or to the other type -> red."""
     assert len(RULES) == 6 and len(CARE_GAP_RULES) == 7
+    assert len(OBSERVED) == 3
+    assert len(FINISHED) == 3 * 1 + 3 * 3
 
 
 def test_a_newer_one_not_done_does_not_hide_an_older_one_that_was():
@@ -202,4 +225,6 @@ def test_a_stored_mammogram_that_was_not_done_is_not_reported_as_done(
                     json={})
     out = {p["name"]: p["valueString"] for p in r.get_json()["parameter"]}
     detail = {d["rule_id"]: d["status"] for d in json.loads(out["detail"])}
-    assert (detail["mammography"] == "up_to_date") is (status == "completed")
+    assert detail["mammography"] == (
+        "up_to_date" if status == "completed"
+        else "indeterminate" if "mammography" in ASKS else "due")

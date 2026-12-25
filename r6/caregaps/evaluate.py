@@ -238,8 +238,10 @@ _DONE_STATUS = {
 
 
 def _no_result(observation):
-    """An Observation that says why it has no result (`dataAbsentReason`, on
-    itself or a component) and holds no value in either place."""
+    """An Observation that holds no value and gives a reason for that
+    (`dataAbsentReason`), each on itself or a component. The reason's code is
+    not read. Some codes mean a result exists: `masked` hides it for privacy,
+    `as-text` left it in the narrative. So say only that none is shown."""
     parts = [observation,
              *map(as_dict, as_list(observation.get("component")))]
     return (any(p.get("dataAbsentReason") for p in parts)
@@ -257,7 +259,7 @@ def _counts(resource, resource_type):
 #: What to say when the only matching record on file does not count, by why.
 _ON_FILE_NOTES = {
     "unfinished": "We found a record of one, but it isn't marked as finished.",
-    "no-result": "We found a record of one, but it has no result.",
+    "no-result": "We found a record of one, but it doesn't show a result.",
 }
 
 
@@ -371,7 +373,8 @@ def evaluate_care_gaps(patient, conditions=None, observations=None,
                 # Always a key, as `last_done` is.
                 "citation": citation_for(rule["id"]),
                 "last_done": None, "note": "",
-                # Set when a matching record is on file but does not count.
+                # On a `due` row, why a Procedure or Observation in the
+                # window matches but does not count (`_on_file`).
                 "on_file": None}
 
         # Sex gate

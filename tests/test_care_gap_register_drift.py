@@ -257,3 +257,13 @@ def test_the_statuses_that_count_are_the_ones_listed():
     refused = set(re.findall(r"`([^`]+)`", refused.split("\n- ")[0]))
     assert "not-done" in refused
     assert not refused & set().union(*_DONE_STATUS.values())
+
+
+def test_the_words_for_a_record_that_does_not_count_are_the_ones_listed():
+    """A clinician initials the register's copy. MUTATION: reword either
+    sentence in `_ON_FILE_NOTES` -> red."""
+    from r6.caregaps.evaluate import _ON_FILE_NOTES
+    text = " ".join(REGISTER.read_text(encoding="utf-8").split())
+    assert len(_ON_FILE_NOTES) == 2
+    for sentence in _ON_FILE_NOTES.values():
+        assert f'"{sentence}' in text, sentence

@@ -150,7 +150,7 @@ def _sample_line(r, phrase):
         why = {
             "unfinished": "These made-up records show one that isn't marked "
                           "as finished.",
-            "no-result": "These made-up records show one that has no result.",
+            "no-result": "These made-up records show one without a result.",
         }.get(r.get("on_file"), "Nothing in these made-up records shows one.")
         return f"The sample person may be due for {phrase}. {why}"
     if status == "up_to_date":
