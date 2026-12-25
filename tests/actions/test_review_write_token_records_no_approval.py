@@ -166,7 +166,10 @@ def test_a_credential_for_another_form_is_refused(
 def test_the_same_credential_works_again_after_a_refused_review(
         client, app, tenant_headers, auth_headers, tenant_id):
     """Not nonce-consumed: a review refused 422 (no attestation) is
-    corrected and sent again on the credential the page already holds."""
+    corrected and sent again on the same credential.
+
+    MUTATION: pass consume_nonce=True in _require_approval_credential
+    -> red."""
     _seed(app, tenant_id, [PATIENT])
     action_id = _staged_form_fill(client, tenant_headers, auth_headers)
     headers = approval_headers(app, auth_headers, action_id)
@@ -174,3 +177,33 @@ def test_the_same_credential_works_again_after_a_refused_review(
     assert first.status_code == 422, first.get_data(as_text=True)
     again = _post_answers(client, headers, action_id, {'nka': 'true'})
     assert again.status_code == 200, again.get_data(as_text=True)
+
+
+def test_a_second_submit_after_the_review_landed_is_refused_either_way(
+        client, app, tenant_headers, auth_headers, tenant_id):
+    """The double tap. A recorded review changes the payload, so the
+    credential it was sent on no longer matches: 401. A caller that mints
+    one per submit, as the approve surface does, reaches the 409 that says
+    the review was already submitted. Neither records a second one.
+
+    MUTATION: drop `operation=` from _require_approval_credential -> red,
+    the first credential reaches the 409."""
+    _seed(app, tenant_id, [PATIENT])
+    action_id = _staged_form_fill(client, tenant_headers, auth_headers)
+    headers = approval_headers(app, auth_headers, action_id)
+    first = _post_answers(client, headers, action_id, {'nka': 'true'})
+    assert first.status_code == 200, first.get_data(as_text=True)
+
+    same = _post_answers(client, headers, action_id, {'nka': 'true'})
+    assert same.status_code == 401, same.get_data(as_text=True)
+    fresh = _post_answers(client,
+                          approval_headers(app, auth_headers, action_id),
+                          action_id, {'nka': 'true'})
+    assert fresh.status_code == 409, fresh.get_data(as_text=True)
+    assert 'already been submitted' in fresh.get_json()['error']
+
+    assert len(_confirmations(app, action_id)) == 1
+    with app.app_context():
+        assert R6Resource.query.filter_by(
+            resource_type='QuestionnaireResponse',
+            tenant_id=tenant_id).count() == 1

@@ -35,8 +35,8 @@ from tests.approval_helpers import approval_headers, propose_headers, reviewed
 
 
 def _require(cond, msg):
-    """Set-up check. RuntimeError, so a strict xfail with
-    raises=AssertionError does not swallow a broken set-up."""
+    """Set-up check. RuntimeError, so a broken set-up is told apart from
+    the assertion a test makes."""
     if not cond:
         raise RuntimeError(msg)
 
@@ -118,7 +118,7 @@ def test_another_tenants_write_token_cannot_review(
     # Their token, their tenant header, our action id.
     r = _review(client, {'X-Tenant-Id': 'sec1118-other-tenant',
                          'X-Step-Up-Token': other}, action_id, {'ack': 'true'})
-    assert r.status_code in (401, 404), r.get_data(as_text=True)
+    assert r.status_code == 404, r.get_data(as_text=True)
     assert _confirmations(app, action_id) == []
 
 
@@ -129,7 +129,10 @@ def test_an_audit_failure_on_the_review_post_fails_closed(
     import r6.actions.review as review
     action_id = _staged(client, tenant_headers, auth_headers, CURATR)
 
+    ran = []
+
     def boom(*a, **k):
+        ran.append(1)
         raise AuditWriteError('forced')
     monkeypatch.setattr(review, 'add_audit_event', boom)
     try:
@@ -137,7 +140,8 @@ def test_an_audit_failure_on_the_review_post_fails_closed(
         code = r.status_code
     except AuditWriteError:
         code = 500
-    assert code != 200
+    assert ran, 'refused before the audit write'
+    assert code == 500
     assert _confirmations(app, action_id) == []
 
 

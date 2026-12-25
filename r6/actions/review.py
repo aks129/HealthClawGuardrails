@@ -741,6 +741,11 @@ def review_submit(action_id):
     # Werkzeug HTML 500 rejects the promise and the patient sees nothing move
     # at all. A phone double-tap is the ordinary way to reach that. Answer
     # instead, before any FHIR work or QuestionnaireResponse row is created.
+    #
+    # Who gets here: a caller that mints a credential for each submit, as the
+    # approve surface does. The first review changed the payload, so a second
+    # submit on the FIRST credential is refused 401 at the gate above, before
+    # this line. Nothing is recorded twice either way (#1116).
     if has_confirmation(action_id):
         return _error(409, 'This review has already been submitted. Your '
                            'answers were recorded and approved; nothing '
