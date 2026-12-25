@@ -21,6 +21,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - A patient id may be as long as the store holds (255 characters) wherever a
   record is matched to its patient. Labs, care gaps and quality skipped the
   records of a patient whose id was over 128, without saying so.
+- Intake form: when an account holds more than one patient record and the
+  request does not name one, no form is drafted. The review page and the
+  submit both say why and what to do next. Before, the form was filled from
+  whichever record the database returned first, which could be another
+  person's. A form approved before the second record arrived is not shown
+  again, and can still be declined (#1309).
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)

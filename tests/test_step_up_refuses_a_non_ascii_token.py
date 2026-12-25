@@ -171,6 +171,9 @@ ROWS = [
               'stated': {'topic': 'hours'}}),
     Row('actions-call-outcome', 'r6/actions/call_outcome.py:call_outcome',
         'GET', '/r6/actions/no-such-action/outcome', 401),
+    Row('actions-call-transcript',
+        'r6/actions/call_transcript.py:call_transcript',
+        'GET', '/r6/actions/no-such-action/transcript', 401),
     # #1217. The grant is checked before the body is parsed.
     Row('smbp-enroll', 'r6/smbp/routes.py:enroll',
         'POST', '/r6/smbp/enroll', 401,
