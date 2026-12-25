@@ -73,9 +73,6 @@ LOINC_RANGES = {
                 "source": "ata-lipid"},
     "13457-7": {"name": "LDL cholesterol", "unit": "mg/dL", "high": 130,
                 "source": "ata-lipid"},
-    # Measured rather than calculated LDL: same analyte, unit and target.
-    "2089-1":  {"name": "LDL cholesterol", "unit": "mg/dL", "high": 130,
-                "source": "ata-lipid"},
     "2085-9":  {"name": "HDL cholesterol", "unit": "mg/dL", "low": 40,
                 "sex": {"female": {"low": 50}},
                 "source": "ata-lipid"},
