@@ -539,7 +539,11 @@ def test_no_resource_query_file_ignores_soft_delete():
 #: 3744 -> 3747 (FHI-60): purge and Fasten revoke log the exception class
 #: instead of a traceback, and connect-diagnostic logs Fasten's request id
 #: under the security ruling (r6/log_safety.py vendor_request_id).
-_GOD_MODULE_LINES = 3747
+#: 3747 -> 3763 (#1321): three routes answer 409 when an import would join two
+#: people under one Patient id. The check and the answer's body are in
+#: r6/reused_patient_id.py; each route keeps its own catch, because each
+#: answers in its own shape.
+_GOD_MODULE_LINES = 3763
 
 
 def test_the_god_module_only_shrinks():
