@@ -56,6 +56,7 @@ def test_real_names_and_numbers_are_printable(value):
     'Johnː Yes',     # MODIFIER LETTER TRIANGULAR COLON (Lm)
     'John ः Yes',    # DEVANAGARI SIGN VISARGA, on no letter
     'Johnः Yes',     # the same, on a Latin letter
+    'Joःhn',         # inside a Latin word, where only the script tells
     'John: Yes', 'John： Yes', 'John∶ Yes', 'John‎',
     'John‮', 'John\nYes', '́John', 'x' * 65, '',
     # R3-2: other look-alike colons, and a same-script visarga where it
@@ -222,6 +223,38 @@ def test_a_row_changed_after_the_page_is_refused(
     assert r.status_code == 422, r.get_data(as_text=True)
     assert STALE in r.get_json()['error']
     assert _nothing_recorded(app, tenant_id, action_id)
+
+
+def test_a_record_that_becomes_readable_after_the_page_is_refused(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch):
+    """The page said the record could not be read. A Patient with nothing to
+    show then arrives: no answer and no row differs, only that.
+
+    MUTATION: leave the record state out of _draft_digest -> red."""
+    action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
+                        monkeypatch, resources=())
+    shown = reviewed(client, auth_headers, action_id, {'nka': 'true'})
+    _seed(app, tenant_id, [{'resourceType': 'Patient', 'id': PATIENT['id']}])
+
+    r = _submit(client, app, auth_headers, action_id, shown)
+    assert r.status_code == 422, r.get_data(as_text=True)
+    assert STALE in r.get_json()['error']
+    assert _nothing_recorded(app, tenant_id, action_id)
+
+
+def test_the_page_digest_cannot_stand_in_for_another_digest():
+    """One key signs three digests; the label keeps this one apart.
+
+    MUTATION: drop _REVIEW_DRAFT_LABEL -> red."""
+    import hashlib
+    import hmac
+    from r6.actions import confirmations
+    bare = hmac.new(confirmations._digest_key(), b'a1:{}',
+                    hashlib.sha256).hexdigest()
+    assert confirmations.review_draft_digest('a1', {}) != bare
+    assert confirmations.review_draft_digest(
+        'a1', {}) != confirmations.reviewed_answers_digest('a1', '{}')
 
 
 def test_a_digest_from_another_actions_page_is_refused(
