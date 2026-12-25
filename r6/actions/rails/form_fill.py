@@ -10,13 +10,16 @@ fabricates a completed form.
   - PUBLIC_BASE_URL unset               -> failed / PROVIDER_NOT_CONFIGURED
   - no reviewed QR on the action        -> needs_review (never 'completed')
   - reviewed QR vanished (deleted/stale)-> failed / STALE_SOURCE_DATA
+  - reviewed QR not the reviewed answers-> needs_review (#1163)
   - any render/persist/link exception   -> failed / PROVIDER_ERROR
 Only on a fully rendered+persisted+linked PDF does it return 'completed'.
 """
 
 import os
 
+from r6 import constant_time
 from r6.actions import errors
+from r6.actions.confirmations import reviewed_answers_digest
 from r6.actions.registry import ExecutionResult, register_executor
 from r6.models import R6Resource
 
@@ -73,6 +76,32 @@ class FormFillExecutor:
         if row is None:
             return ExecutionResult(status='failed',
                                    error=errors.STALE_SOURCE_DATA)
+
+        # (3a) The answers must be the ones the person reviewed (#1163). The
+        # payload names the response by id, and a write token can PUT over
+        # that id, so an id alone let the answers change between the review
+        # and this read. The review route stores a keyed digest of the stored
+        # response beside the id. Without a match nothing is rendered: the
+        # honest state is needs_review, as for no review. The two reasons
+        # differ because no digest shows only that none was recorded (an id
+        # planted at propose, or a review from before the digest existed),
+        # not that anything was rewritten.
+        expected = action.payload.get('reviewed_qr_digest')
+        if not isinstance(expected, str):
+            return ExecutionResult(
+                status='needs_review',
+                outcome={'reason': 'there is no record of which answers '
+                                   'were reviewed, so no form was made'},
+            )
+        if not constant_time.equal(
+                expected, reviewed_answers_digest(action.id,
+                                                  row.resource_json)):
+            return ExecutionResult(
+                status='needs_review',
+                outcome={'reason': 'the answers on file are not the ones '
+                                   'that were reviewed, so no form was '
+                                   'made'},
+            )
         reviewed_qr = row.to_fhir_json()
 
         # (4)-(7) Render -> persist -> link. Any failure here maps to a loud
