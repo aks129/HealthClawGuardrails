@@ -44,7 +44,7 @@ def _ids(rows):
     lambda i: _visit(f"o{i}", start=None),
     lambda i: _visit(f"o{i}", start="last spring"),
     lambda i: _visit(f"o{i}", start=2026),
-    lambda i: _visit(f"o{i}", start="99999-01-01"),
+    lambda i: _visit(f"o{i}", start="99999-01-15"),
     lambda i: _visit(f"o{i}", start="99"),
     lambda i: _visit(f"o{i}", start="2026-13-40"),
     lambda i: {**_visit(f"o{i}"), "actualPeriod": "2026"},
