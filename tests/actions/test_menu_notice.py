@@ -145,8 +145,9 @@ def test_an_ordinary_call_is_flagged(app):
     [MENU, OPEN, HOURS], [PERSON, OPEN, _callee('Press 1 for hours')],
     [PERSON, OPEN, _agent('Representative.'), HOURS],
     # A menu in words this does not read, or a turn with none.
-    [PERSON, OPEN, _callee('Para espa\u00f1ol, uno'), HOURS],
-    [PERSON, OPEN, _callee('...'), HOURS],
+    [PERSON, OPEN, _callee('Para espa\u00f1ol, uno')],
+    [PERSON, OPEN, _callee('...')],
+    [_callee('Thanks.Press 1 to go on.'), OPEN, HOURS],
     # Never said, or garbled, cut off, split or denied.
     [PERSON, ASK, HOURS],
     [PERSON, _agent('Hi, this is an AI assistant, and this call is bean '
