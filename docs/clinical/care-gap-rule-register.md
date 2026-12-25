@@ -245,6 +245,9 @@ what a verdict above means.
   and the brief's lists of conditions, medicines, labs and visits, read every
   Patient row in the tenant whether or not the rows match, and say nothing of
   it.
+- **Mixed with no warning:** if two sources use the same Patient id, the second
+  replaces the first. One row is left, nothing is compared, and both people's
+  records count as one person's, for screenings too (#1321).
 - A record carrying the reference its type does not use (an `Immunization`
   with a `subject`), or a reference of the wrong shape, is unreadable and
   closes nothing.

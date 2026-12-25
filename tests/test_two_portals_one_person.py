@@ -496,12 +496,20 @@ def test_only_the_two_screening_routes_can_combine():
 
 def test_only_resolve_person_makes_a_match():
     """A match made anywhere else would combine without the warning.
-    MUTATION: make a `OnePerson` in another module, or a second time -> red."""
-    uses = {where: sorted(ast.unparse(n) for n in _uses(text, "OnePerson"))
-            for where, text in _our_python() if "OnePerson" in text}
-    assert uses == {"r6/caregaps/routes.py": [
-        "OnePerson",  # the check in `subject_rows`
-        "OnePerson(tenant_id)"]}
+    MUTATION: make a `OnePerson` in another module, a second time, or in a
+    helper that `resolve_person` calls -> red."""
+    using = {where: text for where, text in _our_python()
+             if "OnePerson" in text}
+    assert {where: len(_uses(text, "OnePerson"))
+            for where, text in using.items()} == {"r6/caregaps/routes.py": 2}
+    [text] = using.values()
+    within = {f.name: [ast.unparse(n)
+                       for n in _uses(ast.unparse(f), "OnePerson")]
+              for f in ast.walk(ast.parse(text))
+              if isinstance(f, ast.FunctionDef)}
+    assert {name: found for name, found in within.items() if found} == {
+        "resolve_person": ["OnePerson(tenant_id)"],
+        "subject_rows": ["OnePerson"]}
 
 
 @pytest.mark.parametrize("given", [
