@@ -10,11 +10,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Imports: a Patient that would replace a stored one under the same id is
   refused when it came from a different recorded source, or when its details
   do not show the same person (#1321). None of that import is stored, except
-  that a portal import which meets the clash only while storing, because
-  another import stored that Patient in the meantime, keeps what it had
+  that a portal import which meets the clash only while storing, for example
+  because another import stored that Patient in the meantime, keeps what it had
   already committed and says so in its message and audit entry (`kept=N`). A
-  file upload, a connected app's bundle and `Bundle/$ingest-context` answer
-  409 (`patient_id_in_use` on the first two); a connected app that has
+  file upload, a connected app's bundle, a caller's own bundle to
+  `/internal/seed` and `Bundle/$ingest-context` answer 409
+  (`patient_id_in_use` on the first three); a connected app that has
   already had its 200 is not told, but the person is. A portal import ends as
   `failed` with that reason. A portal export is now downloaded whole, into a temporary
   file, before any of it is stored, so a download that breaks off keeps

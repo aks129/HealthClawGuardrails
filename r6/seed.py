@@ -15,6 +15,7 @@ from models import db
 from r6.models import R6Resource
 from r6.audit import AuditWriteError, add_audit_event
 from r6.log_safety import loggable_id
+from r6.reused_patient_id import refuse_reused_ids
 from r6.sdc.intake import intake_questionnaire
 
 logger = logging.getLogger(__name__)
@@ -234,6 +235,10 @@ def seed_demo_data(tenant_id: str = 'desktop-demo', resources: list[dict] | None
                 # the history dated from now, as on a fresh tenant.
                 history = {}
             resources = [history.get(r.get('id'), r) for r in resources]
+    else:
+        # Each resource commits on its own and a live Patient is skipped, so
+        # another person's records would join the one stored (#1321).
+        refuse_reused_ids(tenant_id, resources, source)
 
     patient_id = None
     created = 0
@@ -289,7 +294,9 @@ def seed_demo_data(tenant_id: str = 'desktop-demo', resources: list[dict] | None
                     detail=('seed record rewritten: corrected medication code'
                             if stale else
                             'seeded via auto-seed on first boot'),
-                    source=source)
+                    # A caller's bundle was checked above. The built-in set is
+                    # ours to restore, and must not stop the app from booting.
+                    source=source, check_patient=False)
             except Exception:
                 # The revive and its audit row share the transaction, so
                 # nothing landed; abort loudly as an audit failure does below.

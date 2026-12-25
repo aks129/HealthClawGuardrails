@@ -154,6 +154,20 @@ def by_context(client, tenant, resources, monkeypatch):
     return True
 
 
+def by_seed(client, tenant, resources, monkeypatch):
+    monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', SECRET)
+    r = client.post('/r6/fhir/internal/seed',
+                    json={'tenant_id': tenant,
+                          'bundle': {'resourceType': 'Bundle', 'entry': [
+                              {'resource': x} for x in resources]}},
+                    headers={'X-Internal-Secret': SECRET})
+    if r.status_code == 201:
+        return False
+    assert r.status_code == 409
+    assert r.get_json() == {'error': REFUSED_CODE, 'message': REFUSED_MESSAGE}
+    return True
+
+
 WAYS = {'file': by_file, 'connected-app': by_connected_app,
         'portal': by_portal, 'context': by_context}
 every_way = pytest.mark.parametrize('way', WAYS.values(), ids=WAYS)
@@ -363,6 +377,7 @@ def test_each_patient_is_compared_with_the_one_before_it(
 
 def test_a_finished_import_counts_only_what_it_stored(
         client, tenant_id, monkeypatch, told):
+    """MUTATION: keep counting the records rolled back -> red."""
     real = ingester._ingest_one
 
     def ingest_one(resource, *a, **k):
@@ -409,6 +424,42 @@ def test_an_export_too_large_for_memory_is_stored_whole(
     assert len(rows(tenant_id)) == 26
     assert by_portal(client, tenant_id, [*records, BEN], monkeypatch,
                      task='job-2') is True
+
+
+@pytest.mark.parametrize('deleted', [False, True])
+def test_a_callers_seed_bundle_is_refused_too(
+        client, tenant_id, monkeypatch, deleted):
+    """It skips a live Patient and commits one record at a time. MUTATION: do
+    not check it first -> red, the readings join the person stored."""
+    store(tenant_id, ANN)
+    R6Resource.query.filter_by(tenant_id=tenant_id).one().is_deleted = deleted
+    db.session.commit()
+    assert by_seed(client, tenant_id, [reading('b'), BEN],
+                   monkeypatch) is True
+    assert rows(tenant_id) == {('Patient', PID): ANN}
+    failures = [a for a in audits(tenant_id) if a.outcome == 'failure']
+    assert [a.detail for a in failures] == [f'refused: {REFUSED_CODE}']
+    assert by_seed(client, tenant_id, [ANN, reading('a')],
+                   monkeypatch) is False
+
+
+def test_the_built_in_patient_comes_back_after_an_edit_and_a_delete(
+        client, tenant_id):
+    """It is ours, and it is seeded when the app starts. MUTATION: check it
+    as an import -> red, the app would not boot."""
+    from r6.seed import seed_demo_data
+    seed_demo_data(tenant_id)
+    row = R6Resource.query.filter_by(
+        tenant_id=tenant_id, resource_type='Patient').one()
+    ours, pid = row.resource_json, row.id
+    row.update_resource(json.dumps({**BEN, 'id': pid}))
+    row.is_deleted = True
+    db.session.commit()
+    seed_demo_data(tenant_id)
+    row = R6Resource.query.filter_by(
+        tenant_id=tenant_id, resource_type='Patient').one()
+    assert json.loads(row.resource_json) == json.loads(ours)
+    assert row.is_deleted is False
 
 
 def test_each_link_is_downloaded_once(client, tenant_id, monkeypatch):

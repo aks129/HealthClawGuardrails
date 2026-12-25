@@ -17,6 +17,8 @@ and the same full birth date, still count as one person.
 """
 import json
 
+from models import db
+from r6.audit import add_audit_event
 from r6.models import R6Resource
 
 REFUSED_CODE = 'patient_id_in_use'
@@ -127,3 +129,14 @@ def refuse_reused_ids(tenant_id, resources, source):
             raise ReusedPatientId()
         seen[patient_id] = patient
     return compared
+
+
+def refuse_import(tenant_id, event_type, agent_id, detail='',
+                  resource_type=None):
+    """Drop what the request had written, audit why, and return the answer."""
+    db.session.rollback()
+    add_audit_event(event_type, resource_type, None, agent_id=agent_id,
+                    tenant_id=tenant_id, outcome='failure',
+                    detail=f'{detail} refused: {REFUSED_CODE}'.strip())
+    db.session.commit()
+    return {'error': REFUSED_CODE, 'message': REFUSED_MESSAGE}

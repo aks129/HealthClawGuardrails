@@ -52,8 +52,7 @@ from r6.access import (Scope, Tenant, TenantRejected, TenantSource,
                        tenant_from_request)
 from r6.stepup import generate_step_up_token
 from r6.oauth import register_oauth_routes
-from r6.reused_patient_id import (REFUSED_CODE, REFUSED_MESSAGE,
-                                  ReusedPatientId)
+from r6.reused_patient_id import ReusedPatientId, refuse_import
 from r6.read_auth import (
     authenticate_tenant_read,
     read_auth_enabled as _read_auth_enabled,
@@ -1106,13 +1105,9 @@ def ingest_context():
     except ValueError as e:
         return _operation_outcome('error', 'invalid', str(e)), 400
     except ReusedPatientId:
-        db.session.rollback()
-        add_audit_event('create', 'Bundle', None,
-                        agent_id=request.headers.get('X-Agent-Id'),
-                        tenant_id=tenant_id, outcome='failure',
-                        detail=f'refused: {REFUSED_CODE}')
-        db.session.commit()
-        return _operation_outcome('error', 'conflict', REFUSED_MESSAGE), 409
+        refused = refuse_import(tenant_id, 'create', resource_type='Bundle',
+                                agent_id=request.headers.get('X-Agent-Id'))
+        return _operation_outcome('error', 'conflict', refused['message']), 409
     except Exception as exc:
         db.session.rollback()
         logger.error('Failed to ingest bundle: %s', type(exc).__name__)
@@ -2160,7 +2155,11 @@ def seed_tenant():
     else:
         resources = None  # use built-in defaults
 
-    count = seed_demo_data(tenant_id, resources=resources)
+    try:
+        count = seed_demo_data(tenant_id, resources=resources)
+    except ReusedPatientId:  # only a caller's bundle, before any of it lands
+        return jsonify(refuse_import(tenant_id, 'create', 'seed',
+                                     resource_type='Bundle')), 409
 
     token = None
     try:
@@ -2388,15 +2387,9 @@ def ingest_bundle():
         except ReusedPatientId:
             # The one entry that refuses the whole upload (#1321): the other
             # entries may be this second person's records.
-            db.session.rollback()
-            add_audit_event(
-                event_type='ingest_bundle', agent_id='direct-upload',
-                tenant_id=tenant_id, outcome='failure',
-                detail=(f'entries={len(entries_raw)} refused: {REFUSED_CODE} '
-                        f'correlation={correlation_id}'))
-            db.session.commit()
-            return jsonify({'error': REFUSED_CODE,
-                            'message': REFUSED_MESSAGE}), 409
+            return jsonify(refuse_import(
+                tenant_id, 'ingest_bundle', 'direct-upload',
+                f'entries={len(entries_raw)} correlation={correlation_id}')), 409
         except Exception as exc:  # noqa: BLE001
             # NEVER return `str(exc)` — SQL driver messages can echo
             # statements and parameters that carry PHI. Log ONLY the

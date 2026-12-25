@@ -324,7 +324,9 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
         curatr_eligible_ids: list[tuple[str, str]] = []  # (resource_type, resource_id)
 
         try:
-            logger.info('Fasten: streaming download for job %s', task_id)
+            # Before the download: a full disk would end the job there.
+            logger.info('Fasten: streaming download for job %s; temporary '
+                        'directory %s', task_id, tempfile.gettempdir())
             # An unnamed file, gone when it is closed, and on disk only past
             # _EXPORT_IN_MEMORY: exports run to gigabytes.
             with tempfile.SpooledTemporaryFile(
@@ -340,8 +342,7 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                 patients = refuse_reused_ids(
                     tenant_id, _export_patients(export), 'fasten')
                 logger.info('Fasten job %s: compared %d Patient(s) before '
-                            'storing; temporary directory %s', task_id,
-                            patients, tempfile.gettempdir())
+                            'storing', task_id, patients)
                 export.seek(0)
 
                 for raw_line in export:
@@ -489,8 +490,8 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                            REFUSED_CODE, saved)
             try:
                 from r6.telegram_push import notify_tenant
-                # Some are kept only when another import stored the Patient
-                # after this one had checked and begun to store.
+                # Some are kept when, for example, another import stored the
+                # Patient after this one had checked and begun to store.
                 notify_tenant(tenant_id, STOPPED_PARTWAY_MESSAGE if saved
                               else REFUSED_MESSAGE)
             except Exception:  # pragma: no cover - defensive
@@ -539,7 +540,7 @@ def _ingest_one(resource: dict, tenant_id: str,
                 agent_id: str = 'fasten-connect',
                 detail: str = 'Ingested via Fasten EHI export',
                 allowed_types: frozenset | None = None,
-                *, source: str | None,
+                *, source: str | None, check_patient: bool = True,
                 ) -> tuple[str, str | None]:
     """
     Ingest a single FHIR resource into the guardrails store.
@@ -550,6 +551,7 @@ def _ingest_one(resource: dict, tenant_id: str,
     or not a string (an int is coerced; a bool, float, list or object is not).
     Raises on unexpected DB errors, and ReusedPatientId when a Patient would
     overwrite someone else's (#1321); the caller then drops the whole import.
+    `check_patient=False` is for the seed, which has checked already.
 
     `agent_id` and `detail` parameterize the audit event so a caller other
     than Fasten (e.g. the #227 direct-upload path) records honest provenance
@@ -599,7 +601,7 @@ def _ingest_one(resource: dict, tenant_id: str,
         tenant_id=tenant_id, resource_type=resource_type, id=resource_id
     ).first()
     if existing:
-        if resource_type == 'Patient':
+        if resource_type == 'Patient' and check_patient:
             refuse_reused_id(existing, resource, source)
         # Re-ingest of a row we already hold — including one that was
         # soft-deleted: a fresh import of the same (tenant, type, id)
