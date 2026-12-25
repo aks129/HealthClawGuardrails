@@ -225,16 +225,22 @@ def _resource_date(resource, resource_type=None):
     return None
 
 
-def _counts(resource, resource_type):
-    """Whether a record's status lets it close a gap.
+#: The statuses that show the thing was done, per resource type. `not-done`
+#: records one that did NOT happen and `entered-in-error` one that never did;
+#: `stopped` ended early, and `preliminary` may be incomplete. Any other
+#: status, a missing one, or a type not listed here closes nothing: a wrong
+#: "up to date" costs a screening, and a wrong "due" only a question.
+_DONE_STATUS = {
+    "Immunization": {"completed"},
+    "Procedure": {"completed"},
+    "Observation": {"final", "amended", "corrected"},
+}
 
-    An Immunization closes one only when `completed`: `not-done` records a
-    shot that was NOT given, and `entered-in-error` one that never happened.
-    Other types are not filtered here (the register says so).
-    """
-    if resource_type == "Immunization":
-        return string_field(resource, "status") == "completed"
-    return True
+
+def _counts(resource, resource_type):
+    """Whether a record's status lets it close a gap."""
+    return (string_field(resource, "status")
+            in _DONE_STATUS.get(resource_type, ()))
 
 
 def _has_diabetes(conditions):

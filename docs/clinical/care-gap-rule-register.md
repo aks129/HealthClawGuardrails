@@ -201,13 +201,21 @@ what a verdict above means.
   the redaction that truncates birth dates elsewhere does not apply here. A
   partial date reaches this rule only if the record arrived that way.
 
-**Resource status**
+**Resource status** — **awaiting clinician initial**: until now only an
+`Immunization`'s status was checked, so a `Procedure` marked `not-done` closed
+the gap
 
-- An `Immunization` closes a gap only when its `status` is `completed`:
-  `not-done` and `entered-in-error` never do (#880).
-- The `status` of every other closing record is **never checked**. A
-  `Procedure` or `Observation` marked `entered-in-error` closes the gap. This
-  applies to the six rules other than `flu-immunization`.
+- A record closes a gap only when its `status` shows the thing was done:
+  - `Immunization` and `Procedure`: `completed`.
+  - `Observation`: `final`, `amended` or `corrected`.
+- Every other status closes nothing: `not-done`, `entered-in-error`,
+  `preparation`, `in-progress`, `on-hold`, `stopped`, `registered`,
+  `preliminary`, `cancelled` and `unknown`. Nor does a missing one.
+- Two of these are judgement calls. A `stopped` procedure may have gone far
+  enough to count, and a `preliminary` result may only be waiting for a
+  signature. Both read as not found, so the person may be told they are due.
+- An `Observation` that is `final` but says it has no result
+  (`dataAbsentReason`) still closes the gap.
 - Soft-deleted records are excluded (#422).
 
 **Whose record it is** — **awaiting clinician initial** (changed in #880)
@@ -274,9 +282,8 @@ what a verdict above means.
    recommendation a cadence came from without reading the commit that set it.
 2. **`diabetes-a1c` is patient-visible and has never been clinically
    reviewed** (#389, PRD 5 §3).
-3. **Resource `status` is ignored on every closing record except an
-   `Immunization`**, so an `entered-in-error` result or procedure can report a
-   patient as up to date.
+3. **A diabetes `Condition`'s status is not checked.** One marked
+   `entered-in-error` or `refuted` still makes `diabetes-a1c` apply.
 4. **`diabetes-a1c` decides before it knows the patient's age.** The diagnosis
    gate precedes the age gate, so an unknown date of birth yields
    `not_applicable` rather than `indeterminate`. Neither caller reaches this
