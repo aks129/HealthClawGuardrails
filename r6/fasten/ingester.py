@@ -459,7 +459,8 @@ def _ingest_one(resource: dict, tenant_id: str,
     Ingest a single FHIR resource into the guardrails store.
 
     Returns ('ok', resource_id) on success, ('skipped', None) for unsupported
-    types, ('forbidden', None) for a type excluded by `allowed_types`, or
+    types, ('forbidden', None) for a type excluded by `allowed_types`,
+    ('locked', None) for a record of an approved form (audited here), or
     ('invalid_id', None) for a caller-supplied id outside the FHIR id shape
     or not a string (an int is coerced; a bool, float, list or object is not).
     Raises on unexpected DB errors.
@@ -523,13 +524,14 @@ def _ingest_one(resource: dict, tenant_id: str,
         try:
             existing.update_resource(resource_json)
         except RecordLocked:
-            # A completed form's record (#1173). Audited like the PUT and
+            from r6.record_lock import AUDIT_DETAIL
+            # An approved form's record (#1173). Audited like the PUT and
             # $ingest-context refusals, and returned rather than raised, so
             # the caller's savepoint does not roll the audit row back.
             add_audit_event('update', resource_type=resource_type,
                             resource_id=resource_id, tenant_id=tenant_id,
                             agent_id=agent_id, outcome='failure',
-                            detail='refused: record of a completed form')
+                            detail=AUDIT_DETAIL)
             return 'locked', None
         existing.source = source
         # Lifting a tombstone is recorded as such (#558): the audit row

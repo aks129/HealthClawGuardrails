@@ -120,7 +120,7 @@ class ContextBuilder:
                 ).first()
 
                 if existing:
-                    # Raises RecordLocked for a completed form's records
+                    # Raises RecordLocked for an approved form's records
                     # (#1171); the route answers 400 and audits it.
                     existing.update_resource(resource_json)
                     # A re-ingest of a tombstoned (tenant, type, id) revives

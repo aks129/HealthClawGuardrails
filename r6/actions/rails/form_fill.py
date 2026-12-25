@@ -383,20 +383,27 @@ def delivered_record_locked(tenant_id, resource_type, resource_id):
     actions = ProposedAction.query.filter(
         ProposedAction.tenant_id == tenant_id,
         ProposedAction.kind == 'form-fill',
-        ProposedAction.status.in_(('executing', 'completed'))).all()
+        ProposedAction.status.in_(('executing', 'completed')))
     if resource_type == 'QuestionnaireResponse':
         return any(a.payload.get('reviewed_qr_id') == resource_id
                    for a in actions)
-    return any(a.external_ref == resource_id for a in actions)
+    return actions.filter(
+        ProposedAction.external_ref == resource_id).first() is not None
 
 
 def _set_ref(action, expected, ref):
     """Record (or clear) the delivered document's id on the executing
-    action, committed, so another request's lock check reads it."""
+    action, committed, so another request's lock check reads it.
+
+    Raises, before the commit, when there is no such executing action to
+    record it on (the reaper moved it, say): the document would otherwise be
+    stored with nothing to lock it."""
     from r6.actions.models import ProposedAction
-    ProposedAction.query.filter_by(
+    moved = ProposedAction.query.filter_by(
         id=action.id, status='executing', external_ref=expected).update(
         {'external_ref': ref}, synchronize_session=False)
+    if ref is not None and moved != 1:
+        raise RuntimeError('the form is no longer being made')
     db.session.commit()
 
 

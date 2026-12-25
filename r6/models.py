@@ -38,13 +38,18 @@ _AUDIT_OUTCOME_DETAIL_TEXT = {
 }
 
 
+#: The one refusal sentence, on every door. "Approved", not "completed": the
+#: lock holds from the moment the approved form starts being made.
+LOCKED_RECORD_MESSAGE = ('This record belongs to an approved form and '
+                         'cannot be replaced')
+
+
 class RecordLocked(ValueError):
     """A write to a record the server holds fixed (#1171). The message is a
     fixed sentence, never record content; type and id are for the audit."""
 
     def __init__(self, resource_type, resource_id):
-        super().__init__('this record belongs to a completed form and '
-                         'cannot be replaced')
+        super().__init__(LOCKED_RECORD_MESSAGE)
         self.resource_type = resource_type
         self.resource_id = resource_id
 
@@ -185,7 +190,7 @@ class R6Resource(db.Model):
         and rewritten content is no longer what that channel delivered.
         `_ingest_one` sets it again afterwards when the rewrite IS an ingest.
 
-        Refuses a completed form's delivered records (#1171) here, on the
+        Refuses an approved form's delivered records (#1171) here, on the
         one method every upsert path calls (PUT, $ingest-context, the
         upload/SHC/Fasten ingester), so a new door inherits the lock.
         """
