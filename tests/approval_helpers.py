@@ -56,9 +56,10 @@ def page_digest(client, headers, action_id):
 def reviewed(client, headers, action_id, decisions, strict=True):
     """The decisions plus the digest of the page they were made on.
 
-    strict=False leaves the decisions as they are when no page renders (an
-    unknown or closed action), for tests whose submit is refused before the
-    digest is read."""
+    With strict=False, decisions go without a digest when no page renders
+    (an unknown or closed action, say). A submit that then reaches the digest
+    check is refused with 422, so a test that expects a 422 for another
+    reason should check the message too."""
     if not isinstance(decisions, dict) or 'draft_digest' in decisions:
         return decisions
     try:

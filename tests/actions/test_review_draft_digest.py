@@ -1,16 +1,18 @@
 """The review submit records what the review page showed, or nothing (#1174).
 
-The POST re-populates the draft from live records, which is what makes its
-gate un-craftable, but it also meant a write-token change between the page
+The POST re-populates the draft from live records, so the client does not
+supply the rows its gate checks, but it also meant a write-token change between the page
 being shown and the submit (a Patient rename, an allergy row swapped) was
 what the person signed and what the PDF printed. The page now carries a
 keyed digest of the draft it rendered; the submit recomputes it from the
-re-populated draft and refuses on any difference.
+re-populated draft and refuses when the two differ.
 
-Printed demographic answers are also bounded in length and characters, so
-a name cannot read as a "label: value" row in the title or the form, on the
-page, in the stored response, or at execution. A sentence with no colon that
-fits the length still prints, as the page shows it.
+Demographic answers are also bounded in length and characters, on the page,
+in the stored response and at execution. The bound refuses colons, and colon
+look-alikes that are punctuation, modifier letters or the listed signs. It
+does not check letters for shape, and a sentence with no colon that fits the
+length is accepted. Accepted does not mean the PDF font has the letters
+(#1358).
 
 The digest a passing submit sends is read off the rendered page
 (approval_helpers.reviewed); forged ones and the two unit tests are built here.
@@ -51,10 +53,10 @@ OUT_OF_DATE = 'This page is out of date'
     'O’Brien', 'เด็กๆ',
     # Burmese and Khmer names that end in a two-dot sign.
     '\u1021\u1031\u1038', '\u179f\u17d2\u179a\u17b8\u1796\u17c5\u17c7',
-    # The limit of the bound: it stops "label: value", not every sentence.
+    # A limit of the bound: a sentence with no colon is accepted.
     SENTENCE,
 ])
-def test_real_names_and_numbers_are_printable(value):
+def test_real_names_and_numbers_are_accepted(value):
     """MUTATION: refuse every modifier letter in printable_answer -> red."""
     from r6.actions.rails.form_fill import printable_answer
     assert printable_answer(value), value
@@ -74,11 +76,20 @@ def test_real_names_and_numbers_are_printable(value):
     'दुः Yes', 'दुः',
     'சஃ Yes',
 ])
-def test_lookalike_colons_and_controls_are_not_printable(value):
+def test_listed_colon_lookalikes_and_controls_are_not_accepted(value):
     """R2-2. MUTATION: accept any alnum or mark again -> red on the first
     three."""
     from r6.actions.rails.form_fill import printable_answer
     assert not printable_answer(value), value
+
+
+def test_a_letter_drawn_like_a_colon_is_accepted():
+    """A known limit, pinned: letters are not checked for shape. We
+    understand U+11A2, a Korean vowel letter, to be drawn as two dots.
+
+    MUTATION: refuse that letter in printable_answer -> red."""
+    from r6.actions.rails.form_fill import printable_answer
+    assert printable_answer(SENTENCE + '\u11a2 Yes')
 
 
 def _colon_like_signs():
@@ -91,9 +102,9 @@ def _colon_like_signs():
                     '\u17c7', '\u17c8', '\u1b04', '\u1b82', '\ua983', '\uaa4d']
 
 
-def test_no_scripts_two_dot_sign_can_stand_for_a_colon():
-    """Every script's sign, after a letter of its own script, where the next
-    thing is a value in another. MUTATION: list the signs by hand -> red."""
+def test_a_listed_sign_before_another_script_is_not_accepted():
+    """Each sign named VISARGA or listed by hand, after a letter of its own
+    script, where the next thing is a value in another. MUTATION: list the signs by hand -> red."""
     import unicodedata
     from r6.actions.rails.form_fill import printable_answer
     letters = {}
@@ -335,7 +346,7 @@ def test_a_record_that_becomes_readable_after_the_page_is_refused(
     assert _nothing_recorded(app, tenant_id, action_id)
 
 
-def test_the_page_digest_cannot_stand_in_for_another_digest():
+def test_the_page_digest_is_computed_under_its_own_label():
     """One key signs three digests; the label keeps this one apart.
 
     MUTATION: drop _REVIEW_DRAFT_LABEL -> red."""
@@ -447,7 +458,7 @@ def test_an_unanswered_row_on_a_current_page_is_still_named(
     assert _nothing_recorded(app, tenant_id, action_id)
 
 
-def test_a_post_view_rename_cannot_put_a_label_and_value_in_the_title(
+def test_a_post_view_rename_to_a_label_and_value_is_refused(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
     """F1c, after the page was shown: refused by the digest.
@@ -462,7 +473,7 @@ def test_a_post_view_rename_cannot_put_a_label_and_value_in_the_title(
     assert _nothing_recorded(app, tenant_id, action_id)
 
 
-def test_a_label_and_value_in_the_name_is_never_shown_stored_or_printed(
+def test_a_name_with_an_ascii_colon_is_not_shown_stored_or_in_the_title(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
     """F1c, planted before the page was shown: the bound keeps it off the

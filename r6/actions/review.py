@@ -1119,8 +1119,8 @@ def _fixed_item(item):
 
 def _reviewed_demographics(draft_qr):
     """The demographics leaves the page shows and the response stores: the
-    fixed ids, and an answer only if it is fit to print (#1174). One list
-    for both, so a planted "label: value" is neither shown nor kept."""
+    fixed ids, and an answer only if it is within the bound (#1174). One list
+    for both, so an answer outside the bound is neither shown nor kept."""
     for group in draft_qr.get('item', []):
         if group.get('linkId') == 'demographics':
             return [_printable_only(_fixed_item(child))

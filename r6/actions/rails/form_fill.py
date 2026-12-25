@@ -218,8 +218,9 @@ class FormFillExecutor:
 
 
 #: Characters a printed demographic answer may hold beside letters, marks
-#: and digits: meant for names, addresses and phone numbers, with no colon,
-#: so an answer does not read as a "label: value" row.
+#: and digits: meant for names, addresses and phone numbers, with no colon.
+#: Letters are not checked for shape, so one drawn like a colon, such as
+#: U+11A2, is accepted: a known limit (#1175).
 _PRINTABLE_PUNCTUATION = frozenset(" .,'’-/#&+()")
 
 #: The modifier letters (Lm) that real names are written with: the okina
@@ -266,9 +267,9 @@ def _acts_as_colon(value, i):
 
 
 def printable_answer(value):
-    """True for a string answer fit to print on the form: at most
-    PRINTABLE_MAX characters of letters, marks, digits and a little
-    punctuation (#1174). One predicate for the review page, the reviewed
+    """True for a string answer the form accepts, whether or not the PDF font
+    has its letters (#1358): at most PRINTABLE_MAX characters of letters,
+    marks, digits and a little punctuation (#1174). One predicate for the review page, the reviewed
     response and the executor."""
     if not isinstance(value, str) or not 0 < len(value) <= PRINTABLE_MAX:
         return False
@@ -276,8 +277,8 @@ def printable_answer(value):
     # modifier letters real names use (_NAME_MODIFIER_LETTERS); the rest of
     # Lm holds look-alike colons such as U+02D0. A mark is accepted only on
     # a letter, and only a generic COMBINING diacritic or one of that
-    # letter's own script, so a Devanagari visarga cannot sit on a Latin
-    # name. Where a sign that reads as a colon may stand is _acts_as_colon's
+    # letter's own script, so a Devanagari visarga on a Latin letter is
+    # refused. Where a sign that reads as a colon may stand is _acts_as_colon's
     # rule. The length limit and the character rule are both meant: neither
     # implies the other.
     script = None
