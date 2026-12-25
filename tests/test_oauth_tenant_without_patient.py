@@ -202,6 +202,9 @@ def test_the_account_holders_own_credential_is_left_alone(client, app):
 def test_another_tenants_patient_and_records_do_not_count(client, app):
     """MUTATION: drop the tenant from either query -> red."""
     _store(app, CONDITION)
+    _job(app, 'complete', 1)
+    # OTHER has nothing of its own yet, so only TENANT's rows could refuse it.
+    assert _read(client, _token(OTHER), OTHER).status_code == 200
     _patient(app, OTHER)
     assert _read(client, _token(TENANT)).status_code == 401
     assert _read(client, _token(OTHER), OTHER).status_code == 200
