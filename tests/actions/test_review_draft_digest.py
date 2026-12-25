@@ -337,8 +337,13 @@ def test_the_rows_come_in_the_order_they_were_first_stored(
 def test_a_rewrite_that_changes_nothing_shown_is_not_a_stale_page(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
-    """#1354: a re-import rewrites a row with the same content while the page
-    is open. Only Postgres can move the row, so only that lane can go red."""
+    """A re-import rewrites a row with the same content while the page is
+    open: nothing shown changed, so the submit stands. This does not pin the
+    row order (without it, a small Postgres table still passed here); the
+    test above does, on both databases.
+
+    MUTATION: put anything a rewrite moves, such as the row's version, in
+    _draft_digest -> red."""
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
                         monkeypatch, resources=(PATIENT, MED_A, MED_B))
     shown = reviewed(client, auth_headers, action_id,
