@@ -431,7 +431,9 @@ def test_no_new_package_mutates_without_auditing():
 #: r6/purge.py hard-deletes a tenant's rows. It must NOT filter is_deleted —
 #: a purge that skipped soft-deleted rows would leave exactly the records the
 #: caller asked to destroy. Exempt on purpose, so nobody "fixes" it.
-_SOFT_DELETE_EXEMPT = ('r6/purge.py',)
+# r6/patient_identity.py must see a tombstone: a deleted Patient's other
+# records can still be live, so its id is still theirs (#1321).
+_SOFT_DELETE_EXEMPT = ('r6/purge.py', 'r6/patient_identity.py')
 
 
 def test_no_resource_query_file_ignores_soft_delete():

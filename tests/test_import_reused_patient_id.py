@@ -318,6 +318,7 @@ BARE = person(given=None, family=None, gender=None)
     (person('1950'), person('1950-03-04'), True, True),
     (person('1950'), person('1950-03-04', family='New'), False, False),
     (person('1950'), person('1950-03-04', given='Zed'), False, False),
+    (person('1950'), person('1950', family='New'), False, False),
     (person(), person('1950-03-04'), True, True),
     (person(), person(gender='male'), False, False),
     (person(), person(given='Zed'), False, False),
