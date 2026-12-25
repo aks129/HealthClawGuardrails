@@ -25,7 +25,8 @@ from r6.actions.models import ProposedAction
 from r6.models import R6Resource
 from tests.actions.test_form_fill_builtin_questionnaire import (
     _confirm, _require, _spy_rows, _status)
-from tests.actions.test_review_flow import (ALLERGY_A, MED_A, PATIENT, _seed,
+from tests.actions.test_review_flow import (ALLERGY_A, CONDITION_A, MED_A,
+                                            MED_B, PATIENT, _seed,
                                             _staged_form_fill)
 from tests.approval_helpers import approval_headers, page_digest, reviewed
 
@@ -191,6 +192,53 @@ def test_a_row_that_arrives_after_the_page_asks_for_a_reload(
     assert STALE in r.get_json()['error']
     assert 'Reload the page' in r.get_json()['error']
     assert _nothing_recorded(app, tenant_id, action_id)
+
+
+@pytest.mark.parametrize('shown_record, code', [
+    (MED_A, MED_B['medicationCodeableConcept']),
+    (CONDITION_A, {'coding': [{'system': 'http://snomed.info/sct',
+                               'code': '38341003'}]}),
+], ids=['medicine', 'condition'])
+def test_a_row_changed_after_the_page_is_refused(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch, shown_record, code):
+    """The same number of rows, one of them now something else: every
+    answer still lines up, so only the digest can tell.
+
+    MUTATION: leave that section out of _draft_digest -> red."""
+    action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
+                        monkeypatch, resources=(PATIENT, shown_record))
+    shown = reviewed(client, auth_headers, action_id, {
+        'nka': 'true', 'med-0': 'yes', 'condition-0': 'confirm'})
+    field = ('medicationCodeableConcept'
+             if shown_record is MED_A else 'code')
+    with app.app_context():
+        row = R6Resource.query.filter_by(
+            tenant_id=tenant_id, id=shown_record['id']).one()
+        row.update_resource(json.dumps(dict(shown_record, **{field: code})))
+        db.session.commit()
+
+    r = _submit(client, app, auth_headers, action_id, shown)
+    assert r.status_code == 422, r.get_data(as_text=True)
+    assert STALE in r.get_json()['error']
+    assert _nothing_recorded(app, tenant_id, action_id)
+
+
+def test_a_digest_from_another_actions_page_is_refused(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch):
+    """Same records, two forms: the digest names the form it was shown for.
+
+    MUTATION: leave the action id out of review_draft_digest -> red."""
+    first = _staged(client, app, tenant_headers, auth_headers, tenant_id,
+                    monkeypatch)
+    second = _staged_form_fill(client, tenant_headers, auth_headers)
+    _require(first != second, 'one action staged twice')
+    r = _submit(client, app, auth_headers, second, {
+        'allergy-0': 'confirm',
+        'draft_digest': page_digest(client, auth_headers, first)})
+    assert r.status_code == 422, r.get_data(as_text=True)
+    assert _nothing_recorded(app, tenant_id, second)
 
 
 @pytest.mark.parametrize('answers, message', [
