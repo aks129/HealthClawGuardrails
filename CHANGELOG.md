@@ -7,6 +7,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: only the built-in intake form is used, for the questions and
+  for the printed labels. Proposing any other Questionnaire answers 422
+  `payload_invalid`. An approved form holding anything the intake form does
+  not have ends in `needs_review`, and no form is made (#1169, #1170).
+- Intake form: a record goes on the form only when it names that patient and
+  nobody else, the rule `$share-bundle` uses. Records that name the patient
+  by an absolute or versioned reference are now listed. When a record cannot
+  be tied to a live patient, the review page says it could not read the
+  records; before, it could say no allergies were found.
 - `$share-bundle` shares one live patient's own records, or nothing (#1312).
   `intake` and `deidentified` answer 400 when `patient_id` is missing and the
   account holds several patient records, when there is no such live patient,
