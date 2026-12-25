@@ -26,6 +26,8 @@ from r6.brief.engine import (
 
 pytestmark = pytest.mark.extension
 
+_MORE = ("More visits",
+         "More on file that we couldn't read. Check with a doctor.")
 _LOINC, _SNOMED = "http://loinc.org", "http://snomed.info/sct"
 _ACT = "http://terminology.hl7.org/CodeSystem/v3-ActCode"
 _RXNORM = "http://www.nlm.nih.gov/research/umls/rxnorm"
@@ -135,12 +137,43 @@ def test_a_visit_we_cannot_read_says_so_after_the_others(fields, label):
 
 
 def test_visits_we_cannot_read_take_only_the_places_left():
-    """MUTATION: list every one of them -> red."""
+    """MUTATION: list every one of them, or do not say there are more ->
+    red."""
     odd = [_visit(id=f"x{i}", period=5) for i in range(9)]
     rows = build_visits(odd + [_visit(id="good")])
-    assert [r.source_id for r in rows] == ["good", "x0", "x1", "x2", "x3"]
-    full = [_visit(id=f"v{i}") for i in range(6)]
-    assert len(build_visits(odd + full)) == 5
+    assert [r.source_id for r in rows] == ["good", "x0", "x1", "x2", "x3", ""]
+    assert (rows[5].label, rows[5].value) == _MORE
+    assert len(build_visits(odd[:4] + [_visit(id="good")])) == 5
+
+
+def test_a_visit_we_cannot_read_never_vanishes_behind_five_others():
+    """It could be the one still to come. MUTATION: no last row -> red."""
+    full = [_visit(id=f"v{i}") for i in range(5)]
+    coming = _visit(id="odd", status="planned", period={"start": 20270105})
+    rows = build_visits(full + [coming])
+    assert [r.source_id for r in rows] == [f"v{i}" for i in range(5)] + [""]
+    assert (rows[5].label, rows[5].value) == _MORE
+    assert len(build_visits(full)) == 5
+
+
+@pytest.mark.parametrize("fields", [
+    {}, {"valueQuantity": None}, {"valueCodeableConcept": None},
+    {"component": []}])
+def test_no_result_and_a_bad_date_is_left_off_and_not_counted(fields):
+    """Like any lab with no result. MUTATION: read the date first -> red."""
+    odd = {k: v for k, v in _lab(id="odd", effectiveDateTime=5).items()
+           if k != "valueQuantity"}
+    odd.update(fields)
+    assert build_labs([odd]) == []
+    full = [_lab(id=f"l{i}") for i in range(10)]
+    assert len(build_labs(full + [odd])) == 10
+
+
+def test_a_vital_we_cannot_read_is_not_counted_as_a_lab():
+    """MUTATION: count every record we could not read -> red."""
+    full = [_lab(id=f"l{i}") for i in range(10)]
+    pulse = _lab(id="odd", effectiveDateTime=5, code=_coded(_LOINC, "8867-4"))
+    assert len(build_labs(full + [pulse])) == 10
 
 
 def _fails_on(monkeypatch, name, exc):
@@ -206,7 +239,8 @@ def test_the_route_answers_with_an_odd_record_of_every_kind(
     assert {"c", "m", "o", "e", "bp"} <= {r["sourceId"] for r in rows}
     assert [r["value"] for r in rows if r["sourceId"] in ("o", "e")] == [
         RECORD_UNREADABLE] * 2
-    assert "a record could not be read" in caplog.text
+    for kind in ("lab", "visit"):
+        assert f"a {kind} could not be read" in caplog.text
     assert "Zzcanary" not in caplog.text + resp.get_data(as_text=True)
     assert "987654" not in caplog.text
 

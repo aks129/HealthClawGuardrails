@@ -15,12 +15,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   not to use: ..." and no longer reads as a current medicine (#1293, #1297).
 - Visit brief: these malformed fields no longer cause a 500: a medicine's
   `medicationReference`; the `coding` of a medicine, a condition, a lab, a
-  coded lab result or a visit type; and a condition's clinical status,
-  verification status and onset; a blood pressure's `component`.
+  coded lab result or a visit type; a condition's clinical status,
+  verification status and onset; and a blood pressure's `component`.
 - Visit brief: any other record that fails while it is read, such as a lab
   with a malformed date or a visit with a malformed period, keeps a row that
-  says we couldn't read all of it. It no longer causes a 500. A failed
-  database read or audit write still does.
+  says we couldn't read all of it. When a list is full, its last row says
+  there are more. It no longer causes a 500. A failed database read or audit
+  write still does.
 - Visit brief: a condition whose clinical status is malformed, `unknown` or a
   code FHIR does not define is listed and says so, unless another record of
   the same condition says it is current;

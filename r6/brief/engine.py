@@ -142,13 +142,18 @@ NOT_TO_USE_UNNAMED = "a medicine we can't name"
 #: never shown (#877), or sent empty. Only a lab with no value element, or a
 #: null one, is left off.
 RESULT_ON_FILE = "Result on file \u2014 see your record"
-#: A malformed coded result or `component`. The row stays, named by its own code: a lab that
-#: vanished would look not done.
+#: A malformed coded result or `component`. The row stays, named by its own
+#: code: a lab that vanished would look not done.
 RESULT_UNREADABLE = "We couldn't read this result"
 #: A lab or a visit that failed while we read it. It keeps a row that says
 #: so; a condition says CONDITION_UNCLEAR and a medicine MEDICINE_UNCLEAR.
 RECORD_UNREADABLE = ("We couldn't read all of this record. Check with a "
                      "doctor.")
+#: The last visit row, when some we could not read got no place. A visit still
+#: to come could be one of them.
+MORE_VISITS_NAME = "More visits"
+MORE_VISITS_UNREAD = ("More on file that we couldn't read. Check with a "
+                      "doctor.")
 #: RESULT_ON_FILE about a made-up sample person (r6/voice.py).
 SAMPLE_RESULT_ON_FILE = "Result on file \u2014 see these made-up records"
 #: The last lab row, when there are more results than the list shows.
@@ -473,7 +478,8 @@ _ODD_DATA = (AttributeError, LookupError, OverflowError, RecursionError,
              TypeError, ValueError)
 
 
-def _readable(records: list[dict], read) -> tuple[list[dict], list[dict]]:
+def _readable(kind: str, records: list[dict],
+              read) -> tuple[list[dict], list[dict]]:
     """`records` in two lists: those `read` gets through, and those it fails
     on. One odd record costs its own row, never the brief. `read` must read
     whatever the section goes on to use."""
@@ -482,8 +488,8 @@ def _readable(records: list[dict], read) -> tuple[list[dict], list[dict]]:
         try:
             read(record)
         except _ODD_DATA as exc:
-            logger.warning("appointment brief: a record could not be read "
-                           "(%s)", type(exc).__name__)
+            logger.warning("appointment brief: a %s could not be read (%s)",
+                           kind, type(exc).__name__)
             odd.append(record)
         else:
             good.append(record)
@@ -652,7 +658,7 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
             part(c)
 
     active = []
-    conditions, odd = _readable(conditions, read)
+    conditions, odd = _readable("condition", conditions, read)
     for c in conditions:
         clinical = c.get("clinicalStatus")
         # The first current or past status, so an unrecognised code listed
@@ -708,7 +714,8 @@ def build_medications(medication_requests: list[dict]) -> list[BriefField]:
     its row, with a note in place of a claim that the medicine is current.
     """
     # The name is all that can fail here; the checks below read any shape.
-    _, odd = _readable(medication_requests, _medication_display)
+    _, odd = _readable("medicine order", medication_requests,
+                       _medication_display)
     out = []
     for m in medication_requests:
         status = m.get("status")
@@ -776,8 +783,8 @@ def build_labs(observations: list[dict],
     much older it is; the ten then read newest first. Vitals can take a place
     but are not counted in the last row, which is about labs. A lab with no
     value element, or a null one, is left off; an empty or unreadable coded
-    value, or an unreadable `component`, keeps its row. `voice` words the rows about the sample person on
-    made-up records."""
+    value, or an unreadable `component`, keeps its row. `voice` words the rows
+    about the sample person on made-up records."""
 
     def _sort_key(obs: dict) -> str:
         return _day(
@@ -787,23 +794,25 @@ def build_labs(observations: list[dict],
             or ""
         )
 
+    def no_result(obs: dict) -> bool:
+        # A row with no result tells a clinician nothing and pushed real
+        # results out of the ten slots (visit brief, 2026-10-26, item 4).
+        return _only_absences(obs) or not _obs_value(obs)
+
     def read(obs: dict) -> None:
-        for part in (_sort_key, _only_absences, _obs_value, _is_lab,
-                     _effective_display):
+        # Asked first: with no result, a date we cannot read is no matter.
+        if no_result(obs):
+            return
+        for part in (_sort_key, _is_lab, _effective_display):
             part(obs)
         _code_text(obs, terminology.lab_label)
 
-    observations, odd = _readable(observations, read)
-    sorted_obs = sorted((o for o in observations if not _only_absences(o)),
+    observations, odd = _readable("lab", observations, read)
+    sorted_obs = sorted((o for o in observations if not no_result(o)),
                         key=_sort_key, reverse=True)
     shown, not_shown = [], []
     for place, obs in enumerate(sorted_obs):
         value = _obs_value(obs)
-        if not value:
-            # A row with no result tells a clinician nothing and pushed real
-            # results out of the ten slots (visit brief, 2026-10-26, item
-            # 4). Dropped here, not after the cap.
-            continue
         # LOINC's long name made plain ("Anion gap", not "Anion gap in
         # Serum or Plasma by calculation"), still keyed by code.
         label = _code_text(obs, terminology.lab_label)
@@ -827,8 +836,7 @@ def build_labs(observations: list[dict],
             source_type="Observation",
             source_id=obs.get("id", ""),
         ))
-    more = sum(value == RECORD_UNREADABLE or _is_lab(obs)
-               for _, obs, _, value in found[_MAX_LABS:])
+    more = sum(_is_lab(obs) for _, obs, _, _ in found[_MAX_LABS:])
     if more:
         out.append(BriefField(
             label=MORE_RESULTS_NAME,
@@ -937,7 +945,8 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
 
 
 def build_visits(encounters: list[dict]) -> list[BriefField]:
-    """Recent and upcoming encounters from Encounter resources."""
+    """Recent and upcoming encounters from Encounter resources. One we cannot
+    read takes a place left of five; when some get none, a last row says so."""
 
     def _sort_key(enc: dict) -> str:
         period = enc.get("period", {})
@@ -949,7 +958,7 @@ def build_visits(encounters: list[dict]) -> list[BriefField]:
         _encounter_display(enc)
         (enc.get("status") or "").capitalize()
 
-    encounters, odd = _readable(encounters, read)
+    encounters, odd = _readable("visit", encounters, read)
     sorted_encs = sorted(encounters, key=_sort_key, reverse=True)
     out = []
     for enc in sorted_encs[:5]:
@@ -961,12 +970,20 @@ def build_visits(encounters: list[dict]) -> list[BriefField]:
             source_type="Encounter",
             source_id=enc.get("id", ""),
         ))
-    for enc in odd[:5 - len(out)]:
+    places = 5 - len(out)
+    for enc in odd[:places]:
         out.append(BriefField(
             label=_name_or(_visit_kind, enc, "Visit"),
             value=RECORD_UNREADABLE,
             source_type="Encounter",
             source_id=enc.get("id", ""),
+        ))
+    if len(odd) > places:
+        out.append(BriefField(
+            label=MORE_VISITS_NAME,
+            value=MORE_VISITS_UNREAD,
+            source_type="Encounter",
+            source_id="",
         ))
     return out
 
