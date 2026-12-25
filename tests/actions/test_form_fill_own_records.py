@@ -155,3 +155,24 @@ def test_another_persons_allergy_does_not_make_the_record_unread(
         PATIENT, OTHER, _allergy('Patient/other-patient'), subject_ref=ME))
     assert PENICILLIN not in html and UNREAD not in html
     assert NONE_FOUND in html
+
+
+@pytest.mark.parametrize('whose', ['deleted', 'another account'])
+def test_a_patient_who_is_not_live_here_does_not_explain_an_allergy(
+        client, app, auth_headers, form, other_tenant_headers, tenant_id,
+        whose):
+    """MUTATION: count deleted patients, or every account's, as live -> red,
+    one case each."""
+    gone = R6Resource(
+        resource_type='Patient', resource_json=json.dumps(OTHER),
+        resource_id=OTHER['id'], tenant_id=(
+            tenant_id if whose == 'deleted'
+            else other_tenant_headers['X-Tenant-Id']))
+    gone.is_deleted = whose == 'deleted'
+    with app.app_context():
+        db.session.add(gone)
+        db.session.commit()
+    html = _page(client, auth_headers, form(
+        PATIENT, _allergy('Patient/other-patient')))
+    assert 'Smith' in html and PENICILLIN not in html
+    assert UNREAD in html and NONE_FOUND not in html
