@@ -2,7 +2,8 @@
 
 The success webhook used to be dropped when it listed no download links, so
 no job was made. A client that polls job status then read "not started" and
-waited for good. These deliveries go through the real signature check.
+waited for good. These deliveries go through the real signature check, in the
+envelope of a live delivery (tests/test_fasten_webhook_shape.py).
 """
 import base64
 import hashlib
@@ -23,6 +24,10 @@ KEY = b"synthetic-webhook-key"
 TENANT, ORG, TASK = "empty-export-t", "oc-empty", "task-empty"
 LINKS = [{"content_type": "application/fhir+ndjson", "export_type": "jsonl",
           "url": "https://export.invalid/x.jsonl"}]
+#: The `stats` of Fasten's documented example of this event, shortened:
+#: https://docs.connect.fastenhealth.com/webhooks/events (read 2026-12-25).
+DOCUMENTED_STATS = {"total_resources": 12, "total_by_resource_type": {
+    "AllergyIntolerance": 1, "Condition": 7, "Patient": 1}}
 
 
 @pytest.fixture
@@ -47,7 +52,8 @@ def runs(app, client, monkeypatch):
 
 def _deliver(client, kind="success", key=KEY, **fields):
     data = {"org_connection_id": ORG, "task_id": TASK, **fields}
-    body = json.dumps({"type": f"patient.ehi_export_{kind}",
+    body = json.dumps({"api_mode": "live", "date": "2026-07-07T23:31:09Z",
+                       "id": "evt-1", "type": f"patient.ehi_export_{kind}",
                        "data": {k: v for k, v in data.items()
                                 if v is not ...}})
     ts = str(int(time.time()))
@@ -134,6 +140,7 @@ def test_an_empty_event_never_replaces_an_export_that_had_links(
 
 
 def test_an_empty_event_leaves_another_export_alone(client, runs):
+    """MUTATION: find the existing job by its connection, not its task."""
     _job(task_id="task-old", status="complete", ingested_resources=12)
     _deliver(client, download_links=[])
     assert _jobs() == [("task-old", "complete", 12, None)] + EMPTY
@@ -163,7 +170,7 @@ def test_links_that_come_later_for_the_same_export_are_imported(client, runs):
     {"download_links": [], "task_id": {"a": 1}},
     {"download_links": [], "org_connection_id": ...},
     {"download_links": [], "org_connection_id": "oc-unknown"},
-    {"download_links": [], "stats": {"total_resources": 12}},
+    {"download_links": [], "stats": DOCUMENTED_STATS},
 ], ids=["no-field", "object", "text", "entry-without-url", "blank-url",
         "no-task", "task-not-text", "no-connection", "unknown-connection",
         "total-says-records"])
@@ -200,3 +207,16 @@ def test_an_empty_export_after_access_ended_makes_no_job(client, runs, how):
     db.session.commit()
     assert _deliver(client, download_links=[]) == 200
     assert _jobs() == [] and runs == []
+    assert AuditEventRecord.query.filter_by(
+        tenant_id=TENANT, event_type="fasten_import_refused").count() == 1
+
+
+def test_a_linked_chat_is_not_told_that_records_came(
+        client, runs, monkeypatch):
+    """MUTATION: send the ordinary import message for an empty export."""
+    sent = []
+    monkeypatch.setattr("r6.telegram_push.notify_tenant",
+                        lambda tenant, text: sent.append((tenant, text)))
+    _deliver(client, download_links=[])
+    assert sent == [(TENANT, "*Import finished*\n"
+                             "Your portal sent no records this time.")]

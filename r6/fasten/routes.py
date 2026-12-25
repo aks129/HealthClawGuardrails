@@ -218,7 +218,9 @@ def _is_empty_export(payload: dict) -> bool:
     export runs the ordinary ingest with no links and finishes with zero
     records. `download_links` must be there, as [] or null: a missing or
     unreadable field may be a changed payload, and reading that as "no
-    records" would be false. So would a total that counts some.
+    records" would be false. So would a total that counts some:
+    `stats.total_resources` is in Fasten's documented example of this event
+    (https://docs.connect.fastenhealth.com/webhooks/events, read 2026-12-25).
     """
     if 'download_links' not in payload or payload.get('download_link'):
         return False
