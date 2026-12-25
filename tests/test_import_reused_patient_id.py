@@ -359,7 +359,9 @@ def test_a_numeric_zero_id_is_checked_before_storing(
                          ids=['file', 'connected-app', 'portal'])
 def test_an_id_that_is_never_stored_cannot_clash(
         client, tenant_id, monkeypatch, way, bad):
-    """Both Patients are dropped as invalid, as before; the reading stays."""
+    """Both Patients are dropped as invalid, as before; the reading stays.
+
+    MUTATION: compare it anyway -> red."""
     store(tenant_id, {**ANN, 'id': 'True'})
     resources = [{**ANN, 'id': bad}, {**BEN, 'id': bad}, reading('a')]
     assert way(client, tenant_id, resources, monkeypatch) is False
@@ -407,6 +409,7 @@ def test_a_finished_import_counts_only_what_it_stored(
 
 def test_records_lost_with_a_failed_one_are_not_counted_as_kept(
         client, tenant_id, monkeypatch, told):
+    """MUTATION: count them as kept -> red, the person is told some were saved."""
     store(tenant_id, ANN)
     monkeypatch.setattr(ingester, 'refuse_reused_ids', lambda *a: 0)
     real = ingester._ingest_one
@@ -482,6 +485,7 @@ def test_the_built_in_patient_comes_back_after_an_edit_and_a_delete(
 
 
 def test_each_link_is_downloaded_once(client, tenant_id, monkeypatch):
+    """MUTATION: open each link twice -> red."""
     store(tenant_id, ANN)
     asked = []
 
