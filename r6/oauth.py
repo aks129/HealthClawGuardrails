@@ -1203,11 +1203,12 @@ def register_oauth_routes(blueprint):
         ok, info = validate_bearer_token(token_value)
         if not ok or not isinstance(info, dict):
             return inactive
-        # A live token for a tenant its account holder has since closed is
-        # inactive here too: introspection is what a resource server trusts.
+        # A live token for a tenant that is closed, or whose imported records
+        # have no Patient, is inactive here too: introspection is what a
+        # resource server trusts.
         # So is a token that names no tenant: tenant_closed cannot answer
         # for it, and a resource server has no tenant to serve it under.
-        if not info.get('tenant_id') or tenant_closed(info.get('tenant_id')):
+        if not info.get('tenant_id') or grant_refusal(info.get('tenant_id')):
             return inactive
         response = jsonify({
             'active': True,
@@ -1288,6 +1289,25 @@ def tenant_closed(tenant_id):
     return _fasten_models_mod.tenant_closed(tenant_id)
 
 
+def grant_refusal(tenant_id):
+    """Why a valid token may not be honoured for this tenant now, or None.
+
+    The one question the read gate (r6.read_auth) and introspection both ask,
+    so they cannot disagree. The reason is fixed words for an audit row, and
+    is never sent to the caller. A failed lookup raises, as in tenant_closed.
+
+    Neither reason revokes the grant. A code exchange and a refresh ask only
+    tenant_closed: a token they issue reads nothing here until the reason is
+    gone, and refusing a refresh would spend it.
+    """
+    if tenant_closed(tenant_id):
+        return 'tenant disconnected'
+    from r6 import unowned_records
+    if unowned_records.imported_without_patient(tenant_id):
+        return 'imported records have no Patient'
+    return None
+
+
 def consent_is_live(consent_id):
     """True when the token was issued without a consent (the auto-approve
     paths) or under one that exists and is not revoked (§13.4)."""
@@ -1303,9 +1323,9 @@ def require_scope(*required_scopes):
     Falls through gracefully if no Authorization header is present
     (allowing HMAC step-up to handle auth instead).
 
-    No route uses this today. It does NOT ask tenant_closed: before a route
+    No route uses this today. It does NOT ask grant_refusal: before a route
     adopts it, add that check here or move it into validate_bearer_token
-    (#1159), or a closed tenant's token is accepted on that route.
+    (#1159), or a token is accepted there that the read gate refuses.
     """
     def decorator(f):
         @wraps(f)

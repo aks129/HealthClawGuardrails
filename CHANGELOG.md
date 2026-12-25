@@ -69,6 +69,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   test (HTEST) records only. Runbook: docs/runbooks/pharmacy-shl-handoff.md.
 - Engine: the ktc export's `deliver: link` answer and the `shl_links` store
   (migration `0012_shl_links`), served at `/shl/<link_id>`.
+- OAuth: an app approved earlier can no longer read a tenant whose imported
+  records have no Patient, since nothing there says whose they are (#1335).
+  Its reads answer 401 with one audit row, and introspection answers
+  inactive. The approval is kept: both work again once a Patient is stored.
+  This holds while a first import has not stored its Patient yet. Public
+  tenants, tenants no import wrote to, and the account holder's own
+  credentials are unchanged.
 
 ## [2.1.0] — 2026-10 — The check-in release
 
