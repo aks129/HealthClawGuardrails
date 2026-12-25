@@ -28,10 +28,140 @@ review bot reads THIS file, so keep it current.)
      known gap tracked in #214, not a control. **Reject new write paths that
      rely on this header**, and reject any text that describes it as human
      confirmation. Route new write paths through the action rail.
+
+   **One exception: person-attested configuration.** A store of what a
+   person has attested for later actions may take its write from the
+   internal secret alone, without `validate_step_up_token`. It covers two
+   stores and no others: saved contacts and attested facts. They are the
+   tables `delegation_contacts` and `delegation_facts`. Saved contacts hold
+   a business's label, kind, phone number and time zone. Attested facts
+   hold what the person says about their own identity and insurance: names,
+   date of birth, a callback number, the insurer's name, and member and
+   group numbers. Neither holds clinical content. Extending it to another
+   store, or adding clinical content to one of these, means editing this
+   standard. The approval-token mint
+   (`r6/actions/routes.py`) already trusts that secret and is the root of the
+   human gate, so this adds no new party the gate does not already trust. It
+   does widen what that party can do: the mint is per-action and single-use,
+   and this write is standing configuration. The compensating control is
+   (d), which can be checked only in the PR that reads a stored value. The
+   engine (the guardrail service in this repository, which holds the stores)
+   records what the secret's holder reports. It does not observe the person,
+   and the write is not human confirmation.
+
+   The exception waives step-up only. Standards 3 and 6 still apply to the
+   stored write: a successful write emits an AuditEvent and is filtered by
+   `tenant_id`, with the tenant taken from `X-Tenant-Id`.
+
+   A PR may use the exception only if all five hold, and it says so in its
+   description:
+   - (a) **The write refuses tenant tokens of every scope.** The party asking
+     for an action must not also set what that action may use. The PR names
+     the test that fails when a tenant token of each scope is accepted, and
+     reports the mutation that turns it red.
+   - (b) **The only caller of the write is a handler on the approval
+     surface**, and that handler is login-required, CSRF-protected and
+     ownership-checked. It lives outside this repository, so no test here
+     fails if it changes. The PR states that dependency beside the claim, in
+     the code and in the description. It also links the handler's change (a
+     link the maintainer can open) and names the test there that fails if
+     login, CSRF or the ownership check is removed. A claim of (b) without
+     that link and that test name is REQUEST_CHANGES. Whether that test
+     really fails when one of the three is removed is not checked here; the
+     linked change is asked to report that mutation.
+   - (c) **The write is never a clinical write, FHIR or otherwise, and
+     never an approval.** It creates or changes no FHIR resource. It stores
+     no clinical content in any other form either: no allergy, medication,
+     diagnosis, result or other statement about the person's health. It
+     approves, commits or executes no action. The PR names the model and
+     table it claims under the exception, and lists every key or column a
+     caller can set.
+   - (d) **Every stored value is shown back verbatim, without truncation or
+     normalisation, on the approval card before anything uses it.** A PR
+     that reads a stored value into an action puts that value, unaltered, on
+     the card the person approves. That approval on the action rail stays
+     the human step.
+   - (e) **Refused calls are audited under a budget (#1131).** A call the
+     write refuses leaves one AuditEvent through the kernel's bounded refusal
+     audit, `r6.access.audit_refusal`, with a fixed detail with nothing from
+     the request in it. The budget is a cap on refusal audit rows per client,
+     shared with step-up refusals, so an unauthenticated caller cannot write
+     rows without limit, whatever tenant ids it names. A malformed tenant id
+     gets no row. A PR claims (e) by naming the test that fails when a
+     refused call leaves no AuditEvent, and reports its mutation. For the two
+     stores that test is `test_a_refused_call_leaves_one_audit_event` in
+     `tests/actions/test_internal_secret_refusals_are_audited.py`, and a new
+     write route on either store adds its row there. A route under the
+     exception that refuses without writing that row is REQUEST_CHANGES.
+
+   None of the five is checked mechanically against a PR's code.
+   `tests/test_standard_4_exception_is_pinned.py` checks that this text keeps
+   its heading, its five labels and the phrases that file lists for each
+   condition. It does not check that a PR meets them. A reviewer checks (a),
+   (c), (d) and (e) against the diff and the tests the PR names, and (b)
+   against the linked change. Anything outside those five is standard 4 as
+   written.
+
+   **Second exception: signed provider webhooks.** A provider's report on
+   an action it was asked to carry out, such as the outcome of a call, may
+   change that action's state without `validate_step_up_token` and without
+   `X-Tenant-Id`. The caller is the provider, which holds no tenant token;
+   its credential is a signature over the request. This exception covers
+   that report only. It is not a human gate, and it adds no other write. A
+   webhook may use it only if all five of these hold, and the PR says so
+   in its description:
+   1. **Verified before parsed.** The signature is verified over the raw
+      request bytes, with a secret from the environment and never one from
+      the query string, before any part of the body is parsed.
+   2. **Bound by the signed action id, kind and ref.** The action is looked
+      up by the action id inside the signed body together with its kind,
+      and the provider's ref in the event must be non-empty and equal to
+      the `external_ref` stored when the action was executed. The PR names
+      the test that fails when that comparison is removed, and reports its
+      mutation. For the voice webhook that test is
+      `test_a_ref_that_is_not_the_stored_one_changes_nothing` in
+      `tests/actions/test_voice_webhook.py`.
+   3. **The tenant comes from the stored action.** Every later read and
+      write uses the stored row's `tenant_id`. A tenant in the body is only
+      a cross-check: if it is empty or different, the event is refused
+      before anything is written on the row.
+   4. **It ends in `needs_review` or `failed` only.** The webhook never
+      approves, commits or completes an action. A person reads what the
+      provider reported.
+   5. **Refusals are audited PHI-free.** A refused webhook leaves an
+      AuditEvent through the kernel's bounded refusal audit, with a fixed
+      detail and nothing from the body in it.
+
+   The PR also says what a leaked signing secret would allow, since one
+   secret may serve every tenant. A reviewer checks the five against the
+   diff and the tests the PR names; none is checked mechanically.
+
+   **Third exception: operator caller settings.** Saving the caller
+   settings may change the deployment-wide greeting and voicemail without
+   a step-up token and without a tenant, only if all of these hold:
+   (a) it is reached only with the internal secret, and every tenant token
+   is refused;
+   (b) the page that calls it is owner-only, needs a sign-in and is
+   protected against forged requests, and the PR names the test that
+   proves it;
+   (c) the settings hold no health information and approve nothing; a
+   change applies only to calls set up afterwards, and the approval card
+   shows the exact words before anyone approves;
+   (d) the AI-and-recording disclosure always comes first and cannot be
+   edited;
+   (e) every save and every refusal is logged without the submitted text.
 5. **`validate_step_up_token` returns `(bool, str)` — always destructure.**
    Coercing the tuple to a boolean is a silent auth bypass.
 6. **Tenant isolation:** every `R6Resource` (and sibling-table) query filters
    by `tenant_id`; tenant comes from the `X-Tenant-Id` header, never the body.
+   **Exception: signed provider webhooks** that meet standard 4's second
+   exception have no `X-Tenant-Id`. They take the tenant from the stored
+   action row, and use a tenant in the signed body only as a cross-check.
+   The lookup is by signed id and kind. After binding, the row's tenant is
+   used for every record and audit row written.
+   **Exception: operator caller settings.** The `caller_settings` row is
+   deployment-wide and has no tenant column, under standard 4's third
+   exception.
 7. **Redaction on external read paths** — responses leaving the guardrail
    boundary use `apply_redaction` / `apply_patient_controlled_redaction`.
 8. **Clinical outputs carry disclaimers** and are decision support, never
@@ -65,9 +195,14 @@ review bot reads THIS file, so keep it current.)
     (`tool_count` + entry), `README.md` (badge, anchors, text, table),
     `templates/index.html` (counter + text), `templates/wiki.html`,
     `docs/recipes/any-agent-framework.md`, `docs/quickstarts/mcp-generic.md`.
-14. Version strings live in `pyproject.toml` (canonical), `package.json`,
-    `.health-context.yaml`, `templates/base.html`, README badges,
-    `gemini-extension.json`, `server.json`. Don't update one without the rest.
+14. Version strings live in `services/agent-orchestrator/package.json`,
+    `pyproject.toml`, `.health-context.yaml`, `templates/base.html`, README
+    badges, `gemini-extension.json`, `server.json`,
+    `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`. Don't
+    update one without the rest. `tests/test_distribution_manifests.py` checks
+    `pyproject.toml` and the distribution manifests against `package.json`
+    (the version the running MCP server reports); `tests/test_site_version_sync.py`
+    checks the site, badge and `.health-context.yaml` against `pyproject.toml`.
 
 ## Table stakes (docs/constitution.md + design.md)
 
@@ -88,6 +223,10 @@ in CI, on added lines only. The items below need judgment, so they are yours.
 21. **Feature and hardening ship together.** If a PR adds a capability whose
     review raised security findings, both land in the same merge or neither
     does. Splitting them has put live vulnerabilities into production here.
+    The refusal audit that standard 4's exception once let a store merge
+    without exists now (#1131), so that exception carries no carve-out from
+    this standard: a store's write route and its refusal audit ship
+    together.
 22. **Deep modules.** A new interface should hide more than it exposes. Flag
     wide interfaces over thin wrappers, and any function whose correct use
     requires knowing its internals.

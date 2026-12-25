@@ -16,6 +16,7 @@ import pytest
 from r6.actions.playbooks import PlaybookError, load_all, load_playbook
 from r6.actions.playbooks.render import (OPENING, VOICEMAIL_MESSAGE,
                                          RenderError, render_call_script)
+from tests.call_playbook_helpers import person_office_info
 
 CANARY = 'Sentinel Q Sample'
 NAME = 'Sunny'
@@ -26,11 +27,13 @@ FACTS = {'preferred_name': NAME, 'callback_phone': PHONE,
          'legal_name': CANARY, 'date_of_birth': '1961-02-03',
          'member_id': 'ZXQ998877', 'group_number': 'GRP4455',
          'payer_name': 'Canary Mutual'}
-AI_FIRST = 'Hi, this is an AI assistant, and this call is being transcribed.'
+AI_FIRST = ('Hi, this is an AI assistant, and this call is being recorded and '
+            'transcribed.')
 
 
 def _office_info():
-    return load_all()['office-info']
+    # The person-identified path: see tests/call_playbook_helpers.py.
+    return person_office_info()
 
 
 def _render(playbook=None, **over):

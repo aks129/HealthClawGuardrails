@@ -36,6 +36,7 @@ import json
 import logging
 import pathlib
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -154,6 +155,7 @@ def _setup_fasten_connection(app):
 # POST /r6/fhir/$share-bundle (checkin)    |  x  | x |    | x  |    |      |  x   |  x
 # POST .../QuestionnaireResponse/$extract  |  x  | x | x  | x  |    |      |  x   |  x
 # POST /r6/actions/propose                 |  x  | x |    | x  |    |      |  x   |  x  <- #1001
+# POST /r6/actions/calls/propose           |  x  | x |    | x  |    |      |  x   |  x
 # POST /r6/actions/<id>/commit             |  x  | x |    | x  |    |      |  x   |  x
 # POST /r6/actions/<id>/confirm            |  x  | x |    | x  | x  |      |  x   |  x
 # POST /r6/actions/<id>/decline            |  x  | x |    | x  | x  |      |  x   |  x
@@ -163,14 +165,16 @@ def _setup_fasten_connection(app):
 # PUT  /r6/actions/facts                   |  x  | x |    |    |    |  x   |  x   |  x
 # POST /r6/actions/<id>/review             |  x  | x |    | x  | x  |      |  x   |  x
 # POST /r6/actions/callback/<provider>     |     |   |    |    |    |  x   |  x   |  x
+# POST /r6/actions/voice-callback/<prov>   |     |   |    |    |    |  x   |      |  x
 # POST /fasten/webhook                     |     |   |    |    |    |  x   |  x   |  x
 # POST /fasten/connections                 |  x  | x |    |    |    |      |  x   |  x
 # POST /fasten/jobs/<id>/retry             |  x  | x |    | x  |    |      |  x   |  x  <- #912
-# POST /r6/smbp/enroll                     |  x  | x |    |    |    |      |  x   |  x
+# POST /r6/smbp/enroll                     |  x  | x |    | x  |    |      |  x   |  x  <- #1217
 # POST /r6/smbp/reading                    |  x  | x |    | x  |    |      |  x   |  x
 # GET  /r6/smbp/report/<id>?format=pdf     |  x  | x | x  |    |    |      |  x   |  x
 # POST /shc/ingest                         |  x  | x |    |    |    |  x   |  x   |  x
 # POST /r6/ops/reap                        |     |   |    |    |    |  x   |      |  x  <- #304 fixed (#308)
+# PUT  /r6/admin/caller-settings           |     |   |    |    |    |  x   |      |  x
 # POST /wearables/sync-now                 |  x  | x |    | x  |    |      |      |  x  <- #304
 #
 # x* = the guard exempts public/synthetic tenants by design.
@@ -378,6 +382,19 @@ MATRIX: tuple = (
              "write grant, checked before the body is parsed.",
     ),
     Row(
+        id="actions-call-propose",
+        method="POST", path="/r6/actions/calls/propose",
+        endpoint="actions.propose_call",
+        guards=frozenset({TENANT_HEADER, TENANT_FORMAT, STEP_UP,
+                          TENANT_FILTER, AUDIT}),
+        anon_refusal=(400,), step_up_missing_status=401,
+        body={"playbook_id": "office-info", "contact_id": "c_guard_matrix",
+              "stated": {"topic": "hours"}},
+        note="The only builder of a delegated-call plan. Write grant before "
+             "the body; the tenant must also be on DELEGATED_CALLS_TENANTS, "
+             "and the contact is looked up by id and tenant together.",
+    ),
+    Row(
         id="actions-commit",
         method="POST", path="/r6/actions/{action_id}/commit",
         endpoint="actions.commit_action",
@@ -489,6 +506,26 @@ MATRIX: tuple = (
              "(tests/actions/test_free_text_calls_cannot_dial.py).",
     ),
     Row(
+        id="actions-voice-callback",
+        method="POST", path="/r6/actions/voice-callback/fake",
+        endpoint="actions.voice_callback",
+        guards=frozenset({INTERNAL_SECRET, AUDIT}),
+        anon_refusal=(401,), internal_secret_status=401,
+        note="The secret is the adapter's webhook signature over the raw "
+             "body, read before anything parses it; never a query "
+             "parameter. Fail-closed when the signing secret is unset. "
+             "The action is found by the action id the signed body "
+             "returns from the call's metadata and must carry the "
+             "provider's ref; its tenant is the stored row's. The body's "
+             "tenant is only a cross-check, refused when empty or "
+             "different. TENANT_FILTER is absent: the lookup is by signed "
+             "id and kind, and the row supplies the tenant. No step-up: the caller is the "
+             "provider, not a person or an agent, and holds no tenant "
+             "token; the signature is its credential. One signing secret "
+             "serves every tenant, so a leaked secret forges events for "
+             "any tenant whose action id and ref are known.",
+    ),
+    Row(
         id="fasten-webhook",
         method="POST", path="/fasten/webhook", endpoint="fasten.webhook",
         guards=frozenset({INTERNAL_SECRET, TENANT_FILTER, AUDIT}),
@@ -530,13 +567,13 @@ MATRIX: tuple = (
     Row(
         id="smbp-enroll",
         method="POST", path="/r6/smbp/enroll", endpoint="smbp.enroll",
-        guards=frozenset({TENANT_HEADER, TENANT_FORMAT, TENANT_FILTER, AUDIT}),
-        anon_refusal=(400,),
+        guards=frozenset({TENANT_HEADER, TENANT_FORMAT, STEP_UP,
+                          TENANT_FILTER, AUDIT}),
+        anon_refusal=(400,), step_up_missing_status=401,
         body={"patient_ref": "Patient/guard-matrix-pt"},
-        note="DISAGREEMENT with the module docstring, which says "
-             "'read-shaped endpoints are tenant-authenticated'. enroll is a "
-             "WRITE and takes the tenant header only — no read-auth and no "
-             "step-up — while its sibling /reading requires step-up. "
+        note="Was a DISAGREEMENT with the module docstring: enroll is a "
+             "WRITE and took the tenant header only. #1217 added the write "
+             "grant, checked before the body is parsed, as on /reading. "
              "TENANT_FORMAT arrived with access-kernel slice 9; before it "
              "this route answered 201 to '../../etc/passwd' and persisted an "
              "SMBPSession partitioned by that string.",
@@ -599,6 +636,28 @@ MATRIX: tuple = (
              "honest rather than a lie the guard set told. TENANT_FILTER is "
              "correctly absent: this endpoint is operator-scoped by design, "
              "not tenant-scoped.",
+    ),
+    Row(
+        id="admin-caller-settings-save",
+        method="PUT", path="/r6/admin/caller-settings",
+        endpoint="caller_settings.save_caller_settings",
+        guards=frozenset({INTERNAL_SECRET, AUDIT}),
+        anon_refusal=(403,), internal_secret_status=403,
+        note="The words the AI caller says after the fixed disclosure, and "
+             "its voicemail, for the whole deployment. Operator-scoped like "
+             "ops-reap: X-Internal-Secret, fail-closed when unset, no "
+             "public-tenant exemption. After the secret check, any tenant "
+             "credential present (X-Tenant-Id, a step-up token or bearer, "
+             "the session, the tenant query keys or body fields) refuses "
+             "too, so the wrong-secret probe also pins the refusal's audit "
+             "detail: without it, the probe's X-Tenant-Id would answer 403 "
+             "whether or not the secret check works. Every refusal is "
+             "audited with no tenant; so is a save, naming the fields and "
+             "version, never the text. TENANT_FILTER is correctly absent: "
+             "one row, no tenant. A save never reaches a plan already "
+             "proposed; the builder seals the words at propose.",
+        extra={"wrong_secret_audit_detail":
+               "caller settings refused; reason=no-secret"},
     ),
     Row(
         id="wearables-sync-now",
@@ -692,6 +751,7 @@ NON_CLINICAL_MUTATORS = {
     "r6.care_gaps": "read-only care-gap evaluation",
     "r6.evaluate_measure": "read-only measure evaluation",
     "r6.sdc_populate": "read-only questionnaire population",
+    "caller_settings.preview_caller_settings": "renders caller settings with sample values; stores nothing; internal secret",
     "email_inbound.inbound_email": "forwards mail; no local persistence",
     "api_subscribe": "external mailing-list call; no local persistence",
 }
@@ -707,9 +767,11 @@ KNOWN_GET_MUTATORS = {
     "actions.action_status": "lazy expiry flips a stale proposal to expired",
     "agent_runs.get_agent_worker_health": "expire_overdue_runs() on a probe",
     "wearables.oauth_callback": "upserts WearableConnection (signed state)",
+    "directory.search": "commits its own audit row and nothing else; new audit calls may not use the committing shim (test_ratchets)",
     "shl.fetch_file": "SMART Health Link U flag: a GET by spec; spends one use, drops the ciphertext on the last, audits the read",
     "actions.list_contacts": "audits the read in its own commit; writes nothing else",
     "actions.read_facts": "audits the read in its own commit; writes nothing else",
+    "actions.call_outcome": "audits the read in its own commit; writes nothing else",
 }
 
 
@@ -729,6 +791,8 @@ def secrets(monkeypatch):
     monkeypatch.setenv("ACTIONS_WEBHOOK_SECRET", MINT_SECRET)
     monkeypatch.setenv("SHC_WEBHOOK_SECRET", MINT_SECRET)
     monkeypatch.setenv("FASTEN_WEBHOOK_SECRET", MINT_SECRET)
+    monkeypatch.setenv("VOICE_PROVIDER", "fake")
+    monkeypatch.setenv("FAKE_VOICE_SIGNING_SECRET", MINT_SECRET)
     monkeypatch.delenv("FASTEN_ALLOW_UNSIGNED_WEBHOOKS", raising=False)
     return MINT_SECRET
 
@@ -1191,7 +1255,8 @@ def test_internal_secret_row_refuses_a_wrong_secret(client, app, row, secrets):
 
     MUTATION: replace hmac.compare_digest with `provided == expected or not
     provided` in _internal_ingest_authorized / _internal_mint_authorized, or
-    delete the verify_webhook call in fasten.webhook.
+    delete the verify_webhook call in fasten.webhook, or have the fake voice
+    adapter return True in place of its signature comparison.
 
     A wrong secret is the sharper probe: a gate that only checks presence
     passes the anonymous test above and fails here.
@@ -1202,10 +1267,26 @@ def test_internal_secret_row_refuses_a_wrong_secret(client, app, row, secrets):
     path = concrete(row)
     if row.id == "actions-callback":
         path = f"{path}?secret=not-the-secret&action_id=guard-matrix-action"
+    if row.id == "actions-voice-callback":
+        # A wrong signature, not a missing one. The timestamp is fresh, so
+        # the signature comparison is what has to refuse it.
+        headers["x-fake-timestamp"] = str(int(time.time()))
+        headers["x-fake-signature"] = "0" * 64
     resp = call(client, row, headers=headers, path=path, app=app)
     assert resp.status_code == row.internal_secret_status, (
         f"{row.method} {row.path} answered {resp.status_code} to a wrong "
         f"secret; pinned status is {row.internal_secret_status}")
+    detail = row.extra.get("wrong_secret_audit_detail")
+    if detail is not None:
+        # A route that also refuses the probe's tenant headers answers the
+        # same status either way; the refusal row says which check fired.
+        from r6.models import AuditEventRecord
+        with app.app_context():
+            refusals = [r.detail for r in AuditEventRecord.query.filter_by(
+                tenant_id=None, outcome="failure")]
+        assert refusals == [detail], (
+            f"{row.id}: the wrong secret was refused by another check: "
+            f"{refusals}")
 
 
 def test_ingest_bundle_and_seed_diverge_on_the_public_tenant_exemption(
@@ -1648,7 +1729,8 @@ def test_deep_nesting_is_refused_on_every_write_path(client):
 #: JSON scanner blows the stack. `needs_token` records what it takes to REACH
 #: the parser: four of the five needed nothing but a tenant header, which is
 #: what made this an unauthenticated crash lever rather than a nuisance.
-#: actions-propose has gated before its parse since #1001.
+#: actions-propose has gated before its parse since #1001, smbp-enroll since
+#: #1217.
 DEEP_BODY_PATHS = (
     pytest.param("POST", "/r6/fhir/Patient", False, id="fhir-create"),
     pytest.param("PUT", "/r6/fhir/Patient/guard-matrix-pt", True,
@@ -1656,7 +1738,7 @@ DEEP_BODY_PATHS = (
     pytest.param("POST", "/r6/fhir/Bundle/$ingest-context", False,
                  id="ingest-context"),
     pytest.param("POST", "/r6/actions/propose", True, id="actions-propose"),
-    pytest.param("POST", "/r6/smbp/enroll", False, id="smbp-enroll"),
+    pytest.param("POST", "/r6/smbp/enroll", True, id="smbp-enroll"),
 )
 
 
@@ -1686,8 +1768,9 @@ def test_a_deeply_nested_body_is_refused_not_crashed(client, method, path,
     of these raised out of the handler and 500'd the worker. A few kilobytes,
     no credential.
 
-    `needs_token` is the honest part of this probe. PUT and actions-propose
-    (#1001) gate before they parse, so they need a token to reach their
+    `needs_token` is the honest part of this probe. PUT, actions-propose
+    (#1001) and smbp-enroll (#1217) gate before they parse, so they need a
+    token to reach their
     parser at all — without
     one it answers 401 and this test would pass for the wrong reason (the
     retro's "what else could make this green?"). The token is not much of a

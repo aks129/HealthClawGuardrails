@@ -7,6 +7,26 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Delegated calls: a playbook may set `"identifies": "service"`. Such a call
+  names the operator's service and gives its calling line
+  (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)
+  instead of the person's name and callback number, and reads none of the
+  person's saved details. office-info (version 2) ships this way; until both
+  settings are set and valid, its calls are refused with 503. Privacy policy section 5
+  says what such a call sends (December 21, 2026). Runbook:
+  docs/runbooks/retell-voice-agent.md, for the calling line's inbound
+  message.
+- Delegated calls: a Retell AI voice adapter (`VOICE_PROVIDER=retell`), off
+  while `VOICE_PROVIDER` is unset. Runbook:
+  docs/runbooks/retell-voice-agent.md. Each call's script, held at Retell in
+  a per-call LLM, is deleted once a bound report or reconcile shows the
+  call is over (#1259); the runbook lists what can leave one behind, and
+  the sweep that finds it. Privacy policy
+  section 5 lists what a call sends to Retell and what it keeps; section 4
+  says how long we keep call transcripts. scripts/retell_preflight_check.py
+  checks preflight against the real API without placing a call.
+- Privacy policy: section 5 lists the two public provider directories a
+  search can be sent to, the NPPES NPI Registry and AINPI, and what is sent.
 - Engine: the run queue's routes (`/command-center/api/runs`) and tables,
   and the conversation tables, are registered by the core, not by
   `bundled_extensions.py`. An out-of-tree extension that still registers

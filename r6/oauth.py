@@ -38,7 +38,9 @@ logger = logging.getLogger(__name__)
 # Configuration
 OAUTH_SECRET = os.environ.get('OAUTH_SECRET', os.environ.get('STEP_UP_SECRET', ''))
 TOKEN_TTL_SECONDS = int(os.environ.get('OAUTH_TOKEN_TTL', '3600'))
-#: A registered client lives this long; `client_secret_expires_at` says so.
+#: A registered client lives this long after it was registered or was last
+#: issued a token, whichever is later. Registration therefore answers
+#: `client_secret_expires_at: 0`: there is no fixed time to give.
 CLIENT_TTL_SECONDS = 30 * 24 * 3600
 #: RFC 7591 methods a client may register with. `none` is a public client:
 #: no secret is issued and `client_id` is required at the token endpoint.
@@ -299,7 +301,8 @@ def discovery_document():
         'introspection_endpoint': f'{base}/r6/fhir/oauth/introspect',
         'introspection_endpoint_auth_methods_supported': [
             'client_secret_basic', 'client_secret_post'],
-        'service_documentation': f'{base}/r6/fhir/docs/privacy-policy',
+        # RFC 8414: a page for a person, so the HTML one, not the JSON route.
+        'service_documentation': f'{base}/privacy',
     }
 
 
@@ -329,15 +332,43 @@ def introspection_client_authorized(body):
             and constant_time_equal(client_secret, expected_secret))
 
 
-def _issue_tokens(grant, chain_id):
+def _extend_client_lifetime(client_id):
+    """A client that was just issued a token lives CLIENT_TTL_SECONDS from
+    now. The refresh chain slides, so a fixed lifetime would end a connection
+    in use, and a public client is never told when. A client that is already
+    gone stays gone: writing one back here would bring it back empty.
+
+    Best-effort. By the time a refresh gets here its token is spent, so a
+    store error raised from this write would turn the client's retry into a
+    replay and end the chain. A missed extension costs nothing until the
+    record's own expiry, and the next token issued tries again."""
+    registered_client = _oauth_store_get('client', client_id)
+    if not registered_client:
+        return
+    try:
+        _oauth_store_set('client', client_id, registered_client,
+                         ttl=CLIENT_TTL_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - the store's errors vary
+        logger.warning('OAuth client lifetime not extended: %s',
+                       type(exc).__name__)
+
+
+def _issue_tokens(grant, chain_id, access_scopes=None):
     """An access token and a fresh refresh token for `grant` (the code
     record or the refresh record being rotated). Both carry the audience, the
     tenant and the consent; the refresh token joins `chain_id`, the thread
-    that reuse detection cuts (§13.5)."""
+    that reuse detection cuts (§13.5).
+
+    `access_scopes` narrows this one access token (a refresh that asked for
+    less). The refresh token always carries the grant's own scopes, so the
+    next refresh can have them all again."""
+    if access_scopes is None:
+        access_scopes = grant['scopes']
+    _extend_client_lifetime(grant['client_id'])
     access_token = secrets.token_urlsafe(48)
     _oauth_store_set('access-token', access_token, {
         'client_id': grant['client_id'],
-        'scopes': grant['scopes'],
+        'scopes': access_scopes,
         'tenant_id': grant['tenant_id'],
         'aud': grant.get('aud'),
         'consent_id': grant.get('consent_id'),
@@ -365,7 +396,7 @@ def _issue_tokens(grant, chain_id):
         'token_type': 'Bearer',
         'expires_in': TOKEN_TTL_SECONDS,
         'refresh_token': refresh_token,
-        'scope': ' '.join(grant['scopes']),
+        'scope': ' '.join(access_scopes),
     })
     response.headers['Cache-Control'] = 'no-store'
     return response
@@ -412,10 +443,11 @@ def _revoke_refresh_chain(chain_id):
 def _refresh_grant(body):
     """`grant_type=refresh_token` with rotation (OAuth 2.1 §4.3.1, §13.5).
 
-    The presenter is authenticated first; only then is the token spent. A
-    token that was already spent is a reuse: the whole chain is revoked,
-    access tokens included, because either the client or somebody holding a
-    copy of its token is replaying, and the server cannot tell which.
+    The presenter is authenticated first, then what it asks for is checked;
+    only then is the token spent. A token that was already spent is a reuse:
+    the whole chain is revoked, access tokens included, because either the
+    client or somebody holding a copy of its token is replaying, and the
+    server cannot tell which.
     """
     presented = (body.get('refresh_token') or '').strip()
     if not presented:
@@ -434,6 +466,20 @@ def _refresh_grant(body):
     refused = _client_authenticates(body, record['client_id'])
     if refused is not None:
         return refused
+    # What the request asks for is checked BEFORE the token is spent too. A
+    # wrong `resource` or `scope` is the client's mistake, and it can correct
+    # it; spent first, its next refresh would be a replay and end the chain.
+    # A JSON body can carry either as something other than a string.
+    if not all(isinstance(body.get(name) or '', str)
+               for name in ('resource', 'scope')):
+        return jsonify({'error': 'invalid_request',
+                      'error_description': 'resource and scope must be strings'}), 400
+    resource = (body.get('resource') or '').strip()
+    if resource and resource != record.get('aud'):
+        return jsonify({'error': 'invalid_target'}), 400
+    requested = (body.get('scope') or '').split()
+    if requested and not set(requested) <= set(record['scopes']):
+        return jsonify({'error': 'invalid_scope'}), 400
     if _oauth_store_pop('refresh-token', presented) is None:
         # Spent between the read and now: a concurrent presentation. That is
         # the reuse rule's territory, and the chain goes with it.
@@ -446,15 +492,11 @@ def _refresh_grant(body):
         return jsonify({'error': 'invalid_grant'}), 400
     if not consent_is_live(record.get('consent_id')):
         return jsonify({'error': 'invalid_grant'}), 400
-    resource = (body.get('resource') or '').strip()
-    if resource and resource != record.get('aud'):
-        return jsonify({'error': 'invalid_target'}), 400
-    requested = (body.get('scope') or '').split()
-    if requested:
-        if not set(requested) <= set(record['scopes']):
-            return jsonify({'error': 'invalid_scope'}), 400
-        record = {**record, 'scopes': requested}
-    return _issue_tokens(record, chain_id=record['chain_id'])
+    if tenant_closed(record.get('tenant_id')):
+        return jsonify({'error': 'invalid_grant'}), 400
+    # Fewer scopes narrow this access token only: the record keeps its own.
+    return _issue_tokens(record, chain_id=record['chain_id'],
+                         access_scopes=requested or None)
 
 
 def _presented_client_credentials(body):
@@ -539,6 +581,33 @@ def _oauth_store_set(kind, key, value, ttl=None):
             if _is_production():
                 raise RuntimeError('OAuth state store unavailable') from None
     _OAUTH_STORES[kind][key] = value
+
+
+def _oauth_store_add(kind, key, value, ttl=None):
+    """Store `value` only when `key` has no record. True when it was stored.
+
+    One step, so nothing can land between the look and the write: SET NX in
+    Redis, dict.setdefault in memory. A Redis failure in production raises,
+    as _oauth_store_set does: a store that cannot answer is never read as
+    "no record". The in-memory store ignores `ttl`, here as in
+    _oauth_store_set, so without Redis a record lasts until the process
+    restarts.
+    """
+    client = _get_redis_client()
+    if client is not None:
+        try:
+            return bool(client.set(
+                _oauth_key(kind, key),
+                json.dumps(value, separators=(',', ':')),
+                ex=ttl,
+                nx=True,
+            ))
+        except Exception as exc:  # noqa: BLE001 - Redis errors vary
+            logger.error('OAuth Redis conditional write failed: %s',
+                         type(exc).__name__)
+            if _is_production():
+                raise RuntimeError('OAuth state store unavailable') from None
+    return _OAUTH_STORES[kind].setdefault(key, value) is value
 
 
 def _decode_oauth_value(raw):
@@ -720,7 +789,13 @@ def register_oauth_routes(blueprint):
         }
         if client_secret is not None:
             response['client_secret'] = client_secret
-            response['client_secret_expires_at'] = issued_at + CLIENT_TTL_SECONDS
+            # RFC 7591 §3.2.1: 0 means the secret has no set expiry. The
+            # record's lifetime restarts with every token issued, so no
+            # time given here would be true, and a client that believed one
+            # would register again and drop a working refresh chain. A
+            # client left unused still expires; it learns that from
+            # `invalid_client`, as a public client does.
+            response['client_secret_expires_at'] = 0
         return jsonify(response), 201
 
     # --- Authorization Endpoint ---
@@ -928,16 +1003,37 @@ def register_oauth_routes(blueprint):
         if (not isinstance(tenant_id, str) or not _TENANT_ID_PATTERN.fullmatch(tenant_id)
                 or not isinstance(consent_id, str) or not consent_id):
             return jsonify({'error': 'invalid_request'}), 400
+        # A closure committed before this check refuses the approval: no
+        # consent is stored and no code is issued. One committed between
+        # this check and the consent write below is not caught here (#1188);
+        # the code it leaves is refused at the exchange.
+        if tenant_closed(tenant_id):
+            return _redirect_to_client(redirect_uri, state, error='access_denied')
 
         from r6.audit import add_audit_event
         from r6.models import db
-        _oauth_store_set('consent', consent_id, {
+        # Stored only if the consent id has no record, in one step. A record
+        # already there is a replay, or the tombstone a revoke left before
+        # this return arrived (consent_revoke). Neither becomes a live
+        # consent, and neither is overwritten.
+        if not _oauth_store_add('consent', consent_id, {
             'tenant_id': tenant_id,
             'client_id': parked['client_id'],
             'scopes': parked['scopes'],
             'granted_at': time.time(),
             'revoked_at': None,
-        }, ttl=CONSENT_TTL_SECONDS)
+        }, ttl=CONSENT_TTL_SECONDS):
+            # The client sees the same access_denied as a person's "no", so
+            # the refusal is recorded here. No ids in the log line; the
+            # audit row is the tenant's, PHI-free like the approval's.
+            logger.warning('consent_return refused: existing record')
+            add_audit_event('create', 'Consent', consent_id,
+                            agent_id=parked['client_id'], tenant_id=tenant_id,
+                            outcome='failure',
+                            detail=f"client_id={parked['client_id']} refused: "
+                                   'consent id already has a record via=careagents')
+            db.session.commit()
+            return _redirect_to_client(redirect_uri, state, error='access_denied')
         # A consent is a tenant event (§13.4). PHI-free by construction: a
         # client id, the scopes, and the channel. No account, no label.
         add_audit_event('create', 'Consent', consent_id,
@@ -964,12 +1060,37 @@ def register_oauth_routes(blueprint):
     def consent_revoke(consent_id):
         """Take a consent back (§13.4). Every token issued under it, access
         or refresh, stops validating at once; introspection answers inactive.
-        Service credential only; idempotent."""
+        Service credential only.
+
+        Revoking a consent that exists answers 200, every time. Revoking an
+        id with no record answers 404 the first time and leaves a revoked
+        tombstone, so a repeat answers 200 `revoked: true` for an id that
+        never had a consent. No AuditEvent is written for a tombstone: no
+        tenant is known here, and an audit row needs one.
+        """
         if not internal_secret_authorized():
             return jsonify({'error': 'forbidden'}), 403
         consent = _oauth_store_get('consent', consent_id)
         if not consent:
-            return jsonify({'error': 'not_found'}), 404
+            # Not here yet: the person revoked before the signed return
+            # arrived. Remember the revocation so that return stores nothing
+            # live. Still 404, which the caller reads as already gone.
+            #
+            # The tombstone carries revoked_at and nothing else: no tenant
+            # or client is known here, and consent_is_live, its only reader,
+            # needs neither. Written only if the id still has no record, so
+            # it cannot replace a consent a return stored since the read.
+            if _oauth_store_add('consent', consent_id, {'revoked_at': time.time()},
+                                ttl=CONSENT_TTL_SECONDS):
+                logger.info('consent_revoke: tombstone stored for an unknown consent id')
+                return jsonify({'error': 'not_found'}), 404
+            # A return stored the consent between the read and the write:
+            # revoke that one.
+            consent = _oauth_store_get('consent', consent_id)
+            if not consent:
+                # A record exists and cannot be read. Saying "not found"
+                # would report a live consent as gone.
+                return jsonify({'error': 'temporarily_unavailable'}), 503
         if not consent.get('revoked_at'):
             consent['revoked_at'] = time.time()
             _oauth_store_set('consent', consent_id, consent, ttl=CONSENT_TTL_SECONDS)
@@ -1051,6 +1172,12 @@ def register_oauth_routes(blueprint):
             return jsonify({'error': 'invalid_target',
                           'error_description': 'resource does not match the authorization'}), 400
 
+        # A code issued before its tenant was closed mints nothing after.
+        # Asked last, once the code, the client and PKCE have all verified,
+        # so a caller who cannot redeem the code learns nothing about closure.
+        if tenant_closed(auth_code.get('tenant_id')):
+            return jsonify({'error': 'invalid_grant'}), 400
+
         return _issue_tokens(auth_code, chain_id=secrets.token_urlsafe(16))
 
     # --- Token Introspection (RFC 7662) ---
@@ -1075,6 +1202,12 @@ def register_oauth_routes(blueprint):
             return inactive
         ok, info = validate_bearer_token(token_value)
         if not ok or not isinstance(info, dict):
+            return inactive
+        # A live token for a tenant its account holder has since closed is
+        # inactive here too: introspection is what a resource server trusts.
+        # So is a token that names no tenant: tenant_closed cannot answer
+        # for it, and a resource server has no tenant to serve it under.
+        if not info.get('tenant_id') or tenant_closed(info.get('tenant_id')):
             return inactive
         response = jsonify({
             'active': True,
@@ -1136,6 +1269,25 @@ def validate_bearer_token(token):
     return True, token_info
 
 
+def tenant_closed(tenant_id):
+    """True when the tenant's account holder disconnected or deleted it.
+
+    A closed tenant answers inactive at introspection, refuses a code
+    exchange, a refresh and a consent return, and refuses an OAuth read
+    (r6.read_auth). Resolved by
+    module attribute at call time, and imported lazily: r6.fasten imports
+    the access kernel, which imports this module through r6.read_auth.
+
+    False for an empty tenant id: a token that names no tenant names no
+    closed one. Introspection answers inactive for such a token on its own
+    check, and the read gate refuses it on the tenant match
+    (tests/test_oauth_closed_tenant.py). A failed lookup raises; no
+    caller here catches it, so the request ends as a 500 and answers nothing.
+    """
+    from r6.fasten import models as _fasten_models_mod
+    return _fasten_models_mod.tenant_closed(tenant_id)
+
+
 def consent_is_live(consent_id):
     """True when the token was issued without a consent (the auto-approve
     paths) or under one that exists and is not revoked (§13.4)."""
@@ -1150,6 +1302,10 @@ def require_scope(*required_scopes):
     Flask route decorator that checks for required OAuth scopes.
     Falls through gracefully if no Authorization header is present
     (allowing HMAC step-up to handle auth instead).
+
+    No route uses this today. It does NOT ask tenant_closed: before a route
+    adopts it, add that check here or move it into validate_bearer_token
+    (#1159), or a closed tenant's token is accepted on that route.
     """
     def decorator(f):
         @wraps(f)

@@ -1,0 +1,33 @@
+{
+  "llm_id": "llm_stored",
+  "version": 0,
+  "model_config": {
+    "type": "cascading",
+    "primary": {
+      "model": "tell-1",
+      "tier": "standard"
+    }
+  },
+  "model": "scrubbed",
+  "model_high_priority": false,
+  "model_ultrafast": false,
+  "general_prompt": "End the call.",
+  "general_tools": [
+    {
+      "type": "end_call",
+      "name": "end_call",
+      "description": "End the call.",
+      "speak_after_execution": true,
+      "speak_before_execution": false
+    }
+  ],
+  "start_speaker": "user",
+  "begin_message": "",
+  "knowledge_base_ids": [],
+  "kb_config": {
+    "filter_score": 0.6,
+    "top_k": 3
+  },
+  "last_modification_timestamp": 1765650000000,
+  "is_published": false
+}

@@ -1,0 +1,37 @@
+{
+  "agent_id": "agent_fixture",
+  "channel": "scrubbed",
+  "last_modification_timestamp": 1765650000000,
+  "agent_name": "Delegated calls (staging)",
+  "response_engine": {
+    "llm_id": "llm_stored",
+    "type": "retell-llm",
+    "version": 0
+  },
+  "webhook_url": "https://staging.example.test/r6/actions/voice-callback/retell",
+  "language": "en-US",
+  "data_storage_setting": "basic_attributes_only",
+  "contact_memory_config": {
+    "enable_read": false,
+    "enable_update": false
+  },
+  "opt_in_signed_url": true,
+  "signed_url_expiration_ms": 60000,
+  "version": 0,
+  "assigned_tags": [],
+  "is_published": false,
+  "post_call_analysis_model": "scrubbed",
+  "pii_config": {
+    "categories": [],
+    "mode": "post_call"
+  },
+  "voice_id": "11labs-Marissa",
+  "enable_colloquial_model": false,
+  "max_call_duration_ms": 600000,
+  "allow_user_dtmf": true,
+  "user_dtmf_options": {},
+  "webhook_events": [
+    "call_ended",
+    "call_analyzed"
+  ]
+}
