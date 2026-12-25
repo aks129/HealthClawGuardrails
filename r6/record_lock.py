@@ -45,7 +45,7 @@ def keep_refusals(tenant_id, agent_id, entries, errors):
 
     File upload only: the connected-app and portal imports do not call this,
     so they can still lose the row when the reused Patient id is found only
-    while storing."""
+    while storing (#1342)."""
     from r6.fasten.ingester import storable_id
     for error in errors:
         if error['code'] == 'locked_record':
