@@ -241,12 +241,17 @@ def _no_result(observation):
     """An Observation that holds no value and gives a reason for that
     (`dataAbsentReason`), each on itself or a component. The reason's code is
     not read. Some codes mean a result exists: `masked` hides it for privacy,
-    `as-text` left it in the narrative. So say only that none is shown."""
+    `as-text` left it in the narrative. So say only that none is shown. A
+    `valueQuantity` with no number in it holds no value."""
+    def held(key, value):
+        if key == "valueQuantity" and isinstance(value, dict):
+            value = value.get("value")
+        return key.startswith("value") and value not in (None, "", {}, [])
+
     parts = [observation,
              *map(as_dict, as_list(observation.get("component")))]
     return (any(p.get("dataAbsentReason") for p in parts)
-            and not any(k.startswith("value") and v not in (None, "", {}, [])
-                        for p in parts for k, v in p.items()))
+            and not any(held(k, v) for p in parts for k, v in p.items()))
 
 
 def _counts(resource, resource_type):
@@ -261,6 +266,9 @@ _ON_FILE_NOTES = {
     "unfinished": "We found a record of one, but it isn't marked as finished.",
     "no-result": "We found a record of one, but it doesn't show a result.",
 }
+#: Ends every `due` note: what is on file never shows that none was done.
+_ELSEWHERE_NOTE = ("You may already have had it elsewhere, so check with your "
+                   "doctor.")
 
 
 def _on_file(resource, resource_type):
@@ -446,6 +454,5 @@ def evaluate_care_gaps(patient, conditions=None, observations=None,
                 on_file, "We didn't find one in your records.")
             results.append({**base, "applicable": True, "status": "due",
                             "on_file": on_file,
-                            "note": (f"{found} You may already have had it "
-                                     "elsewhere, so check with your doctor.")})
+                            "note": f"{found} {_ELSEWHERE_NOTE}"})
     return results

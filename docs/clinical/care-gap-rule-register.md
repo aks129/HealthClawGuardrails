@@ -221,9 +221,10 @@ it, only an `Immunization`'s status was checked, so a `Procedure` marked
   pressure with one of its two numbers still counts.
 - What the person reads when such a record is on file and nothing else closes
   the gap: "We found a record of one, but it isn't marked as finished. You may
-  already have had it elsewhere, so check with your doctor." When the record
-  holds no value and gives a reason, the first sentence is instead "We found a
-  record of one, but it doesn't show a result."
+  already have had it elsewhere, so check with your doctor." When its status
+  is `final`, `amended` or `corrected` but it holds no value and gives a
+  reason, the first sentence is instead "We found a record of one, but it
+  doesn't show a result."
 - They read the usual "We didn't find one in your records" instead when the
   record is `entered-in-error`, or is an `Immunization`: a `not-done` shot
   was usually declined, not left unfinished. `colorectal-screening` keeps its

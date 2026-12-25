@@ -82,8 +82,17 @@ def test_a_status_that_does_not_show_it_was_done_closes_nothing(
 
 
 def _said(row, voice):
+    """The one line the person reads. In the sample voice it leaves out
+    `note`, which is written to "you"."""
     [line] = build_consumer_summary([row], voice=voice)["lines"]
-    return row["note"] + line["message"]
+    return line["message"]
+
+
+NOT_FOUND = {PATIENT: "didn't find", SAMPLE: "Nothing in these"}
+UNFINISHED = {PATIENT: "but it isn't marked as finished.",
+              SAMPLE: "show one that isn't marked as finished."}
+NO_RESULT = {PATIENT: "but it doesn't show a result.",
+             SAMPLE: "show one without a result."}
 
 
 WORDED = [case for case in (
@@ -97,17 +106,18 @@ assert WORDED, "no rule left that says due: this test would check nothing"
 @pytest.mark.parametrize("rule_id, status", WORDED)
 def test_one_on_file_but_unfinished_is_not_called_not_found(
         rule_id, status, voice):
-    """MUTATION: never look at what is on file, drop the sample voice's
-    `unfinished` wording, or drop "elsewhere" from the note -> red."""
+    """MUTATION: never look at what is on file, drop the `unfinished` wording
+    or give it the `no-result` words, in either voice, or drop "elsewhere"
+    from the note -> red."""
     nothing = _said(_row(rule_id), voice)
     found = _said(_row(rule_id, _record(rule_id, status)), voice)
-    for absent in ("didn't find", "Nothing in these"):
-        assert absent not in found
-    assert "isn't marked as finished" in found
-    assert "You may already have had it elsewhere" in found
+    assert UNFINISHED[voice] in found
+    assert NOT_FOUND[voice] not in found and "result" not in found
+    assert ("You may already have had it elsewhere" in found) is (
+        voice == PATIENT)
     # And with none on file, or only an old one, the usual words stand.
     old = _said(_row(rule_id, _record(rule_id, status, "2009-01-01")), voice)
-    assert nothing == old and "didn't find" in nothing
+    assert nothing == old and NOT_FOUND[voice] in nothing
 
 
 @pytest.mark.parametrize("voice", [PATIENT, SAMPLE])
@@ -151,6 +161,8 @@ RESULTS = [
     ({**_absent("as-text"), "text": {"div": "<div>5.4 %</div>"}}, False),
     ({"component": [ABSENT, ABSENT]}, False),
     ({**ABSENT, "valueString": None, "component": ["x", None]}, False),
+    ({**ABSENT, "valueQuantity": {"value": None, "unit": "%"}}, False),
+    ({**ABSENT, "valueQuantity": {"value": 0, "unit": "%"}}, True),
     ({"component": [ABSENT, VALUE]}, True),
     ({**ABSENT, "component": [VALUE]}, True),
     ({**ABSENT, "valueInteger": 0}, True),
@@ -164,7 +176,7 @@ RESULTS = [
 def test_a_final_record_that_shows_no_result_closes_nothing(
         rule_id, holds, closes_the_gap, voice):
     """MUTATION: ignore `_no_result`, its components, or a value beside the
-    reason; let `masked` or `as-text` count; drop the `no-result` wording, or
+    reason; take a unit with no number for a value; let `masked` or `as-text` count; drop the `no-result` wording, or
     say "has no result" again, in either voice -> red."""
     row = _row(rule_id, {**_record(rule_id, "final"), **holds})
     if closes_the_gap:
@@ -172,11 +184,9 @@ def test_a_final_record_that_shows_no_result_closes_nothing(
         return
     assert (row["status"], row["on_file"]) == ("due", "no-result")
     said = _said(row, voice)
+    assert NO_RESULT[voice] in said
     assert "has no result" not in said and "isn't marked" not in said
-    assert "doesn't show a result" in row["note"]
-    if voice == SAMPLE:
-        assert "show one without a result" in said
-    assert "didn't find" not in said and "Nothing in these" not in said
+    assert NOT_FOUND[voice] not in said
 
 
 def test_the_sample_voice_has_words_for_every_reason():
