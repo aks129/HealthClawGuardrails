@@ -280,14 +280,22 @@ def test_a_row_changed_after_the_page_is_refused(
 def test_a_record_that_becomes_readable_after_the_page_is_refused(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
-    """The page said the record could not be read. A Patient with nothing to
-    show then arrives: no answer and no row differs, only that.
+    """The page said the record could not be read, because an allergy on file
+    names a patient we do not hold. That allergy then goes: the patient, the
+    answers and the rows are the same, and only that notice differs.
 
     MUTATION: leave the record state out of _draft_digest -> red."""
+    stray = dict(ALLERGY_A, patient={'reference': 'Patient/not-on-file'})
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
-                        monkeypatch, resources=())
+                        monkeypatch, resources=(PATIENT, stray))
+    page = client.get('/r6/actions/%s/review' % action_id,
+                      headers=auth_headers).get_data(as_text=True)
+    _require('could not read' in page, 'the page shows no unreadable notice')
     shown = reviewed(client, auth_headers, action_id, {'nka': 'true'})
-    _seed(app, tenant_id, [{'resourceType': 'Patient', 'id': PATIENT['id']}])
+    with app.app_context():
+        R6Resource.query.filter_by(
+            tenant_id=tenant_id, id=stray['id']).one().is_deleted = True
+        db.session.commit()
 
     r = _submit(client, app, auth_headers, action_id, shown)
     assert r.status_code == 422, r.get_data(as_text=True)
