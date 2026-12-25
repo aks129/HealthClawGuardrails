@@ -5,39 +5,42 @@ every credential comes from the real mint route unless a test says it forges
 one. Callee speech is SENTINEL or an injection attempt; all of it is made up.
 
 The mutation each test catches, run on a committed tree with
-PYTHONDONTWRITEBYTECODE=1, each replacement asserted to apply once:
-  drop the gate, its audience, or its write scope -> ..._any_other_token_is_refused
-  drop the operation binding             -> ..._credential_for_another_call_is_refused
-  never spend the credential             -> ..._credential_reads_once
-  spend it with no record to read        -> ..._credential_to_approve_is_not_spent_...
-  accept it as a bearer                  -> ..._only_the_step_up_header_is_read
-  drop the action's tenant filter        -> ..._another_tenants_call_answers_as_...
-  drop the record's tenant filter        -> ..._record_of_another_tenant_is_not_read
-  drop the kind filter                   -> ..._mint_refuses_another_kind_that_is_over
-  leave call_records out of the purge    -> ..._deleted_space_has_no_text_left
-  drop the audit, or its commit          -> ..._read_is_audited_and_leaves_...
-  audit an unreadable record as success  -> ..._unreadable_record_fails_closed
-  take the actor from X-Agent-Id         -> ..._read_is_audited_and_leaves_...
-  log the turns                          -> ..._read_is_audited_and_leaves_...
-  record the mint as an approval         -> ..._read_is_audited_and_leaves_...
-  accept an unknown speaker              -> ..._unreadable_record_fails_closed
-  accept text in the keypad flags        -> ..._unreadable_record_fails_closed
-  drop no-store                          -> ..._person_reads_what_the_office_said
-  mint without the secret                -> ..._mint_still_needs_the_secret_...
-  mint for any action that is over       -> ..._mint_refuses_a_call_with_no_record
-  hold an ended call to its window       -> ..._ended_call_outlives_its_window
-  forget the window of a waiting action  -> ..._expired_waiting_action_gets_no_...
-  read a call that can still be approved -> ..._call_that_can_still_be_approved_...
-  add an edge back to awaiting           -> ..._no_action_returns_to_awaiting_...
-  confirm from any state                 -> ..._reading_credential_never_approves...
-  relabel an aware time as UTC           -> ..._an_aware_time_is_converted
-  key the rate limit by address          -> ..._read_counts_against_its_own_tenant
-  hold the secret in a new file          -> ..._secret_holders_are_known_and_...
-  name the read in any of them           -> ..._secret_holders_are_known_and_...
-  mint from a new place                  -> ..._secret_holders_are_known_and_...
-  import the module elsewhere            -> ..._only_the_app_loads_the_module_...
-  name the column elsewhere  -> test_call_outcome.py ..._only_these_modules_touch_...
+PYTHONDONTWRITEBYTECODE=1, each replacement asserted to apply once. The
+number is how many mutations the line stands for, 45 in all:
+  3 drop the gate, its audience, or its write scope -> ..._any_other_token_is_refused
+  1 drop the operation binding             -> ..._credential_for_another_call_is_refused
+  1 never spend the credential             -> ..._credential_reads_once
+  1 spend it with no record to read        -> ..._credential_to_approve_is_not_spent_...
+  1 accept it as a bearer                  -> ..._only_the_step_up_header_is_read
+  1 drop the action's tenant filter        -> ..._another_tenants_call_answers_as_...
+  1 drop the record's tenant filter        -> ..._record_of_another_tenant_is_not_read
+  1 drop the kind filter                   -> ..._mint_refuses_another_kind_that_is_over
+  1 leave call_records out of the purge    -> ..._deleted_space_has_no_text_left
+  2 drop the audit, or its commit          -> ..._read_is_audited_and_leaves_...
+  1 audit an unreadable record as success  -> ..._unreadable_record_fails_closed
+  1 take the actor from X-Agent-Id         -> ..._read_is_audited_and_leaves_...
+  1 log the turns                          -> ..._read_is_audited_and_leaves_...
+  1 record the mint as an approval         -> ..._read_is_audited_and_leaves_...
+  1 accept an unknown speaker              -> ..._unreadable_record_fails_closed
+  1 accept text in the keypad flags        -> ..._unreadable_record_fails_closed
+  1 drop no-store                          -> ..._person_reads_what_the_office_said
+  1 mint without the secret                -> ..._mint_still_needs_the_secret_...
+  1 mint for any action that is over       -> ..._mint_refuses_a_call_with_no_record
+  1 hold an ended call to its window       -> ..._ended_call_outlives_its_window
+  1 forget the window of a waiting action  -> ..._expired_waiting_action_gets_no_...
+  1 read a call that can still be approved -> ..._call_that_can_still_be_approved_...
+  1 add an edge back to awaiting           -> ..._no_action_returns_to_awaiting_...
+  4 write the status outside state.py     -> ..._only_the_state_machine_writes_...
+  1 confirm from any state                 -> ..._reading_credential_never_approves...
+  1 relabel an aware time as UTC           -> ..._an_aware_time_is_converted
+  1 key the rate limit by address          -> ..._read_counts_against_its_own_tenant
+  2 hold the secret in a new file          -> ..._secret_holders_are_known_and_...
+  7 name the read in any of them           -> ..._secret_holders_are_known_and_...
+  1 mint from a new place                  -> ..._secret_holders_are_known_and_...
+  1 import the module elsewhere            -> ..._only_the_app_loads_the_module_...
+  1 name the column elsewhere  -> test_call_outcome.py ..._only_these_modules_touch_...
 """
+import ast
 import json
 import logging
 import pathlib
@@ -321,6 +324,44 @@ def test_no_action_returns_to_awaiting_an_answer():
                         'proposed': set()}
 
 
+def _status_writes(tree):
+    """What a module assigns, or passes to a bulk write, as `status`."""
+    writers = {'update', 'values', 'setattr', 'bulk_update_mappings',
+               'ProposedAction'}
+    for n in ast.walk(tree):
+        if (isinstance(n, (ast.Attribute, ast.Subscript))
+                and isinstance(n.ctx, ast.Store)
+                and (getattr(n, 'attr', None) == 'status'
+                     or ast.unparse(getattr(n, 'slice', n)) == "'status'")):
+            yield ast.unparse(n)
+        elif isinstance(n, ast.Call) and getattr(
+                n.func, 'attr', getattr(n.func, 'id', '')) in writers:
+            given = ast.unparse(ast.Call(ast.Name('_'), n.args, n.keywords))
+            if re.search(r"'status'|\bstatus=|ProposedAction\.status", given):
+                yield ast.unparse(n)
+        elif (isinstance(n, ast.Constant) and isinstance(n.value, str)
+                and re.search(r'update\s+proposed_actions', n.value, re.I)):
+            yield n.value
+
+
+def test_only_the_state_machine_writes_an_actions_status():
+    """The table above binds only writers that go through it. Covers the
+    action modules and any other that names the model or its table; a column
+    name built at run time would pass."""
+    root = pathlib.Path(__file__).resolve().parents[2]
+    found = set()
+    for path in [root / 'main.py', *(root / 'r6').rglob('*.py'),
+                 *(root / 'scripts').rglob('*.py')]:
+        text, name = path.read_text(), str(path.relative_to(root))
+        if (name.startswith('r6/actions/')
+                or re.search('ProposedAction|proposed_actions', text)):
+            found |= {(name, w) for w in _status_writes(ast.parse(text))}
+    assert found == {
+        ('r6/actions/state.py', "updates['status']"),
+        # A saved place's own column, not an action's.
+        ('r6/actions/contacts.py', 'contact.status')}
+
+
 @pytest.mark.parametrize('status', ['proposed', 'awaiting_confirmation'])
 def test_a_call_that_can_still_be_approved_is_not_an_ended_one(client, fake,
                                                                status):
@@ -490,11 +531,12 @@ def test_no_audit_row_no_words(client, fake, monkeypatch):
     assert SENTINEL not in resp.get_data(as_text=True)
 
 
-#: Every file outside the engine (r6/) that mentions the internal secret. The
-#: engine cannot refuse the mint to a process that holds it, so a new entry
-#: is a possible reader to review: could the words reach a model, a text or
-#: a log from there?
+#: Every tracked file that mentions the internal secret, outside r6/, tests/,
+#: docs/, Markdown and the tool server's own tests. The engine cannot refuse
+#: the mint to a process that holds it, so a new entry is a possible reader
+#: to review: could the words reach a model, a text or a log from there?
 SECRET_HOLDERS = {
+    '.env.example', '.github/workflows/ci.yml',
     'app.py', 'docker-compose.yml',
     'careagents/app.py', 'careagents/config.py', 'careagents/consent.py',
     'careagents/healthcheck.py', 'careagents/healthclaw.py',
@@ -511,20 +553,23 @@ SECRET_HOLDERS = {
 
 
 def test_the_secret_holders_are_known_and_none_names_this_read():
-    """No file outside the engine, holder or not, names the read. The mint
-    is named only where a person's approval is sent."""
+    """No file the comment above covers, holder or not, names the read. The
+    mint is named only where a person's approval is sent. This looks for the
+    name in the text: one built in pieces would pass."""
     root = pathlib.Path(__file__).resolve().parents[2]
     listed = subprocess.run(['git', 'ls-files', '-z'], cwd=root, check=True,
                             capture_output=True, text=True).stdout.split('\0')
     texts = {name: (root / name).read_text(errors='ignore')
              for name in listed
              if name and (root / name).is_file()
-             and not name.startswith(('tests/', 'docs/', 'r6/', '.'))
+             and not name.startswith(('tests/', 'docs/', 'r6/'))
              and not name.endswith(('.md', '.test.ts'))}
     assert {name for name, text in texts.items()
             if re.search('mint_?secret|x-internal-secret', text, re.I)
             } == SECRET_HOLDERS
-    assert [n for n, text in texts.items() if '/transcript' in text] == []
+    assert [n for n, text in texts.items()
+            if re.search(r"""/transcript\b|(?<=['"`])transcript['"`]""",
+                         text)] == []
     assert {n: text.count('/approval-token') for n, text in texts.items()
             if '/approval-token' in text} == {
         'careagents/healthclaw.py': 2, 'scripts/demo_smoke.py': 1}

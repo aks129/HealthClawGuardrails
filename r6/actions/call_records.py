@@ -5,7 +5,7 @@ The transcript and the provider's extracted fields are callee speech,
 untrusted input. Two other modules under r6/ name their columns
 (test_only_these_modules_touch_the_call_text): call_outcome.py serves the
 agent only typed values rebuilt from them, and call_transcript.py serves the
-words, to the person's own credential only. They live here and never in
+words, to the action-approval credential only. They live here and never in
 ProposedAction.outcome_summary, which a tenant-bound token can read. That
 column gets only the fixed code from r6.actions.voice.DISPOSITIONS.
 """

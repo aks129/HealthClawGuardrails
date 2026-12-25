@@ -568,9 +568,9 @@ def test_no_values_extracted_is_not_evaluated(client, fake, extracted,
 def test_only_these_modules_touch_the_call_text():
     """call_records writes the transcript and the raw extracted fields.
     call_outcome reads both and serves typed values rebuilt from them.
-    call_transcript reads the transcript alone and serves it to the person's
-    own credential (test_call_transcript.py). Any other module that names
-    either column is a new reader to check."""
+    call_transcript reads the transcript alone and serves it to the
+    action-approval credential (test_call_transcript.py). Any other module
+    that names either column is a new reader to check."""
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[2]
     files = [root / 'main.py', *(root / 'r6').rglob('*.py')]
