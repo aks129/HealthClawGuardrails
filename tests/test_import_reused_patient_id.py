@@ -581,17 +581,32 @@ def test_the_temporary_file_is_gone_however_the_import_ends(
     assert made[0].closed
 
 
-def test_each_job_logs_the_room_it_has(client, tenant_id, monkeypatch, tmp_path, caplog):
-    """MUTATION: measure another folder -> red."""
-    monkeypatch.setattr(ingester.httpx, 'stream', lambda *a, **k: _Export([ANN]))
+@pytest.mark.parametrize('spare', [0, -1])
+def test_an_import_without_room_for_the_largest_export_is_refused(
+        client, tenant_id, monkeypatch, tmp_path, caplog, told, spare):
+    """MUTATIONS: measure another folder, only log it, refuse at the limit
+    exactly, or download first -> red."""
+    asked = []
+    monkeypatch.setattr(ingester.httpx, 'stream',
+                        lambda *a, **k: asked.append(1) or _Export([ANN]))
+    monkeypatch.setattr(ingester, '_EXPORT_MAX_BYTES', 7 * 1024 ** 2)
     monkeypatch.setattr(ingester.tempfile, 'tempdir', str(tmp_path))
     monkeypatch.setattr(
         ingester.shutil, 'disk_usage',
         lambda path: shutil._ntuple_diskusage(
-            0, 0, (7 if path == str(tmp_path) else 1) * 1024 ** 2))
+            0, 0, 7 * 1024 ** 2 + spare if path == str(tmp_path) else 0))
     with caplog.at_level(logging.INFO):
-        _portal_job(client, tenant_id)
-    assert f'temporary directory {tmp_path}, 7 MB free' in caplog.text
+        job = _portal_job(client, tenant_id)
+    assert (f'temporary directory {tmp_path}, {7 if spare == 0 else 6} MB free'
+            in caplog.text)
+    if spare == 0:
+        assert job.status == 'complete'
+        return
+    assert (job.status, job.failure_reason) == ('failed', 'no_room_for_export')
+    assert (asked, rows(tenant_id)) == ([], {})
+    assert told == [ingester.NO_ROOM_MESSAGE]
+    assert [a.detail for a in audits(tenant_id) if a.outcome == 'failure'] == [
+        'job=one-job reason=no_room_for_export kept=0']
 
 
 def test_a_database_error_still_ends_the_job(client, tenant_id, monkeypatch):

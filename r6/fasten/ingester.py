@@ -8,7 +8,8 @@ Design:
 - Streams downloads (httpx streaming) to handle 30MB–3GB files without OOM,
   into a temporary file, so the whole export is checked before any is stored.
   Past _EXPORT_IN_MEMORY that needs a disk-backed TMPDIR with room for it.
-  An export over _EXPORT_MAX_BYTES is refused, and none of it is stored
+  An export over _EXPORT_MAX_BYTES is refused, and none of it is stored. So
+  is any import when that much space is not free
 - Runs in a daemon thread so the webhook handler returns 200 immediately
 - Commits progress every _PROGRESS_BATCH resources (avoids long DB locks)
 - Skips unsupported resource types gracefully (no crash, counted per type
@@ -50,6 +51,11 @@ TOO_LARGE_MESSAGE = (
     'These records were not added. The file from your health system is larger '
     'than we can take in. Nothing from this import was saved. Trying again '
     'will give the same answer, so please contact support.')
+NO_ROOM_CODE = 'no_room_for_export'
+NO_ROOM_MESSAGE = (
+    'These records were not added. We are short of space to receive the file '
+    'from your health system. Nothing from this import was saved. Please try '
+    'again later, and contact support if it keeps happening.')
 _DOWNLOAD_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=60.0, pool=10.0)
 
 # The CHARSET is the security control here, not the length. A caller-supplied
@@ -271,8 +277,11 @@ def _open_export(url: str):
                         follow_redirects=True, auth=auth)
 
 
-class ExportTooLarge(Exception):
-    """The export passed _EXPORT_MAX_BYTES while it was downloading."""
+class ExportRefused(Exception):
+    """The export cannot be received. Raised before any of it is stored."""
+    def __init__(self, code: str, message: str):
+        super().__init__(code)
+        self.code, self.message = code, message
 
 
 def _download_export(download_links: list, export) -> None:
@@ -281,7 +290,7 @@ def _download_export(download_links: list, export) -> None:
     The import commits as it goes and a Patient may be its last line, so the
     export must be complete before a reused Patient id can stop it (#1321).
     Fetched once, because Fasten's links are short-lived. Raises
-    ExportTooLarge at the first line that passes the limit; a line is read
+    ExportRefused at the first line that passes the limit; a line is read
     into memory before it is measured.
     """
     for url in download_links:
@@ -290,7 +299,7 @@ def _download_export(download_links: list, export) -> None:
             for line in resp.iter_lines():
                 export.write(line.strip().encode('utf-8') + b'\n')
                 if export.tell() > _EXPORT_MAX_BYTES:
-                    raise ExportTooLarge
+                    raise ExportRefused(TOO_LARGE_CODE, TOO_LARGE_MESSAGE)
     export.seek(0)
 
 
@@ -343,9 +352,12 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
         try:
             # Before the download: a full disk would end the job there.
             folder = tempfile.gettempdir()
+            free = shutil.disk_usage(folder).free
             logger.info('Fasten: streaming download for job %s; temporary '
                         'directory %s, %d MB free', task_id, folder,
-                        shutil.disk_usage(folder).free // 1024 ** 2)
+                        free // 1024 ** 2)
+            if free < _EXPORT_MAX_BYTES:
+                raise ExportRefused(NO_ROOM_CODE, NO_ROOM_MESSAGE)
             # An unnamed file, gone when it is closed, and on disk only past
             # _EXPORT_IN_MEMORY: exports run to gigabytes.
             with tempfile.SpooledTemporaryFile(
@@ -494,13 +506,18 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                 logger.warning('Fasten notify push failed: %s',
                                type(notify_exc).__name__)
 
-        except (ReusedPatientId, ExportTooLarge) as stop:
+        except (ReusedPatientId, ExportRefused) as stop:
             db.session.rollback()
             if _stopped_by_disconnect(job_id, task_id, tenant_id,
                                       org_connection_id):
                 return
-            too_large = isinstance(stop, ExportTooLarge)
-            code = TOO_LARGE_CODE if too_large else REFUSED_CODE
+            if isinstance(stop, ExportRefused):
+                code, message = stop.code, stop.message
+            else:
+                # Some are kept when, for example, another import stored the
+                # Patient after this one had checked and begun to store.
+                code, message = REFUSED_CODE, (
+                    STOPPED_PARTWAY_MESSAGE if saved else REFUSED_MESSAGE)
             job.status = 'failed'
             job.failure_reason = code
             job.completed_at = datetime.now(timezone.utc)
@@ -516,11 +533,7 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                            code, saved)
             try:
                 from r6.telegram_push import notify_tenant
-                # Some are kept when, for example, another import stored the
-                # Patient after this one had checked and begun to store.
-                notify_tenant(tenant_id, TOO_LARGE_MESSAGE if too_large
-                              else STOPPED_PARTWAY_MESSAGE if saved
-                              else REFUSED_MESSAGE)
+                notify_tenant(tenant_id, message)
             except Exception:  # pragma: no cover - defensive
                 pass
 
