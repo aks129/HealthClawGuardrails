@@ -7,6 +7,26 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- `$share-bundle` shares one live patient's own records, or nothing (#1312).
+  `intake` and `deidentified` answer 400 when `patient_id` is missing and the
+  account holds several patient records, when there is no such live patient,
+  and when `patient_id` is not text. Before, one bundle could hold several
+  people's records. A record that names no patient, or a second one, is now
+  left out of every profile.
+- `$share-bundle` (`intake`, `deidentified`) says when it left records out
+  because they could not be shown to be this patient's: a `may-be-incomplete`
+  tag on the Bundle, and a count in the audit entry, beside how many other
+  patient records the account holds. `checkin` answers 422 for a patient
+  with no live record, and the token is not spent.
+- A patient id may be as long as the store holds (255 characters) wherever a
+  record is matched to its patient. Labs, care gaps and quality skipped the
+  records of a patient whose id was over 128, without saying so.
+- Intake form: when an account holds more than one patient record and the
+  request does not name one, no form is drafted. The review page and the
+  submit both say why and what to do next. Before, the form was filled from
+  whichever record the database returned first, which could be another
+  person's. A form approved before the second record arrived is not shown
+  again, and can still be declined (#1309).
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)

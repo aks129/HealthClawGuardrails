@@ -39,6 +39,7 @@ from r6.log_safety import loggable_id, payload_shape, vendor_request_id
 from r6.discovery_paths import (_is_exempt_discovery_path,
                                 refuse_resource_rule_on_exempt_path)
 from r6.resource_ids import refuse_malformed_resource_id
+from r6.safe_read import patient_named
 from r6.search_fidelity import (_SEARCH_PARAMETER_SPECS, _SUPPORTED_PARAMS_TEXT,
                                 _SUPPORTED_SEARCH_PARAMS, classify_search_args,
                                 error_fidelity_outcome, lenient_search_warnings,
@@ -3308,9 +3309,16 @@ def share_bundle():
                           (birthDate is preserved, which Safe Harbor strips).
 
     Body (all optional JSON):
-        patient_id      — if given, restrict to resources whose subject/patient/
-                          beneficiary reference resolves to this patient id, plus
-                          the Patient resource itself.
+        patient_id      — whose records to share: a live Patient's id. May be
+                          left out when the account holds exactly one. The
+                          bundle is that Patient and the records that name
+                          them, and nobody else, as subject, patient or
+                          beneficiary. A record we cannot give to any live
+                          patient is left out: the audit entry has the count,
+                          and the Bundle a `may-be-incomplete` tag. No tag is
+                          not proof of a complete record. No such live
+                          Patient, several and none named, or not text: 400
+                          (#1312).
         resource_types  — list of FHIR resource types to include; defaults to
                           the SHL intake set.
 
@@ -3338,7 +3346,7 @@ def share_bundle():
                   absent_status=401, rejected_status=401)
 
     body = request.get_json(silent=True) or {}
-    patient_id = body.get('patient_id') or None
+    patient_id = body.get('patient_id')
     requested_types = body.get('resource_types')
     profile = body.get('profile', 'intake')
 
@@ -3365,38 +3373,55 @@ def share_bundle():
             ), 400
         resource_types = list(requested_types)
 
-    # Query resources for this tenant
-    query = R6Resource.query.filter(
-        R6Resource.tenant_id == tenant_id,
-        R6Resource.is_deleted == False,  # noqa: E712
-        R6Resource.resource_type.in_(resource_types),
-    )
+    # Whose share is this? Always one live Patient's (#1312). Asked of the
+    # whole account, not of the types requested: two people's Conditions mix
+    # just as well without a Patient. After the grant, so only a token holder
+    # learns who is or is not here.
+    def refused(code, reason, diagnostics):
+        add_audit_event(
+            'read', resource_type='Bundle', resource_id='share-bundle',
+            agent_id=request.headers.get('X-Agent-Id'), tenant_id=tenant_id,
+            outcome='failure',
+            detail=f'share-bundle export (profile={profile}) refused: {reason}')
+        db.session.commit()
+        return _operation_outcome('error', code, diagnostics), 400
 
-    all_rows = query.all()
+    if patient_id is not None and not isinstance(patient_id, str):
+        return refused('value', 'patient_id is not text',
+                       'patient_id must be text. Nothing was shared.')
+    # Compared here, not in SQL: a NUL or a lone surrogate in the caller's
+    # text would be a database error, not a miss.
+    live = [pid for (pid,) in R6Resource.query.filter_by(
+        resource_type='Patient', tenant_id=tenant_id, is_deleted=False
+    ).with_entities(R6Resource.id)]
+    people = [pid for pid in live if not patient_id or pid == patient_id]
+    if len(people) > 1:
+        return refused(
+            'multiple-matches',
+            'more than one patient record and no patient_id',
+            'This account holds more than one patient record, so nothing was '
+            'shared. Name the patient with patient_id.')
+    if not people:
+        return refused(
+            'not-found', 'no such patient record',
+            ('No live patient record matches patient_id' if patient_id else
+             'There is no patient record to share') + ', so nothing was shared.')
+    [patient_id] = people
 
-    # Apply patient filter when patient_id is supplied
-    if patient_id:
-        filtered = []
-        for row in all_rows:
-            if row.resource_type == 'Patient':
-                # Include the Patient resource whose stored id matches
-                data = json.loads(row.resource_json)
-                if data.get('id') == patient_id or row.id == patient_id:
-                    filtered.append(row)
-            else:
-                data = json.loads(row.resource_json)
-                subject = data.get('subject', {}) or {}
-                patient_ref = data.get('patient', {}) or {}
-                beneficiary_ref = data.get('beneficiary', {}) or {}
-                ref = (
-                    subject.get('reference')
-                    or patient_ref.get('reference')
-                    or beneficiary_ref.get('reference')
-                    or ''
-                )
-                if ref == f'Patient/{patient_id}':
-                    filtered.append(row)
-        all_rows = filtered
+    # That Patient, and the records naming them and nobody else. One naming no
+    # patient stays out: a deleted person's leftovers look the same. `left_out`
+    # counts what no live patient can be given; another live one's is not in it.
+    all_rows, left_out = [], 0
+    for row in R6Resource.query.filter(
+            R6Resource.tenant_id == tenant_id,
+            R6Resource.is_deleted == False,  # noqa: E712
+            R6Resource.resource_type.in_(resource_types)).all():
+        whose = (row.id if row.resource_type == 'Patient'
+                 else patient_named(json.loads(row.resource_json)))
+        if whose == patient_id:
+            all_rows.append(row)
+        elif whose not in live:
+            left_out += 1
 
     # Apply profile-appropriate handling to every resource
     entries = []
@@ -3404,14 +3429,7 @@ def share_bundle():
     for row in all_rows:
         fhir_json = row.to_fhir_json()
         if profile == 'deidentified':
-            # Determine the patient_id to pass to redaction; for Patient resources
-            # the resource itself is the patient.
-            redact_pid = (
-                (patient_id or fhir_json.get('id'))
-                if row.resource_type == 'Patient'
-                else (patient_id or '')
-            )
-            resource = apply_patient_controlled_redaction(fhir_json, redact_pid)
+            resource = apply_patient_controlled_redaction(fhir_json, patient_id)
         else:
             # intake profile: identity fields kept, the rest redacted, then
             # stamp meta.tag so receivers know this is an identified share.
@@ -3427,18 +3445,21 @@ def share_bundle():
         entries.append({'resource': resource})
         type_set.add(row.resource_type)
 
-    # Detect multi-patient tenant when no patient_id filter was applied
-    patient_rows = [r for r in all_rows if r.resource_type == 'Patient']
-    multi_patient_note = ''
-    if not patient_id and len(patient_rows) > 1:
-        multi_patient_note = ' [multi-patient tenant, no patient filter]'
-
     bundle = {
         'resourceType': 'Bundle',
         'type': 'collection',
         'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z',
         'entry': entries,
     }
+    if left_out:
+        # On the Bundle, so it reaches whoever opens it, and with no number.
+        bundle['meta'] = {'tag': [{
+            'system': 'https://healthclaw.io/share-completeness',
+            'code': 'may-be-incomplete',
+            'display': 'Some records were left out because they could not be '
+                       "shown to be this patient's. This may not be a "
+                       'complete record.',
+        }]}
 
     add_audit_event(
         'read',
@@ -3447,7 +3468,8 @@ def share_bundle():
         tenant_id=tenant_id,
         detail=(
             f'share-bundle export (profile={profile}): {len(entries)} resources '
-            f'across {len(type_set)} type(s){multi_patient_note}'
+            f'across {len(type_set)} type(s); left_out={left_out}; '
+            f'other_patients={len(live) - 1}'
         ),
     )
     db.session.commit()

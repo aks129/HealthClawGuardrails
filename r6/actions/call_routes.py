@@ -12,7 +12,8 @@ Refusals go through the kernel's bounded refusal audit with no tenant:
 rows are capped per client. The webhook takes its tenant from the stored
 action, as the sibling callback/<provider> route does. Nothing here serves
 what it stores; r6/actions/call_outcome.py serves only typed values
-rebuilt from it.
+rebuilt from it, and r6/actions/call_transcript.py serves the words to the
+action-approval credential.
 
 The webhook's trust assumption: one signing secret serves every tenant,
 so the signature proves the provider sent the body, not whose call it

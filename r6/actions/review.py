@@ -372,8 +372,37 @@ def _call_card(action):
     }
 
 
+#: Said on the review page and in the submit's answer (#1309).
+WHOSE_FORM_UNCLEAR = ("More than one patient record is connected here, so we "
+                      "can't tell whose form this is. We have not made a form "
+                      "and nothing was sent.")
+WHOSE_FORM_NEXT_STEP = (
+    "For this visit, fill in the clinic's own form. If one of the records "
+    "belongs to someone else, disconnect the records, connect only the right "
+    "person's, and ask for the form again. You can decline this request.")
+#: The same, for a form the person approved before the second record arrived.
+#: One was made, and it can still be sent.
+APPROVED_FORM_NOT_SHOWN = (
+    "You have already approved this form. More than one patient record is "
+    "connected here now, so we can't show it again.")
+APPROVED_FORM_NEXT_STEP = (
+    "It keeps the answers you approved, and it may still be sent. If you "
+    "don't want that, you can decline this request.")
+
+
+class WhoseFormUnclear(Exception):
+    """The account holds more than one Patient and the request names none."""
+
+
 def _load_patient(tenant_id, subject_ref=None):
-    """Every query in this module reads live rows only (is_deleted=False): a
+    """The Patient the form is about, or None when there is none.
+
+    A request that names no one gets the account's only Patient. With more
+    than one, raises WhoseFormUnclear: the first row was as likely the wrong
+    person's (#1309). One person with records from two sources has two rows
+    and is refused as well, until such rows can be matched (#1295).
+
+    Every query in this module reads live rows only (is_deleted=False): a
     tombstoned Patient or clinical row must not drive a draft a person is
     asked to approve — the sdc/routes.py shape, ruling D10."""
     if subject_ref:
@@ -385,10 +414,13 @@ def _load_patient(tenant_id, subject_ref=None):
             resource_type='Patient', id=ident, tenant_id=tenant_id,
             is_deleted=False).first()
         return row.to_fhir_json() if row else None
-    row = R6Resource.query.filter_by(
+    # Two rows are enough to know.
+    rows = R6Resource.query.filter_by(
         resource_type='Patient', tenant_id=tenant_id,
-        is_deleted=False).first()
-    return row.to_fhir_json() if row else None
+        is_deleted=False).limit(2).all()
+    if len(rows) > 1:
+        raise WhoseFormUnclear
+    return rows[0].to_fhir_json() if rows else None
 
 
 def _gather_content(tenant_id, patient, subject_ref=None):
@@ -460,7 +492,9 @@ def _draft_qr(action, tenant_id):
     Questionnaire is whatever the tenant's write token put there, so
     preferring one let the proposing agent choose the questions, including
     items this page does not list. Propose refuses any other name; this also
-    covers an action staged before it did."""
+    covers an action staged before it did.
+
+    Raises WhoseFormUnclear before anything is drafted."""
     questionnaire = intake_questionnaire()
     subject_ref = (action.payload.get('subject') or {}).get('reference') \
         if isinstance(action.payload.get('subject'), dict) else None
@@ -657,19 +691,38 @@ def review_form(action_id):
         voice = voices.parse(request.args.get('voice'))
         if voice != voices.PATIENT and not internal_secret_presented():
             voice = voices.PATIENT
-        _questionnaire, _patient, draft_qr, content = _draft_qr(action, tenant_id)
-        demographics = _demographics(draft_qr)
-        meds, allergies, conditions = _view_rows(
-            draft_qr, _absence_only_refs(content.resources))
-        # The reasons are fixed strings from this module, never record text,
-        # so the detail stays PHI-free. Without this, the state that renders
-        # the unreadable notice is invisible in production.
-        detail = ('review page rendered' if content.resolved else
-                  'review page rendered; record unreadable: %s' % content.reason)
-        template, context = 'action_review.html', dict(
-            action_id=action_id, demographics=demographics,
-            meds=meds, allergies=allergies, conditions=conditions,
-            record_readable=content.resolved, record_reason=content.reason)
+        try:
+            _questionnaire, _patient, draft_qr, content = _draft_qr(
+                action, tenant_id)
+        except WhoseFormUnclear:
+            # Approved before the second record arrived: a form was made, so
+            # the page must not say otherwise.
+            approved = has_confirmation(action_id)
+            detail = ('review page rendered; form %s: more than one patient '
+                      'record' % ('already approved, not shown' if approved
+                                  else 'not drafted'))
+            template, context = 'action_review_blocked.html', dict(
+                action_id=action_id,
+                blocked_heading=("We can't show this form" if approved
+                                 else "We can't make this form"),
+                blocked_reason=(APPROVED_FORM_NOT_SHOWN if approved
+                                else WHOSE_FORM_UNCLEAR),
+                blocked_next_step=(APPROVED_FORM_NEXT_STEP if approved
+                                   else WHOSE_FORM_NEXT_STEP))
+        else:
+            demographics = _demographics(draft_qr)
+            meds, allergies, conditions = _view_rows(
+                draft_qr, _absence_only_refs(content.resources))
+            # The reasons are fixed strings from this module, never record
+            # text, so the detail stays PHI-free. Without this, the state
+            # that renders the unreadable notice is invisible in production.
+            detail = ('review page rendered' if content.resolved else
+                      'review page rendered; record unreadable: %s'
+                      % content.reason)
+            template, context = 'action_review.html', dict(
+                action_id=action_id, demographics=demographics,
+                meds=meds, allergies=allergies, conditions=conditions,
+                record_readable=content.resolved, record_reason=content.reason)
         if voice == voices.SAMPLE:
             context.update(voice=voice, sample_banner=voices.SAMPLE_BANNER)
     else:
@@ -755,7 +808,17 @@ def review_submit(action_id):
 
     # RE-POPULATE from FHIR: the server, not the client, decides which rows
     # exist and must be acted on. This is what makes the gate un-craftable.
-    _questionnaire, patient, draft_qr, content = _draft_qr(action, tenant_id)
+    try:
+        _questionnaire, patient, draft_qr, content = _draft_qr(
+            action, tenant_id)
+    except WhoseFormUnclear:
+        _audit_review(action, tenant_id,
+                      'review submit refused; form not drafted: more than '
+                      'one patient record')
+        db.session.commit()
+        # Not 409: the page reads that as "already approved".
+        return _error(422, '%s %s' % (WHOSE_FORM_UNCLEAR,
+                                      WHOSE_FORM_NEXT_STEP))
     med_rows = _section_repeats(draft_qr, 'medications', 'medications.item')
     allergy_rows = _section_repeats(draft_qr, 'allergies', 'allergies.item')
     condition_rows = _section_repeats(draft_qr, 'conditions',

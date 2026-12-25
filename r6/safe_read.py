@@ -17,8 +17,11 @@ such as a Parameters `valueString`.
 
 import json
 import math
+import re
 
 from flask.json.provider import DefaultJSONProvider
+
+from r6.resource_ids import RESOURCE_ID
 
 
 def as_dict(value):
@@ -49,6 +52,72 @@ def subject_reference(res, field="subject"):
     """`res[field].reference` when it is a string, else None."""
     ref = as_dict(as_dict(res).get(field)).get("reference")
     return ref if isinstance(ref, str) else None
+
+
+_ID = RESOURCE_ID
+_VERSION = rf"(?:/_history/{_ID})?"
+#: Each is matched in full (`fullmatch`): nothing before, nothing after, not
+#: even a trailing newline. A relative reference is exactly Patient/<id>; an
+#: absolute one is a URL whose path ENDS in /Patient/<id>.
+_RELATIVE = re.compile(rf"Patient/({_ID}){_VERSION}")
+_ABSOLUTE = re.compile(rf"https?://[^/\s?#]+(?:/[^/\s?#]+)*/Patient/({_ID}){_VERSION}")
+_URN_UUID = re.compile(rf"urn:uuid:({_ID})")
+
+
+def referenced_patient_id(ref):
+    """The Patient id a reference names, or None.
+
+    Three forms, because real feeds use all three and an exact string test
+    against `Patient/<id>` silently dropped the other two (#867):
+
+      Patient/<id>                     relative, optionally /_history/<v>
+      https://host/.../Patient/<id>    absolute; the id decides, not the host
+      urn:uuid:<id>                    a bundle-local id. The Fasten ingester
+                                       and the upload path keep the upstream
+                                       id as the row id and store no fullUrl,
+                                       so it resolves against that id.
+
+    A `urn:uuid:` names no type, so it is a Patient only when the caller
+    compares it with a Patient's id. Every tenant's rows are already scoped
+    by tenant_id; the host of an absolute URL widens nothing.
+    """
+    if not isinstance(ref, str):
+        return None
+    # A dot-segment can walk a path anywhere ("Patient/../Patient/x",
+    # "https://h/a/../Patient/x"), and "." or ".." is no one's id.
+    if "." in ref and any(seg in (".", "..") for seg in ref.split("/")):
+        return None
+    m = (_RELATIVE.fullmatch(ref) or _ABSOLUTE.fullmatch(ref)
+         or _URN_UUID.fullmatch(ref))
+    # The split above cannot see a `urn:uuid:` form, which has no "/", so
+    # "urn:uuid:.." resolved to the id "..". Refuse it on the captured id,
+    # which covers every form.
+    pid = m.group(1) if m else None
+    return None if pid in (".", "..") else pid
+
+
+#: Where a record names the patient it is about.
+_PATIENT_FIELDS = ("subject", "patient", "beneficiary")
+
+
+def patient_named(resource):
+    """The id of the one patient `resource` names as its subject, patient or
+    beneficiary, or None: it names nobody, two people, or somebody in a shape
+    we cannot read."""
+    ids = {referenced_patient_id(as_dict(resource[f]).get("reference"))
+           for f in _PATIENT_FIELDS if resource.get(f) is not None}
+    return ids.pop() if len(ids) == 1 else None
+
+
+def is_about_patient(resource, patient_id):
+    """True when `resource` names this patient and nobody else.
+
+    The rule for a record leaving the account, so it never guesses: one that
+    names no patient, or names one in a shape we cannot read, is not shown to
+    be this patient's and is False (#1312). Not the rule for the owner's own
+    reads, which is `subject_match` in r6/caregaps/routes.py.
+    """
+    return patient_id is not None and patient_named(resource) == patient_id
 
 
 def codings(concept):

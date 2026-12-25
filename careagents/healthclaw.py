@@ -24,9 +24,9 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-#: A resource id: the FHIR charset, up to 128 characters, as the engine's
-#: subject matcher reads it (r6/caregaps/routes.py). Live Epic Patient ids
-#: reach 109 (#878), past FHIR's nominal 64. A Patient id from an upstream
+#: A resource id: the FHIR charset, up to 128 characters. That is this client's
+#: own cap; the engine reads up to 255 (r6/resource_ids.py). Live Epic Patient
+#: ids reach 109 (#878), past FHIR's nominal 64. A Patient id from an upstream
 #: feed is checked against it, in full, before it goes into a query string.
 _FHIR_ID = re.compile(r"[A-Za-z0-9\-.]{1,128}")
 

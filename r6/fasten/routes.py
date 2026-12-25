@@ -133,9 +133,20 @@ def _handle_export_success(payload: dict) -> None:
         if (d.get('url') if isinstance(d, dict) else d)
     ]
 
-    if not task_id or not org_connection_id or not download_links:
-        logger.warning('Fasten export_success: missing required fields')
+    empty = not raw_links and _is_empty_export(payload)
+    if not task_id or not org_connection_id or not (download_links or empty):
+        logger.warning(
+            'Fasten export_success: missing or unusable required fields')
         return
+    if empty:
+        counts = _export_counts(payload)
+        if any(counts):
+            logger.warning('Fasten export_success: no links, but stats count '
+                           'records')
+            return
+        if not counts:
+            logger.warning('Fasten export_success: no links, and no count to '
+                           'check')
 
     conn = FastenConnection.query.filter_by(
         org_connection_id=org_connection_id
@@ -164,12 +175,20 @@ def _handle_export_success(payload: dict) -> None:
         db.session.commit()
         return
 
-    # Idempotency with recovery: skip only a COMPLETED job. A job stranded in
-    # a non-terminal state (a redeploy/crash killed the daemon thread) or a
-    # failed one is reset and re-run — otherwise the records are stuck forever.
+    # Idempotency with recovery. An event with links skips a COMPLETED job,
+    # unless that job was an empty export ('[]'): then the links still run. A
+    # job stranded in a non-terminal state (a redeploy/crash killed the daemon
+    # thread) or a failed one is reset and re-run — otherwise the records are
+    # stuck forever. An empty event finishes only a pending job with no stored
+    # links (the boot reaper leaves those), and no other existing job.
     existing = FastenJob.query.filter_by(task_id=task_id).first()
     if existing:
-        if existing.status == 'complete':
+        if empty and not (existing.status == 'pending'
+                          and not existing.download_links_json):
+            logger.info('Fasten: empty delivery for job %s in state %s — '
+                        'skipping', task_id, existing.status)
+            return
+        if existing.status == 'complete' and existing.download_links_json != '[]':
             logger.info('Fasten: job %s complete — skipping (idempotent)', task_id)
             return
         logger.info('Fasten: job %s in state %s — reprocessing',
@@ -202,6 +221,40 @@ def _handle_export_success(payload: dict) -> None:
     _launch_ingest(job.id, download_links, conn.tenant_id, task_id)
 
 
+def _is_empty_export(payload: dict) -> bool:
+    """True when a success event says plainly that it has no links.
+
+    False too when an id is not text, so such an event records nothing.
+
+    Without a job a client that polls job status waits forever, so an empty
+    export runs the ordinary ingest with no links and finishes with zero
+    records. `download_links` must be there, as [] or null: a missing or
+    unreadable field may be a changed payload.
+    """
+    return ('download_links' in payload
+            and payload['download_links'] in ([], None)
+            and all(isinstance(payload.get(k), str)
+                    for k in ('task_id', 'org_connection_id')))
+
+
+def _export_counts(payload: dict) -> list:
+    """The record counts in an event's `stats`; [] when none can be read.
+
+    Only a whole number of zero or more is a count. Anything else is skipped.
+
+    Both fields are in Fasten's documented example of the success event
+    (https://docs.connect.fastenhealth.com/webhooks/events, read 2026-12-25).
+    """
+    stats = payload.get('stats')
+    if not isinstance(stats, dict):
+        return []
+    by_type = stats.get('total_by_resource_type')
+    counts = [stats.get('total_resources'),
+              *(by_type.values() if isinstance(by_type, dict) else ())]
+    # type(), not isinstance: True is an int too.
+    return [c for c in counts if type(c) is int and c >= 0]
+
+
 def _launch_ingest(job_id, download_links, tenant_id, task_id):
     """Start the background ingest thread (webhook must return 200 quickly)."""
     app = current_app._get_current_object()
@@ -220,7 +273,8 @@ def retry_job(task_id):
 
     Recovery hatch for jobs stuck by a redeploy/crash mid-ingest, or failed
     ones. Tenant-scoped; refuses completed jobs (409) and jobs without stored
-    links (409, cannot recover without the signed URLs).
+    links (409, cannot recover without the signed URLs). A stranded empty
+    export ('[]') has no URLs to need, so it runs and finishes.
 
     A retry writes a full ingest into the tenant, so it needs what any other
     write needs: a step-up token bound to that tenant (#912). The grant is

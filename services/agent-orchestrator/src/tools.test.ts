@@ -2120,6 +2120,34 @@ describe("Tool Execution Tests", () => {
     }
   });
 
+  // #1312. MUTATION: go on after a refused bundle -> red.
+  it("shl_generate makes no link when the engine refuses a share with no patient named", async () => {
+    const prevShl = process.env.SHL_SERVER_URL;
+    process.env.SHL_SERVER_URL = "http://shl.test";
+    mockFetch.mockResolvedValueOnce(
+      fakeResponse(
+        {
+          resourceType: "OperationOutcome",
+          issue: [{ severity: "error", code: "multiple-matches", diagnostics: "more than one patient record" }],
+        },
+        400
+      )
+    );
+    try {
+      const result = await tools.executeTool(
+        "shl_generate",
+        { label: "Clinic Visit" },
+        { "x-step-up-token": "valid-token-abc", "x-tenant-id": "tenant-xyz" }
+      );
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(result).toHaveProperty("error", "share-bundle fetch failed with status 400");
+      expect(result).not.toHaveProperty("shlink");
+    } finally {
+      if (prevShl !== undefined) process.env.SHL_SERVER_URL = prevShl;
+      else delete process.env.SHL_SERVER_URL;
+    }
+  });
+
   it("shl_generate real mode: creates shlink with correct structure, manage_link, and JWE upload", async () => {
     const prevShl = process.env.SHL_SERVER_URL;
     process.env.SHL_SERVER_URL = "http://shl.test";
