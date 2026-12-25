@@ -1,0 +1,42 @@
+{% extends "review_base.html" %}
+{# A form request we will not draft, because the account holds more than one
+   patient record and the request does not name one (#1309). No answers, no
+   Approve: only why, what to do next, and Decline. #}
+{% block title %}We can't make this form — HealthClaw Guardrails{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-9">{% if voice == 'sample' %}
+    <div class="alert alert-warning mb-3" role="note">{{ sample_banner }}</div>{% endif %}
+
+    <h2 class="mb-3">We can't make this form</h2>
+
+    <form id="review-form" method="post"
+          action="/r6/actions/{{ action_id }}/review">
+      <div id="review-gate-msg" class="alert alert-warning" role="alert">
+        {{ blocked_reason }}
+      </div>
+      <p>{{ blocked_next_step }}</p>
+      <button type="button" id="decline-btn" class="btn btn-outline-secondary btn-lg">Decline
+      </button>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  // Client-side UX only. The server refuses the submit as well (see
+  // r6/actions/review.py).
+  (function () {
+    var form = document.getElementById('review-form');
+    // No Approve here: the stand-in keeps the shared handlers' writes to
+    // `btn` harmless, and nothing on the page can be submitted.
+    var btn = {};
+    var gateMsg = document.getElementById('review-gate-msg');
+    function evaluate() { return false; }
+
+    {% include "_review_handlers.html" %}
+  })();
+</script>
+{% endblock %}

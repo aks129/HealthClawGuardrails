@@ -41,7 +41,8 @@ import pytest
 TEMPLATES = pathlib.Path(__file__).resolve().parent.parent / "templates"
 
 #: Pages served from an origin other than the one that renders them.
-RELAYED_PAGES = ("action_review.html", "action_approve.html")
+RELAYED_PAGES = ("action_review.html", "action_approve.html",
+                 "action_review_blocked.html")
 
 #: The shell they must use. `base.html` is the site chrome and is correct for
 #: every page NOT relayed.

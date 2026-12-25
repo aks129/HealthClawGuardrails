@@ -36,7 +36,8 @@ import r6.actions.review as review_module
 TEMPLATES = pathlib.Path(__file__).resolve().parent.parent / "templates"
 #: Both relayed pages; the submit handler they share lives in an include,
 #: inlined here so the guards read what the browser runs.
-PAGES = ("action_review.html", "action_approve.html")
+PAGES = ("action_review.html", "action_approve.html",
+         "action_review_blocked.html")
 
 
 def _template() -> str:
