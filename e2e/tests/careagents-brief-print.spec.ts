@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, Page } from '@playwright/test';
 import {
   CARE_ALLOW_BASE_URL, CARE_ALLOW_BRIEF_EMAIL, CARE_ALLOW_LOG,
 } from '../playwright.config';
@@ -37,7 +37,57 @@ test.use({ baseURL: CARE_ALLOW_BASE_URL, ...PHONE,
 
 type Printed = { printed: number };
 
-test('the brief fits a 375px phone, prints, and prints without controls',
+const WIDTH = PHONE.viewport.width;
+const GUTTER = 16;
+
+/**
+ * The real chat page's header and open menu, measured as the browser draws
+ * them (left over from #858); the pytest checks read the stylesheet's text.
+ * Here because this test already has the assistant a chat page needs.
+ */
+async function chatHeaderFits(page: Page, agentId: string) {
+  await page.goto(`/chat?agent=${encodeURIComponent(agentId)}`);
+
+  // Every matched element, laid out: its box, and how many lines its text
+  // takes. Fails on a selector that matches nothing.
+  const measure = async (sel: string) => {
+    const found = await page.locator(sel).evaluateAll((els) => els.map((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const tops = [...range.getClientRects()].map((r) => Math.round(r.top));
+      const box = el.getBoundingClientRect();
+      return { left: box.left, right: box.right, height: box.height,
+               lines: new Set(tops).size };
+    }));
+    expect(found.length, `${sel} matched nothing`).toBeGreaterThan(0);
+    return found;
+  };
+  const insideGutters = async (sel: string) => {
+    for (const b of await measure(sel)) {
+      expect(b.left, sel).toBeGreaterThanOrEqual(GUTTER);
+      expect(b.right, sel).toBeLessThanOrEqual(WIDTH - GUTTER);
+    }
+  };
+
+  await expect(page.locator('.chat-name')).toHaveText('Morning Helper');
+  expect((await measure('.chat-name'))[0].lines).toBe(1);
+  await insideGutters('.chat-name');
+  await insideGutters('.chat-menu-btn');
+
+  await page.locator('.chat-menu-btn').tap();
+  await expect(page.locator('.chat-menu-list')).toBeVisible();
+  await insideGutters('.chat-menu-list');
+  for (const item of await measure('.chat-menu-list a, .chat-menu-list button')) {
+    expect(item.lines).toBe(1);
+    expect(item.height).toBeGreaterThanOrEqual(44);
+  }
+  await page.screenshot({ path: test.info().outputPath('chat-menu-375.png') });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth))
+    .toBe(WIDTH);
+}
+
+test('the chat header fits a 375px phone; the brief fits it, prints, and ' +
+  'prints without controls',
   async ({ page }) => {
     await blockThirdParty(page);
     await signIn(page, CARE_ALLOW_BRIEF_EMAIL, CARE_ALLOW_LOG);
@@ -48,11 +98,12 @@ test('the brief fits a 375px phone, prints, and prints without controls',
       data: { consent: true, consent_version: version } });
     expect(conn.ok(), await conn.text()).toBeTruthy();
     const agent = await page.request.post('/api/agents', {
-      data: { name: 'Ada', persona: 'direct',
+      data: { name: 'Morning Helper', persona: 'direct',
               connection_id: (await conn.json()).id } });
     expect(agent.ok(), await agent.text()).toBeTruthy();
-    await page.goto(
-      `/brief?agent=${encodeURIComponent((await agent.json()).id)}`);
+    const agentId = (await agent.json()).id;
+    await chatHeaderFits(page, agentId);
+    await page.goto(`/brief?agent=${encodeURIComponent(agentId)}`);
     await expect(page.locator('h1')).toHaveText('Visit brief');
 
     // Three phone widths: no sideways scroll, and "Visit brief" keeps the

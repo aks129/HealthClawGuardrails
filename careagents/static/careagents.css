@@ -713,6 +713,8 @@ button.linkish { background: none; border: 0; color: var(--accent-ink);
   -webkit-mask: var(--i-chevron) center / contain no-repeat;
   mask: var(--i-chevron) center / contain no-repeat; }
 .picker-row:hover { border-color: var(--accent); }
+.picker-row-note { display: block; font-size: 16px; font-weight: 400;
+  color: var(--ink-soft); }
 #pair-code {
   -webkit-user-select: text; user-select: text;
   font-family: var(--mono); font-variant-numeric: tabular-nums;

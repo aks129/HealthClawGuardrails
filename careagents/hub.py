@@ -113,10 +113,17 @@ def build(home: dict, now: float) -> dict:
     # never moves to someone else's (one assistant per person spec, 9).
     # The hub's one list is the holder's; the per-person map is for the
     # card that renders people.
+    # Same-named records carry the "Added" note their source row shows, or
+    # two uploads are one choice listed twice.
+    added = _added_notes(records)
+
+    def _choice(r):
+        note = added.get(r["id"])
+        return {"id": r["id"], "label": r["label"],
+                **({"note": note} if note else {})}
     by_person: dict = {}
     for r in active:
-        by_person.setdefault(r.get("person_id"), []).append(
-            {"id": r["id"], "label": r["label"]})
+        by_person.setdefault(r.get("person_id"), []).append(_choice(r))
     me = next((p["id"] for p in home.get("people", [])
                if p["kind"] == "self"), None)
     return {
@@ -125,8 +132,7 @@ def build(home: dict, now: float) -> dict:
         "records": records,
         "active_records": active,
         "move_choices": (by_person.get(me, []) if me is not None else
-                         [{"id": r["id"], "label": r["label"]}
-                          for r in active]),
+                         [_choice(r) for r in active]),
         "move_choices_by_person": by_person,
         "past": [{**_record(c, now), "whose": _whose(c),
                   "leaves": _leaves(c), "readers": ", ".join(readers.get(c["id"], []))}
@@ -170,13 +176,15 @@ def _day(ts: float | None) -> str:
     return f"{d:%b} {d.day}"
 
 
-def _tell_apart(rows: list[dict]) -> list[dict]:
+def _added_notes(rows: list[dict]) -> dict:
     """Rows that share a name say when each was added, so three
     "Records from your doctor" can be told apart (QA #944 F4). Two made the
     same day are numbered as well. A connect date is account bookkeeping,
     not a health detail. A name nobody else has keeps its line as it was.
     "Added", never "Connected": under a "Connecting…" chip that word is the
-    very contradiction the chip exists to prevent."""
+    very contradiction the chip exists to prevent.
+
+    Returns {row id: "Added Oct 1 (2)"}, only for rows that need one."""
     by_label: dict = {}
     # Rows whose person line already differs are told apart by it, so
     # only one person's same-named rows are dated and numbered (#951).
@@ -190,11 +198,17 @@ def _tell_apart(rows: list[dict]) -> list[dict]:
         for r in sorted(same, key=lambda r: r.get("connected_at") or 0):
             day = _day(r.get("connected_at"))
             seen[day] = seen.get(day, 0) + 1
-            note = " ".join(x for x in (
+            notes[r["id"]] = " ".join(x for x in (
                 "Added", day,
                 f"({seen[day]})" if seen[day] > 1 else "") if x)
-            notes[r["id"]] = f"{r['sub']} · {note}" if r["sub"] else note
-    return [{**r, "sub": notes.get(r["id"], r["sub"])} for r in rows]
+    return notes
+
+
+def _tell_apart(rows: list[dict]) -> list[dict]:
+    """The source rows, each same-named one with its "Added" note."""
+    notes = _added_notes(rows)
+    return [{**r, "sub": " · ".join(
+        x for x in (r["sub"], notes.get(r["id"])) if x)} for r in rows]
 
 
 #: How long a new source's arrival is news.
