@@ -46,10 +46,11 @@ def _ids(rows):
     lambda i: _visit(f"o{i}", start=2026),
     lambda i: _visit(f"o{i}", start="99999-01-01"),
     lambda i: _visit(f"o{i}", start="99"),
+    lambda i: _visit(f"o{i}", start="2026-13-40"),
     lambda i: {**_visit(f"o{i}"), "actualPeriod": "2026"},
     lambda i: {**_visit(f"o{i}"), "plannedStartDate": "2026-12-01"},
 ], ids=["no-period", "odd-period", "null", "words", "number", "long-year",
-        "short-year", "odd-actual", "finished-planned-day"])
+        "short-year", "no-such-day", "odd-actual", "finished-planned-day"])
 def test_an_undated_visit_never_takes_a_dated_ones_place(other):
     """MUTATION: sort an undated visit by the day it was stored -> red."""
     real = _visit("real", "2019-03-04")
