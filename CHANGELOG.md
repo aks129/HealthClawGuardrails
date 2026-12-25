@@ -8,11 +8,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 - Visit brief: one odd medicine order no longer takes the brief down or
-  changes what the medicine list says. An order whose `status` or
-  `doNotPerform` cannot be read is shown with a note to check with a
+  changes what the medicine list says. An order whose `status` is `unknown`,
+  or whose `status` or `doNotPerform` cannot be read, is shown with a note to check with a
   pharmacist or doctor; before, it caused a 500, was left out, or read as
   current. A malformed `medicationReference` or `coding` no longer causes a
-  500 either. An order with `doNotPerform: true` is now named "Order not to
+  500 either, on a medicine, condition, lab or visit, and a lab whose coded
+  value cannot be read says so instead of being left out. An order with `doNotPerform: true` is now named "Order not to
   use: ..." and no longer reads as a current medicine (#1293, #1297).
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line

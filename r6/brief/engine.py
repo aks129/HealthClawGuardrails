@@ -109,7 +109,8 @@ from r6.actions.vocabulary import MEDICINE_UNNAMED  # noqa: E402
 #: out is the directions, Dosage.text, which is free text from the source
 #: system (#884 QA F3). No "your", so it reads the same on sample records.
 DOSE_NOT_LISTED = "How to take it isn't shown here."
-#: An order whose status, or whose "do not perform" flag, we cannot read.
+#: An order whose status is "unknown", or whose status or "do not perform"
+#: flag we cannot read.
 #: Shown, never dropped: a list with a hole in it looks complete (#1297).
 MEDICINE_UNCLEAR = ("We couldn't read all of this record, so we can't tell if "
                     "this is a current medicine. Check with a pharmacist or "
@@ -126,6 +127,9 @@ NOT_TO_USE_UNNAMED = "a medicine we can't name"
 #: one), but the row stays, so a clinician knows the test was done (#1038
 #: ruling F4). A result with no value at all is still left off.
 RESULT_ON_FILE = "Result on file \u2014 see your record"
+#: A result whose coded value is not in a shape we can read. The row stays,
+#: named by its own code: a lab that vanished would look like one not done.
+RESULT_UNREADABLE = "We couldn't read this result"
 #: RESULT_ON_FILE about a made-up sample person (r6/voice.py).
 SAMPLE_RESULT_ON_FILE = "Result on file \u2014 see these made-up records"
 
@@ -147,9 +151,9 @@ def _only_absences(resource: dict) -> bool:
     condition or a result. Shown as "Recorded, name unavailable · Active"
     it read as a mystery illness (#949 patient tester). Any other coding,
     odd or not, keeps the row, unlabeled."""
-    codings = as_dict(resource.get("code")).get("coding")
-    return (isinstance(codings, list) and bool(codings)
-            and all(_is_absence(c) for c in codings))
+    coded = as_dict(resource.get("code")).get("coding")
+    return (isinstance(coded, list) and bool(coded)
+            and all(_is_absence(c) for c in coded))
 
 
 def _concept_label(concept, lookup=None) -> str | None:
@@ -329,7 +333,8 @@ def _unit(vq: dict, analyte_codes) -> str | None:
 def _obs_value(obs: dict) -> str:
     """Human-readable value + unit from an Observation: a finite number and
     the unit it stated; RESULT_ON_FILE for a number in a unit the brief does
-    not recognise; or "" when there is no value (the caller drops the row).
+    not recognise; RESULT_UNREADABLE for a malformed coded value; or "" when
+    there is no value (the caller drops the row).
     """
     if "valueQuantity" in obs:
         vq = as_dict(obs["valueQuantity"])
@@ -348,7 +353,10 @@ def _obs_value(obs: dict) -> str:
         # A coded value we cannot name is still a value: "Result not
         # listed" said there was none (#949 review).
         vcc = obs["valueCodeableConcept"]
-        return _concept_label(vcc) or (UNLABELLED if _has_code(vcc) else "")
+        if _has_code(vcc):
+            return _concept_label(vcc) or UNLABELLED
+        odd = not isinstance(vcc, dict) or "coding" in vcc
+        return RESULT_UNREADABLE if vcc is not None and odd else ""
     return _blood_pressure(obs)
 
 
@@ -438,9 +446,7 @@ _ACTIVE_CONDITION_STATUSES = {"active", "recurrence", "relapse"}
 def _codings(resource: dict) -> list[tuple[str, str]]:
     """(canonical system, code) for each coding of `resource.code`."""
     out = []
-    for coding in as_dict(resource.get("code")).get("coding") or []:
-        if not isinstance(coding, dict):
-            continue
+    for coding in codings(resource.get("code")):
         code = coding.get("code")
         if isinstance(code, (str, int)) and not isinstance(code, bool) \
                 and str(code).strip():
@@ -486,9 +492,9 @@ def _names_a_visit(resource: dict) -> bool:
     the SNOMED concepts in r6/terminology.py), and as nothing else. Shown as
     a condition, "Adult health examination: Active since ..." told a
     clinician the person has a check-up (visit brief, 2026-10-26, item 2)."""
-    codings = _codings(resource)
-    return bool(codings) and all(
-        terminology.is_encounter_concept(s, c) for s, c in codings)
+    pairs = _codings(resource)
+    return bool(pairs) and all(
+        terminology.is_encounter_concept(s, c) for s, c in pairs)
 
 
 def _earlier_onset(mine: str, theirs: str) -> bool:
@@ -579,9 +585,9 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
     return out
 
 
-#: "unknown" is a status FHIR defines, not one we cannot read. It means the
-#: source does not know either, and for now it still reads as current (#1293).
-_ACTIVE_MED_STATUSES = {"active", "intended", "unknown"}
+#: Not "unknown": the source does not know if the order is current, so its
+#: row gets the same note as a status we cannot read (#1293).
+_ACTIVE_MED_STATUSES = {"active", "intended"}
 #: The MedicationRequest statuses (R4 to R6) that say an order is not current.
 _PAST_MED_STATUSES = {"on-hold", "ended", "stopped", "completed", "cancelled",
                       "entered-in-error", "draft"}
