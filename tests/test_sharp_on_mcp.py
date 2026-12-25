@@ -6,8 +6,11 @@ via X-FHIR-Server-URL / X-FHIR-Access-Token / X-Patient-ID headers.
 """
 
 import hashlib
+import socket
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 
 from r6.fhir_proxy import (
     make_sharp_proxy,
@@ -19,6 +22,26 @@ from r6.fhir_proxy import (
     SHARP_ACCESS_TOKEN_HEADER,
     SHARP_PATIENT_ID_HEADER,
 )
+
+
+@pytest.fixture(autouse=True)
+def resolver(monkeypatch):
+    """Answer host lookups here, so no test needs the network (#1331).
+
+    Only the lookup is replaced: validate_upstream_url still runs, and still
+    checks every address it is given. A host missing from `answers` does not
+    resolve. `asked` lists what was looked up."""
+    fake = SimpleNamespace(asked=[], answers={
+        'hapi.fhir.org': ['8.8.8.8'], 'r4.smarthealthit.org': ['8.8.8.8']})
+
+    def getaddrinfo(host, port, *_args, **_kwargs):
+        fake.asked.append(host)
+        if host not in fake.answers:
+            raise socket.gaierror(socket.EAI_NONAME, 'name not known')
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, port))
+                for ip in fake.answers[host]]
+    monkeypatch.setattr('r6.fhir_proxy.socket.getaddrinfo', getaddrinfo)
+    return fake
 
 
 class TestMakeSharpProxy:
@@ -65,7 +88,7 @@ class TestGetProxyForRequest:
     def teardown_method(self):
         reset_proxy()
 
-    def test_returns_sharp_proxy_when_headers_present(self, app):
+    def test_returns_sharp_proxy_when_headers_present(self, app, resolver):
         with app.test_request_context(
             '/r6/fhir/Patient/123',
             headers={
@@ -79,6 +102,25 @@ class TestGetProxyForRequest:
             assert proxy._client.headers['Authorization'] == 'Bearer tok-xyz'
             assert is_sharp_context_active() is True
             close_request_proxy()
+        # The address check really looked this host up, once.
+        assert resolver.asked == ['hapi.fhir.org']
+
+    @pytest.mark.parametrize('addresses', [
+        None, [], ['10.0.0.5'], ['8.8.8.8', '169.254.169.254']],
+        ids=['unresolvable', 'no-address', 'internal', 'one-internal'])
+    def test_a_host_without_a_safe_address_gets_no_proxy(
+            self, app, resolver, addresses):
+        """MUTATION: accept a failed lookup or an empty answer, or check only
+        the first address, in validate_upstream_url -> a proxy is built."""
+        if addresses is not None:
+            resolver.answers['fhir.example'] = addresses
+        with app.test_request_context(
+            '/r6/fhir/Patient/123',
+            headers={SHARP_SERVER_URL_HEADER: 'https://fhir.example/r4'},
+        ):
+            assert get_proxy_for_request() is None
+            assert is_sharp_context_active() is False
+        assert resolver.asked == ['fhir.example']
 
     def test_falls_back_to_singleton_when_no_sharp_headers(self, app):
         """Without SHARP headers + no env upstream → returns None (local mode)."""
@@ -94,6 +136,7 @@ class TestGetProxyForRequest:
         ):
             first = get_proxy_for_request()
             second = get_proxy_for_request()
+            assert first is not None
             assert first is second
             close_request_proxy()
 
