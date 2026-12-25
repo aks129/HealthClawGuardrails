@@ -124,7 +124,10 @@ def test_a_grant_stops_until_the_import_has_a_patient(client, app, source):
 
 
 def test_every_channel_but_the_sample_is_an_import():
-    """A channel added later has to be decided here."""
+    """A tagged channel added later has to be decided here. A route that
+    stores no tag is not seen (#1340).
+
+    MUTATION: drop 'connected-app' from IMPORTED -> red."""
     from r6.record_source import RECORD_SOURCES
     from r6.unowned_records import IMPORTED
     assert set(IMPORTED) == RECORD_SOURCES - {'sample'}
@@ -168,6 +171,7 @@ def test_a_new_or_retried_import_does_not_open_the_records(
     _store(app, CONDITION)
     _job(app, status, 0)
     assert _read(client, _token(TENANT)).status_code == 401
+    assert _failures(app) == [REFUSAL]
 
 
 def test_an_import_from_before_records_were_tagged_is_refused(client, app):
@@ -177,6 +181,7 @@ def test_an_import_from_before_records_were_tagged_is_refused(client, app):
     _store(app, CONDITION, source=None)
     _job(app, 'complete', 1)
     assert _read(client, _token(TENANT)).status_code == 401
+    assert _failures(app) == [REFUSAL]
 
 
 def test_a_deleted_patient_is_no_patient(client, app):
@@ -192,6 +197,7 @@ def test_a_deleted_patient_is_no_patient(client, app):
             tenant_id=TENANT, resource_type='Patient').one().is_deleted = True
         db.session.commit()
     assert _read(client, token).status_code == 401
+    assert _failures(app) == [REFUSAL]
 
 
 @pytest.mark.parametrize('source', [None, 'sample'])
@@ -239,6 +245,7 @@ def test_another_tenants_patient_and_records_do_not_count(client, app):
     assert _read(client, _token(OTHER), OTHER).status_code == 200
     _patient(app, OTHER)
     assert _read(client, _token(TENANT)).status_code == 401
+    assert _failures(app) == [REFUSAL]
     assert _read(client, _token(OTHER), OTHER).status_code == 200
 
 

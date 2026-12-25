@@ -73,10 +73,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   records have no Patient, since nothing there says whose they are (#1335).
   Its reads answer 401 with one audit row, and introspection answers
   inactive. An app connected through the MCP server can go on reading for up
-  to five minutes, because that server remembers a "yes" (#1183). The approval is kept: both work again once a Patient is stored.
-  This holds while a first import has not stored its Patient yet. Public
+  to five minutes, because that server remembers a "yes" (#1183). The
+  approval is kept: reads and introspection work again once a Patient is
+  stored. A first import that has not stored its Patient yet waits too. Public
   tenants, tenants no import wrote to, and the account holder's own
-  credentials are unchanged.
+  credentials are unchanged. Records from `Bundle/$ingest-context`, such as
+  the wearables sync, are not counted as an import yet (#1340).
 
 ## [2.1.0] — 2026-10 — The check-in release
 

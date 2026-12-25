@@ -13,8 +13,10 @@ from __future__ import annotations
 from r6.runtime_config import is_public_tenant
 
 #: Every channel of r6/record_source.py except 'sample', whose records are made
-#: up: the others bring in somebody's. Nor an untagged row, which is a direct
-#: write, a rewritten record, or older than the tag.
+#: up: the others bring in somebody's. An untagged row is not counted either.
+#: It is a direct write, a rewritten record, one older than the tag, or one
+#: from Bundle/$ingest-context (the wearables sync and the bot's import),
+#: which stores no channel (#1340).
 IMPORTED = ('fasten', 'upload', 'connected-app')
 
 
@@ -31,6 +33,9 @@ def imported_without_patient(tenant_id) -> bool:
     clears the tag. If such a job is retried, its count starts again and this
     answers False until the retry has stored something. An upload has no job,
     so it answers False once every uploaded record has been rewritten.
+
+    Any live Patient answers False, whoever stored it: this asks whether the
+    tenant has a Patient, not whether the records are that Patient's.
 
     False for a public tenant. A failed lookup raises, and no caller catches
     it, so nothing is served."""
