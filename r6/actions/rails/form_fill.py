@@ -128,7 +128,7 @@ class FormFillExecutor:
                 status='needs_review',
                 outcome={'reason': 'the reviewed answers include items that '
                                    'are not on the intake form, so no form '
-                                   'was made; review it again'})
+                                   'was made'})
         # (3c) The same for a demographic answer outside the printable
         # bound (#1174): one reviewed before the bound existed could put a
         # sentence in the title or a row.
@@ -136,8 +136,7 @@ class FormFillExecutor:
             return ExecutionResult(
                 status='needs_review',
                 outcome={'reason': 'a reviewed answer cannot be printed on '
-                                   'the form, so no form was made; review '
-                                   'it again'})
+                                   'the form, so no form was made'})
 
         # (4)-(7) Render -> persist -> link. Any failure here maps to a loud
         # PROVIDER_ERROR — an exception must never escape as a fake success.
@@ -151,7 +150,7 @@ class FormFillExecutor:
             # Questionnaire (#1169): a write token can store one under any
             # id after the review, and the label is what the printed answer
             # reads as. The reviewed response carries no item text of its
-            # own (review.py builds it from fixed ids), so this is the only
+            # own (_off_form refuses one that does), so this is the only
             # source of every label on the form.
             from r6.sdc.intake import intake_questionnaire
             questionnaire = intake_questionnaire()
@@ -294,7 +293,16 @@ _ANSWER_KEYS = {'string': {'valueString'}, 'date': {'valueDate'},
 def _off_form(questionnaire_response):
     """True when any item is not where the built-in intake puts it: an
     unknown linkId, a known one under another parent, a second copy of an
-    item that does not repeat, or an answer of another type (#1172)."""
+    item that does not repeat, an answer of another type, or a text of its
+    own, which the PDF would print instead of the intake's label (#1172).
+    A response too malformed to walk is off the form too."""
+    try:
+        return _has_off_form_item(questionnaire_response)
+    except Exception:  # noqa: BLE001 - refuse it; never strand the action
+        return True
+
+
+def _has_off_form_item(questionnaire_response):
     from r6.sdc.intake import intake_questionnaire
 
     def off(items, spec_items):
@@ -307,6 +315,8 @@ def _off_form(questionnaire_response):
             if q is None or (item['linkId'] in seen and not q.get('repeats')):
                 return True
             seen.add(item['linkId'])
+            if 'text' in item:
+                return True
             if q['type'] == 'group':
                 if item.get('answer') or off(item.get('item'), q.get('item')):
                     return True

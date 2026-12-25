@@ -22,10 +22,14 @@ intake Questionnaire that asks for more than the allowlist in two ways. The
 rail reads only the built-in intake (#1170), so the widened form stands in
 for it rather than being stored:
 
-  1. an EXISTING demographics item re-pointed at `%patient.identifier`, under
-     a linkId the review page has a label for, so the page would print it;
-  2. a NEW item asking for `%patient.contact`, which is exactly the "future
-     questionnaire item asking for something else" the issue describes.
+  1. the phone item re-pointed at `%patient.identifier`;
+  2. the city item re-pointed at `%patient.contact`.
+
+Both keep a linkId the review page lists, so the page would print whatever
+the engine populated and only the allowlist can stop it. A NEW linkId, the
+other way a form could widen the set, never reaches the page or the
+response whatever it holds: the rail copies a fixed list of items (#1172),
+which tests/actions/test_form_fill_builtin_questionnaire.py pins.
 
 Each negative assertion is paired with a positive one on the same response:
 the allowlisted family name must arrive, so a page that rendered nothing
@@ -90,15 +94,11 @@ def _widened_intake():
                         if g["linkId"] == "demographics")
     phone = next(i for i in demographics["item"]
                  if i["linkId"] == "demographics.phone")
-    # (1) The review page labels this linkId "Phone" and prints its answer.
+    city = next(i for i in demographics["item"]
+                if i["linkId"] == "demographics.address-city")
+    # (1) and (2): the review page labels both linkIds and prints both.
     phone["extension"] = _expr("%patient.identifier.value.first()")
-    # (2) A new item, the shape the issue says would widen the set silently.
-    demographics["item"].append({
-        "linkId": "demographics.emergency-contact",
-        "type": "string",
-        "text": "Emergency contact",
-        "extension": _expr("%patient.contact.name.family.first()"),
-    })
+    city["extension"] = _expr("%patient.contact.name.family.first()")
     return questionnaire
 
 
