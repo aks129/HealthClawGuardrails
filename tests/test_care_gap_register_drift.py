@@ -252,3 +252,8 @@ def test_the_statuses_that_count_are_the_ones_listed():
         for kind in re.findall(r"`([^`]+)`", kinds):
             listed[kind] = set(re.findall(r"`([^`]+)`", statuses))
     assert listed == _DONE_STATUS
+    # And none of them is also in the register's list of those that close none.
+    refused = text.split("- Every other status closes nothing:")[1]
+    refused = set(re.findall(r"`([^`]+)`", refused.split("\n- ")[0]))
+    assert "not-done" in refused
+    assert not refused & set().union(*_DONE_STATUS.values())

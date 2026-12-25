@@ -25,7 +25,7 @@ from __future__ import annotations
 from datetime import date
 
 from r6.caregaps.citations import citation_for
-from r6.safe_read import codes, string_field
+from r6.safe_read import as_dict, as_list, codes, string_field
 
 REFERENCES = {
     "uspstf": "U.S. Preventive Services Task Force recommendations (adult, general population).",
@@ -229,9 +229,7 @@ def _resource_date(resource, resource_type=None):
 #: records one that did NOT happen and `entered-in-error` one that never did;
 #: `stopped` ended early, and `preliminary` may be incomplete. Any other
 #: status, a missing one, or a type not listed here closes nothing: a wrong
-#: "up to date" costs a screening, and a wrong "due" only a question. A
-#: `final` Observation that says it has no result (`dataAbsentReason`) still
-#: counts here.
+#: "up to date" costs a screening, and a wrong "due" only a question.
 _DONE_STATUS = {
     "Immunization": {"completed"},
     "Procedure": {"completed"},
@@ -239,10 +237,42 @@ _DONE_STATUS = {
 }
 
 
+def _no_result(observation):
+    """An Observation that says why it has no result (`dataAbsentReason`, on
+    itself or a component) and holds no value in either place."""
+    parts = [observation,
+             *map(as_dict, as_list(observation.get("component")))]
+    return (any(p.get("dataAbsentReason") for p in parts)
+            and not any(k.startswith("value") and v not in (None, "", {}, [])
+                        for p in parts for k, v in p.items()))
+
+
 def _counts(resource, resource_type):
-    """Whether a record's status lets it close a gap."""
+    """Whether a record shows the thing was done, so can close a gap."""
     return (string_field(resource, "status")
-            in _DONE_STATUS.get(resource_type, ()))
+            in _DONE_STATUS.get(resource_type, ())
+            and not (resource_type == "Observation" and _no_result(resource)))
+
+
+#: What to say when the only matching record on file does not count, by why.
+_ON_FILE_NOTES = {
+    "unfinished": "We found a record of one, but it isn't marked as finished.",
+    "no-result": "We found a record of one, but it has no result.",
+}
+
+
+def _on_file(resource, resource_type):
+    """Why a record that is on file does not count, as a key of
+    `_ON_FILE_NOTES`, or None when there is nothing to say of it. An
+    Immunization has no unfinished state: `not-done` usually means declined.
+    One `entered-in-error` should never have been a record."""
+    status = string_field(resource, "status")
+    if (resource_type not in ("Procedure", "Observation")
+            or status == "entered-in-error"
+            or _counts(resource, resource_type)):
+        return None
+    return ("no-result" if status in _DONE_STATUS[resource_type]
+            else "unfinished")
 
 
 def _has_diabetes(conditions):
@@ -256,12 +286,12 @@ def _has_diabetes(conditions):
 
 
 def _most_recent(resources, wanted_codes, as_of_date, cadence_months,
-                 resource_type=None, finished=True):
+                 resource_type=None, keep=_counts):
     """Most recent matching resource within the cadence window -> its date, else None.
-    `finished=False` looks among the records whose status does not count."""
+    Only records that `keep(resource, resource_type)` accepts are looked at."""
     best = None
     for r in resources or []:
-        if _counts(r, resource_type) is not finished:
+        if not keep(r, resource_type):
             continue
         if _codes_of(r, resource_type) & wanted_codes:
             d = _resource_date(r, resource_type)
@@ -340,7 +370,9 @@ def evaluate_care_gaps(patient, conditions=None, observations=None,
                 # citation has not been verified (r6/caregaps/citations.py).
                 # Always a key, as `last_done` is.
                 "citation": citation_for(rule["id"]),
-                "last_done": None, "note": ""}
+                "last_done": None, "note": "",
+                # Set when a matching record is on file but does not count.
+                "on_file": None}
 
         # Sex gate
         if applies["sex"] and gender and gender != applies["sex"]:
@@ -401,18 +433,16 @@ def evaluate_care_gaps(patient, conditions=None, observations=None,
                             "note": (f"We don't read {rule['unread_evidence']} "
                                      "yet, so we can't tell whether this is up "
                                      "to date. Ask your doctor about it.")})
-        elif _most_recent(by_resource[satisfied["resource"]],
-                          satisfied["codes"], as_of_date, cadence_months,
-                          satisfied["resource"], finished=False):
-            # One is on file, so "we didn't find one" would be false.
-            results.append({**base, "applicable": True, "status": "due",
-                            "unfinished": True,
-                            "note": ("We found a record of one, but it isn't "
-                                     "marked as finished. Check with your "
-                                     "doctor.")})
         else:
+            # With one on file, "we didn't find one" would be false.
+            on_file = next((why for why in _ON_FILE_NOTES if _most_recent(
+                by_resource[satisfied["resource"]], satisfied["codes"],
+                as_of_date, cadence_months, satisfied["resource"],
+                keep=lambda r, kind, why=why: _on_file(r, kind) == why)), None)
+            found = _ON_FILE_NOTES.get(
+                on_file, "We didn't find one in your records.")
             results.append({**base, "applicable": True, "status": "due",
-                            "note": ("We didn't find one in your records. You "
-                                     "may already have had it elsewhere, so "
-                                     "check with your doctor.")})
+                            "on_file": on_file,
+                            "note": (f"{found} You may already have had it "
+                                     "elsewhere, so check with your doctor.")})
     return results
