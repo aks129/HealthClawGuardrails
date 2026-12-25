@@ -18,6 +18,10 @@ from itertools import combinations
 
 from r6.safe_read import as_dict, as_list, string_field
 
+#: What a client puts in `?include=` to say it shows the person that records
+#: were read together, and the name of the brief's part that says it.
+READ_TOGETHER = "read-together"
+
 #: More rows than this are not compared, and are not one person.
 MAX_ROWS = 10
 
@@ -26,6 +30,16 @@ _SEXES = frozenset({"male", "female", "other"})
 #: Which name is the current one, best first. A name whose `use` is none of
 #: these (old, maiden, nickname, temp, anonymous) is never compared.
 _CURRENT_USES = ("official", "usual", "")
+
+
+def asks_to_read_together(args):
+    """Whether the request's query names READ_TOGETHER in `include`.
+
+    `include` is a list of names, comma-separated or repeated; one we do not
+    know is ignored. A client that does not ask might not show the warning,
+    so for it no rows are compared at all."""
+    return READ_TOGETHER in {name.strip() for value in args.getlist("include")
+                             for name in value.split(",")}
 
 
 def _plain(value):

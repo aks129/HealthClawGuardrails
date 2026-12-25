@@ -4,8 +4,9 @@
 Registered on r6_blueprint (under /r6/fhir). Read-shaped: tenant-read-
 authenticated + AuditEvent (PHI-free detail). Evaluates preventive-care gaps
 for ?subject=Patient/<id>, or, when no subject is supplied, for the tenant's
-one Patient or the several Patient rows that match as one person, against the
-tenant's stored Conditions, Observations, Immunizations, and Procedures. The
+one Patient, against the tenant's stored Conditions, Observations,
+Immunizations, and Procedures. Several Patient rows that match as one person
+are read together only for a client that sends `?include=read-together`. The
 `subjectResolution` parameter reports which of those happened, and names the
 failure when none could.
 """
@@ -21,7 +22,8 @@ from r6.models import R6Resource
 from r6.audit import add_audit_event
 from r6.caregaps.evaluate import evaluate_care_gaps
 from r6.caregaps.report import build_caregaps_summary, build_consumer_summary
-from r6.caregaps.same_person import MAX_ROWS, same_person
+from r6.caregaps.same_person import (
+    MAX_ROWS, asks_to_read_together, same_person)
 from r6.safe_read import as_dict, strict_dumps
 
 logger = logging.getLogger(__name__)
@@ -35,13 +37,16 @@ _DISCLAIMER = ("Preventive-care decision support based on published guidelines "
               "certified measure engines.")
 
 
-def resolve_person(supplied, tenant_id):
+def resolve_person(supplied, tenant_id, combine=False):
     """Return (subject_reference, state, patient_ids).
 
-    `patient_ids` holds the ids of every Patient row read as this person
-    when the fallback found several rows that are one person (state
-    `same-person`, r6/caregaps/same_person.py), and is empty otherwise. Pass
-    it to `subject_resources` so all of their resources are read together.
+    With `combine`, several rows that match as one person
+    (r6/caregaps/same_person.py) come back as state `same-person`, with the
+    id of every row in `patient_ids`. Pass those to `subject_resources` so
+    all of their resources are read together. Otherwise `patient_ids` is
+    empty and several rows are `ambiguous-patient`, never compared. Two
+    people can match on everything compared, so pass `combine` only when the
+    answer's reader is told the records were read together.
 
     Both production callers — CareAgents' get_care_gaps and the care-gaps
     MCP App page — post an empty body with no subject, so `supplied` was
@@ -84,13 +89,13 @@ def resolve_person(supplied, tenant_id):
     subject = f"Patient/{rows[0].id}"
     if len(rows) == 1:
         return subject, "tenant-default", ()
-    if same_person([row.to_fhir_json() for row in rows]):
+    if combine and same_person([row.to_fhir_json() for row in rows]):
         return subject, "same-person", tuple(row.id for row in rows)
     return None, "ambiguous-patient", ()
 
 
 def resolve_subject(supplied, tenant_id):
-    """`resolve_person` without the ids, for a caller that reads one row."""
+    """`resolve_person` without the ids: several rows are never combined."""
     return resolve_person(supplied, tenant_id)[:2]
 
 
@@ -305,7 +310,9 @@ def register_caregaps_routes(blueprint, deps):
             return auth_err[0], auth_err[1]
 
         supplied = _subject_from_request()
-        subject, state, patient_ids = resolve_person(supplied, tenant_id)
+        combine = asks_to_read_together(request.args)
+        subject, state, patient_ids = resolve_person(
+            supplied, tenant_id, combine=combine)
         not_evaluated = (state if state in ("no-patient", "ambiguous-patient")
                          else None)
 
@@ -376,7 +383,7 @@ def register_caregaps_routes(blueprint, deps):
         # and can switch to this; both ship for one release (#542).
         summary["evaluated"] = not_evaluated is None
         consumer = build_consumer_summary(
-            results, not_evaluated=not_evaluated,
+            results, not_evaluated=not_evaluated, compared=combine,
             read_together=bool(patient_ids) and not_evaluated is None)
 
         # How many Patient rows were read as one person: a count, never ids

@@ -7,6 +7,7 @@ Synthetic data only.
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -49,8 +50,8 @@ def _store(app, tenant_id, *resources):
         db.session.commit()
 
 
-def _gaps(client, headers, query=""):
-    r = client.post(f"/r6/fhir/Patient/$care-gaps{query}", headers=headers,
+def _gaps(client, headers, query="include=read-together"):
+    r = client.post(f"/r6/fhir/Patient/$care-gaps?{query}", headers=headers,
                     json={})
     assert r.status_code == 200, r.get_data(as_text=True)
     out = {p["name"]: p["valueString"] for p in r.get_json()["parameter"]}
@@ -187,8 +188,8 @@ def test_a_named_patient_reads_that_row_alone(
     """MUTATION: match the tenant's rows for a named subject too -> red."""
     _store(app, tenant_id, _patient("a"), _patient("b"),
            _bp("o1", "Patient/a"), _lipid("o2", "Patient/b"))
-    resolution, detail, _ = _gaps(client, tenant_headers,
-                                  "?subject=Patient/a")
+    resolution, detail, _ = _gaps(
+        client, tenant_headers, "subject=Patient/a&include=read-together")
     assert resolution["state"] == "supplied"
     assert detail["bp-screening"] == "up_to_date"
     assert detail["lipid-screening"] == "due"
@@ -229,8 +230,8 @@ def test_no_compared_value_reaches_the_answer_the_audit_or_the_log(
     from r6.models import AuditEventRecord
     _store(app, tenant_id, _patient("a"), second)
     caplog.set_level("DEBUG")
-    r = client.post("/r6/fhir/Patient/$care-gaps", headers=tenant_headers,
-                    json={})
+    r = client.post("/r6/fhir/Patient/$care-gaps?include=read-together",
+                    headers=tenant_headers, json={})
     with app.app_context():
         details = [row.detail for row in AuditEventRecord.query.filter_by(
             tenant_id=tenant_id).all() if "care-gaps" in (row.detail or "")]
@@ -248,7 +249,7 @@ def test_no_compared_value_reaches_the_answer_the_audit_or_the_log(
 def test_the_answer_says_the_records_were_read_as_one_person(
         app, client, tenant_id, tenant_headers):
     """Two people can share every detail compared, and only the person can
-    notice. `note` is the text every client already shows.
+    notice, so a client that asks has to show `note`.
     MUTATION: drop `read_together=` in caregaps/routes.py -> red."""
     _store(app, tenant_id, _patient("a"))
     _, _, one = _gaps(client, tenant_headers)
@@ -265,13 +266,14 @@ def test_the_answer_says_the_records_were_read_as_one_person(
 
 @pytest.mark.parametrize("rows, query", [
     ([_patient("a"), OTHER["parent"]], ""),
-    ([_patient("a"), _patient("b")], "?subject=Patient/a"),
+    ([_patient("a"), _patient("b")], "&subject=Patient/a"),
     ([], "")])
 def test_it_is_said_only_when_records_were_read_together(
         app, client, tenant_id, tenant_headers, rows, query):
     """MUTATION: say it for every answer -> red."""
     _store(app, tenant_id, *rows)
-    _, _, consumer = _gaps(client, tenant_headers, query)
+    _, _, consumer = _gaps(client, tenant_headers,
+                           f"include=read-together{query}")
     assert "read_together" not in consumer
     assert READ_TOGETHER_NOTES[PATIENT] not in consumer["note"]
 
@@ -315,23 +317,134 @@ def test_with_nothing_due_the_list_stays_empty(unevaluated):
     from r6.brief.engine import build_care_gaps
     section = build_care_gaps({
         "consumer": {"lines": [], "unevaluated": unevaluated},
-        "read_together_note": "Read together."})
+        "read_together": "Read together."})
     assert (section.fields, section.read_together) == ([], "Read together.")
 
 
-@pytest.mark.parametrize("query", ["", "include=allergies",
-                                   "include=read-togetherness"])
-def test_a_client_that_does_not_ask_for_the_warning_gets_nothing_combined(
-        app, client, tenant_id, tenant_headers, query):
-    """An older page would drop a part it does not know, and the person would
-    never hear of a wrong match. MUTATION: combine whether or not the client
-    asks -> red."""
-    from r6.brief.engine import CARE_GAPS_REASON_NOT_COMBINED
-    _store(app, tenant_id, _patient("a"), _patient("b"),
-           _bp("o1", "Patient/a"))
+NOT_ASKED = ["", "include=", "include=allergies", "include=read-togetherness",
+             "read-together=1"]
+
+
+@pytest.mark.parametrize("second", [_patient("b"), OTHER["parent"]])
+@pytest.mark.parametrize("query", NOT_ASKED)
+def test_a_client_that_does_not_ask_gets_nothing_combined(
+        app, client, tenant_id, tenant_headers, query, second):
+    """It might not show the warning, and the person would never hear of a
+    wrong match. The answer is the one several rows always got, and says
+    nothing of comparing them. MUTATION: combine whether or not the client
+    asks, in either route -> red."""
+    from r6.caregaps.report import _NOT_EVALUATED_NOTES
+    _store(app, tenant_id, _patient("a"), second, _bp("o1", "Patient/a"))
+    note = _NOT_EVALUATED_NOTES["ambiguous-patient"]
+    resolution, detail, consumer = _gaps(client, tenant_headers, query)
+    assert resolution == {"state": "ambiguous-patient", "subject": None}
+    assert (detail, consumer["lines"]) == ({}, [])
+    assert consumer["unevaluated_note"] == note
+    assert "same person" not in note
     assert _brief_gaps(client, tenant_headers, query) == ([], {
-        "status": "unavailable", "reason": CARE_GAPS_REASON_NOT_COMBINED})
-    assert _brief_gaps(client, tenant_headers, "include=read-together")[0]
+        "status": "unavailable", "reason": note,
+        "cause": "ambiguous-patient"})
+
+
+@pytest.mark.parametrize("voice", [PATIENT, SAMPLE])
+def test_a_client_that_asks_is_told_why_the_rows_were_not_combined(
+        app, client, tenant_id, tenant_headers, monkeypatch, voice):
+    """MUTATION: drop `compared=` in brief/routes.py -> red."""
+    from r6.caregaps.report import _NOT_MATCHED_NOTES
+    monkeypatch.setenv("INTERNAL_TOKEN_MINT_SECRET", "s" * 40)
+    _store(app, tenant_id, _patient("a"), OTHER["parent"])
+    _, parts = _brief_gaps(client, tenant_headers,
+                           f"voice={voice}&include=read-together")
+    assert parts == {"status": "unavailable", "cause": "ambiguous-patient",
+                     "reason": _NOT_MATCHED_NOTES[voice]}
+
+
+#: Every other engine read that can span the tenant's Patient rows, and the
+#: calls behind the MCP tools and the consumer client's record reads.
+OTHER_READS = [
+    ("GET", "Patient", None), ("GET", "Observation", None),
+    ("GET", "Observation?patient=Patient/a", None),
+    ("GET", "Observation/$lastn", None),
+    ("GET", "Observation/$stats?code=8480-6", None),
+    ("POST", "Observation/$interpret", {}),
+    ("POST", "Observation/$interpret?subject=Patient/a", {}),
+    ("GET", "$inventory", None), ("GET", "$profile-adherence", None),
+    ("POST", "$share-bundle", {}),
+    ("POST", "Questionnaire/$populate",
+     {"resourceType": "Parameters", "parameter": [
+         {"name": "subject", "valueReference": {"reference": "Patient/a"}},
+         {"name": "questionnaire", "resource": {
+             "resourceType": "Questionnaire", "status": "active",
+             "item": [{"linkId": "name", "type": "string",
+                       "text": "Name"}]}}]}),
+    ("GET", "AppointmentBrief", None),
+    ("GET", "Patient/$care-gaps", None), ("POST", "Patient/$care-gaps", {}),
+]
+
+
+@pytest.mark.parametrize("method, path, body", OTHER_READS)
+def test_no_other_read_compares_or_combines_patient_rows(
+        app, client, tenant_id, auth_headers, monkeypatch, method, path, body):
+    """MUTATION: give `resolve_person` `combine=True` by default -> red."""
+    from r6.caregaps import routes
+    asked = []
+    monkeypatch.setattr(routes, "same_person",
+                        lambda rows: asked.append(len(rows)) or True)
+    _store(app, tenant_id, _patient("a"), _patient("b"),
+           _bp("o1", "Patient/a"), _lipid("o2", "Patient/b"))
+    call = {"json": body} if body is not None else {}
+    r = client.open(f"/r6/fhir/{path}", method=method, headers=auth_headers,
+                    **call)
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert asked == []
+
+
+def test_a_drafted_form_reads_one_patient_row(
+        app, client, tenant_id, tenant_headers, auth_headers, monkeypatch):
+    """MUTATION: draft the form from `resolve_person(..., combine=True)`
+    -> red."""
+    from r6.caregaps import routes
+    from tests.actions.test_review_flow import _get, _staged_form_fill
+    asked = []
+    monkeypatch.setattr(routes, "same_person",
+                        lambda rows: asked.append(len(rows)) or True)
+    problem = {"resourceType": "Condition", "clinicalStatus": {
+        "coding": [{"code": "active"}]}}
+    _store(app, tenant_id, _patient("a"), _patient("b"),
+           {**problem, "id": "c1", "subject": {"reference": "Patient/a"},
+            "code": {"coding": [{"system": "http://snomed.info/sct",
+                                 "code": "38341003"}]}},
+           {**problem, "id": "c2", "subject": {"reference": "Patient/b"},
+            "code": {"coding": [{"system": "http://snomed.info/sct",
+                                 "code": "44054006"}]}})
+    action = _staged_form_fill(client, tenant_headers, auth_headers,
+                               subject_ref="Patient/a")
+    r = _get(client, auth_headers, action)
+    page = r.get_data(as_text=True).lower()
+    assert r.status_code == 200 and "hypertens" in page
+    assert "diabetes" not in page and asked == []
+
+
+def test_only_the_two_screening_routes_can_combine():
+    """The MCP tool and the care-gaps page do not ask, so an outside assistant
+    is never handed a combined answer. MUTATION: ask in tools.ts or the page,
+    or pass `combine` from another module -> red."""
+    root = Path(__file__).resolve().parents[1]
+
+    def files_with(word, *globs):
+        found = [p for g in globs for p in root.glob(g)
+                 if "node_modules" not in p.parts]
+        assert found
+        return {str(p.relative_to(root)) for p in found
+                if word in p.read_text(encoding="utf-8")}
+
+    routes = {"r6/caregaps/routes.py", "r6/brief/routes.py"}
+    assert files_with("combine=combine", "r6/**/*.py", "*.py") == routes
+    assert files_with("combine=True", "r6/**/*.py", "*.py") == set()
+    assert files_with("same_person(", "r6/**/*.py", "*.py") == {
+        "r6/caregaps/same_person.py", "r6/caregaps/routes.py"}
+    assert files_with("read-together", "services/agent-orchestrator/src/*.ts",
+                      "templates/**/*.html") == set()
 
 
 def test_the_register_quotes_the_sentence_the_patient_reads():
@@ -339,12 +452,3 @@ def test_the_register_quotes_the_sentence_the_patient_reads():
     the patient's sentence -> red."""
     text = REGISTER.read_text(encoding="utf-8")
     assert f'"{READ_TOGETHER_NOTES[PATIENT]}"' in " ".join(text.split())
-
-
-def test_the_care_gaps_page_draws_the_note():
-    """The page draws `consumer.note` whatever else it draws.
-    MUTATION: drop that line from the template -> red."""
-    from tests.test_mcp_app_care_gaps import _code_only, _render_body
-    assert ("if(consumer.note){ parts.push("
-            "`<div class=\"note\">${esc(consumer.note)}</div>`); }"
-            in _render_body(_code_only()))

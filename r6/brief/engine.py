@@ -45,11 +45,6 @@ CARE_GAPS_UNAVAILABLE = "unavailable"
 CARE_GAPS_REASON_NO_RESULT = "the screening review did not run"
 CARE_GAPS_REASON_ENGINE_ERROR = "the screening review could not be completed"
 CARE_GAPS_REASON_UNREADABLE = "the screening review returned an unreadable result"
-#: Several records match as one person, and the client did not say it draws
-#: the warning that goes with that (`read_together`), so none were combined.
-CARE_GAPS_REASON_NOT_COMBINED = (
-    "More than one patient record is connected here, so we did not check "
-    "which screenings may be due. That is not a finding that none are.")
 
 
 @dataclass
@@ -685,11 +680,12 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
     """Open preventive-care gaps from the $care-gaps output.
 
     `care_gap_result` is one of two things: a successful evaluation, which is
-    a "consumer" payload carrying a "due" list, or a caller's explicit
-    {"status": "unavailable", "reason": ...} marker. Anything else — {}, a
-    payload with no due list, a non-dict — is unavailable. "Nothing is due"
-    is a clinical claim about cancer screening, and it is only ever repeated
-    from a result that made it.
+    a "consumer" payload carrying a "due" list, with `read_together` holding
+    the warning when several records were read as one person's, or a caller's
+    explicit {"status": "unavailable", "reason": ...} marker. Anything else
+    — {}, a payload with no due list, a non-dict — is unavailable. "Nothing
+    is due" is a clinical claim about cancer screening, and it is only ever
+    repeated from a result that made it.
     """
     if not isinstance(care_gap_result, dict) or not care_gap_result:
         return CareGapsSection(reason=CARE_GAPS_REASON_NO_RESULT)
@@ -731,7 +727,7 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
             source_type="MeasureReport",
             source_id=item.get("rule_id", ""),
         ))
-    together = care_gap_result.get("read_together_note") or ""
+    together = care_gap_result.get("read_together") or ""
 
     # An answer with a hole in it is not a whole answer. The producer already
     # says which rules never decided and why (`unevaluated*`); discarding that

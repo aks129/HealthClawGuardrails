@@ -31,6 +31,24 @@ READ_TOGETHER_NOTES = {
         "name match."),
 }
 
+# The `ambiguous-patient` note when the rows were compared and did not match.
+_NOT_MATCHED_NOTES = {
+    PATIENT: (
+        "More than one patient record is connected here, and we could not "
+        "confirm they belong to the same person, so this check could not "
+        "tell whose preventive care to look at. Records count as one person "
+        "only when the birth date, sex, last name and first name all match "
+        "and no middle names conflict. "
+        "Nothing was examined, "
+        "and that is not a finding that you have no screenings outstanding."),
+    SAMPLE: (
+        "More than one patient record is in these made-up records, and we "
+        "could not confirm they belong to the same person, so this check "
+        "could not tell whose preventive care to look at. Nothing was "
+        "examined, and that is not a finding that the sample person has no "
+        "screenings outstanding."),
+}
+
 # Why part or all of the consumer list is missing, in the person's own words.
 # The reason itself travels as `unevaluated` so a caller can branch on it
 # without matching prose.
@@ -45,12 +63,8 @@ _NOT_EVALUATED_NOTES = {
         "nothing to read. Nothing was examined, and that is not a finding "
         "that you have no screenings outstanding."),
     "ambiguous-patient": (
-        "More than one patient record is connected here, and we could not "
-        "confirm they belong to the same person, so this check could not "
-        "tell whose preventive care to look at. Records count as one person "
-        "only when the birth date, sex, last name and first name all match "
-        "and no middle names conflict. "
-        "Nothing was examined, "
+        "More than one patient record is connected here, so this check could "
+        "not tell whose preventive care to look at. Nothing was examined, "
         "and that is not a finding that you have no screenings outstanding."),
     "check-incomplete": (
         "This check could not be completed for your record right now, so "
@@ -86,9 +100,8 @@ _SAMPLE_NOT_EVALUATED_NOTES = {
         "had nothing to read. Nothing was examined, and that is not a finding "
         "that the sample person has no screenings outstanding."),
     "ambiguous-patient": (
-        "More than one patient record is in these made-up records, and we "
-        "could not confirm they belong to the same person, so this check "
-        "could not tell whose preventive care to look at. Nothing was "
+        "More than one patient record is in these made-up records, so this "
+        "check could not tell whose preventive care to look at. Nothing was "
         "examined, and that is not a finding that the sample person has no "
         "screenings outstanding."),
     "check-incomplete": (
@@ -348,7 +361,7 @@ def _unevaluated_marker(results, not_evaluated, voice=PATIENT):
 
 
 def build_consumer_summary(results, not_evaluated=None, voice=PATIENT,
-                           read_together=False):
+                           read_together=False, compared=False):
     """`not_evaluated` is the caller's reason the rules never got a record to
     read — no patient, an ambiguous one, or a resolved one the route did not
     hand over. The caller knows all three and the engine can see none of them,
@@ -359,9 +372,12 @@ def build_consumer_summary(results, not_evaluated=None, voice=PATIENT,
     sample person". Which lines there are, and every reason, stay the same.
 
     `read_together`: the results come from several Patient records read as
-    one person's. `note`, which clients already show, then begins by saying
-    so. The `read_together` key lets a client that words it itself say it
-    once."""
+    one person's. `note` then begins by saying so, for a client that asked
+    for it (`asks_to_read_together`). The `read_together` key lets a client
+    that words it itself say it once.
+
+    `compared`: the client asked, so an `ambiguous-patient` answer means the
+    rows did not match as one person, and its note says what would have."""
     # Which statuses earn a line is `_consumer_line`'s decision alone. The
     # status check used to be made here as well, so the rule lived in two
     # places and the copies had to be changed together — the generator behind
@@ -378,4 +394,6 @@ def build_consumer_summary(results, not_evaluated=None, voice=PATIENT,
     marker = _unevaluated_marker(results, not_evaluated, voice)
     if marker:
         out.update(marker)
+    if compared and not_evaluated == "ambiguous-patient":
+        out["unevaluated_note"] = _NOT_MATCHED_NOTES[voice]
     return out

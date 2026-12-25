@@ -20,13 +20,13 @@ from r6.models import R6Resource
 from r6.audit import record_audit_event
 from r6.redaction import apply_redaction
 from r6 import voice as voices
+from r6.caregaps.same_person import READ_TOGETHER, asks_to_read_together
 from r6.brief.engine import (
     generate_brief,
     BriefResult,
     BriefField,
     CARE_GAPS_UNAVAILABLE,
     CARE_GAPS_REASON_ENGINE_ERROR,
-    CARE_GAPS_REASON_NOT_COMBINED,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,11 +58,6 @@ def _resources_for(tenant_id: str, resource_type: str) -> list[dict]:
     # so the brief stays readable without any of it coming from the feed —
     # the same pair r6/routes.py and r6/labs/routes.py use.
     return [apply_redaction(r.to_fhir_json()) for r in rows]
-
-
-#: The care-gaps part that says several records were read as one person's,
-#: and the name a client puts in `?include=` to say it draws that part.
-READ_TOGETHER = "read-together"
 
 
 def _field_to_dict(f: BriefField) -> dict:
@@ -110,7 +105,7 @@ def _brief_to_extension(result: BriefResult) -> list[dict]:
 
 
 def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT,
-                     draws_read_together: bool = False) -> dict:
+                     combine: bool = False) -> dict:
     """Run care-gaps evaluation; on failure say so rather than returning {}.
 
     The brief must not 500 when the screening rules break, but the old empty
@@ -121,8 +116,8 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT,
     record content, and audit/log detail stays PHI-free.
 
     Several records are read as one person's only for a client that says it
-    draws the warning. An older one would drop it unseen, so it gets what it
-    got before: screenings not checked.
+    shows the warning (`combine`). For any other the screenings are not
+    checked, as they never were for several records.
     """
     try:
         from r6.caregaps.evaluate import evaluate_care_gaps
@@ -136,17 +131,15 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT,
         # operation cannot disagree about one person. The brief used to pass
         # patient=None, and every brief said the review had nothing to read
         # while $care-gaps found screenings due on the same record (#435).
-        subject, state, patient_ids = resolve_person(None, tenant_id)
+        subject, state, patient_ids = resolve_person(
+            None, tenant_id, combine=combine)
         subject_resources = partial(gaps.subject_resources,
                                     patient_ids=patient_ids)
         if state in ("no-patient", "ambiguous-patient"):
             # Not guessed and not evaluated: with no one identified, the rules
             # would report on nobody (#542). The caller reason says which.
             return {"consumer": build_consumer_summary(
-                [], not_evaluated=state, voice=voice)}
-        if patient_ids and not draws_read_together:
-            return {"status": CARE_GAPS_UNAVAILABLE,
-                    "reason": CARE_GAPS_REASON_NOT_COMBINED}
+                [], not_evaluated=state, voice=voice, compared=combine)}
 
         # Unredacted, as in $care-gaps: the rules read birthDate and gender.
         # It goes to the evaluator and nowhere else — the lines it produces
@@ -166,8 +159,8 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT,
         )
         consumer = build_consumer_summary(results, voice=voice)
         return {"consumer": consumer,
-                "read_together_note": (READ_TOGETHER_NOTES[voice]
-                                       if patient_ids else "")}
+                "read_together": (READ_TOGETHER_NOTES[voice]
+                                  if patient_ids else "")}
     except Exception as exc:
         logger.warning("appointment brief: care-gaps evaluation failed (%s)",
                        type(exc).__name__)
@@ -255,11 +248,8 @@ def register_brief_routes(blueprint, deps):
         observations = _resources_for(tenant_id, "Observation")
         encounters = _resources_for(tenant_id, "Encounter")
 
-        # Comma-separated names; one we do not know is ignored.
-        include = {name.strip() for value in request.args.getlist("include")
-                   for name in value.split(",")}
-        care_gap = _care_gap_result(tenant_id, voice,
-                                    READ_TOGETHER in include)
+        care_gap = _care_gap_result(
+            tenant_id, voice, combine=asks_to_read_together(request.args))
 
         result = generate_brief(
             conditions=conditions,
