@@ -174,3 +174,13 @@ def test_ldl_2089_1_counts_as_a_cholesterol_screening():
         observations=[_obs("ldl", "2089-1", "2024-06-01")],
         as_of="2026-01-01")}
     assert results["lipid-screening"]["status"] == "up_to_date"
+
+
+def test_ldl_2089_1_is_scored(client, tenant_headers):
+    """Direct LDL is the same analyte in the same unit as the calculated one
+    (LOINC 2089-1, "Cholesterol in LDL [Mass/volume] in Serum or Plasma")."""
+    r = client.post("/r6/fhir/Observation/$interpret", headers=tenant_headers,
+                    json=_obs("ldl", "2089-1", value=160))
+    params = {p["name"]: p for p in r.get_json()["parameter"]}
+    [flagged] = json.loads(params["summary"]["valueString"])["flagged"]
+    assert flagged["analyte"] == "LDL cholesterol" and flagged["flag"] == "H"
