@@ -133,8 +133,12 @@ def _review_and_confirm(client, app, auth_headers, action_id):
 def test_a_planted_intake_does_not_print_an_nka_the_person_never_gave(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
-    """MUTATION: let review.py's _draft_qr read a stored Questionnaire
-    again -> red, the hidden leaf printed as "No known allergies: Yes"."""
+    """The #1170 exploit end to end. Three defences each stop it: the draft
+    reads only the built-in intake, the response is built from fixed ids,
+    and execute() refuses an off-form item. So putting the stored lookup
+    back in _draft_qr alone leaves this green; the direct pin for that is
+    test_review_flow.py::test_a_stored_questionnaire_never_drives_the_draft.
+    """
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
     rows, _calls = _spy_rows(monkeypatch)
     _seed(app, tenant_id, [PATIENT, ALLERGY_A])
@@ -362,7 +366,8 @@ def test_a_staged_review_with_a_known_linkid_out_of_place_is_refused(
     demographics group with a url-typed 'Yes', passed a check on the set of
     linkIds and printed under the intake's attestation label.
 
-    MUTATION: compare linkIds as a set again -> red."""
+    The parent rule and the answer-type rule both refuse this one. Each is
+    pinned alone in test_each_off_form_rule_refuses_on_its_own."""
     from r6.actions import review
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
     rows, _calls = _spy_rows(monkeypatch)
