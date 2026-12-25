@@ -175,6 +175,10 @@ def test_only_the_live_patients_own_records_go(
     assert "38341003" in text
     for word in ("Zzsecond", "pt-b", "1980-02-02", "44054006"):
         assert word not in text, word
+    if profile == "deidentified":
+        for e in resp.get_json()["entry"]:
+            assert {"system": "https://healthclaw.io/patient-id",
+                    "value": "pt-a"} in e["resource"]["identifier"]
 
 
 @pytest.mark.parametrize("profile", ["intake", "deidentified"])
@@ -289,7 +293,8 @@ def test_an_id_longer_than_the_store_holds_is_refused(
 # --- the profiles with their own tokens ---------------------------------------
 
 @pytest.mark.parametrize("case,ids", [
-    ("live", ["ci-cond", "ci-pt-1"]), ("two-names", ["ci-pt-1"])])
+    ("live", ["ci-cond", "ci-pt-1"]), ("two-names", ["ci-pt-1"]),
+    ("absolute", ["ci-pt-1"])])
 def test_checkin_shares_only_a_live_patients_own(app, client, case, ids):
     """ktc sends what the same `collect` gives it. MUTATION: let the first
     matching reference do -> red."""
@@ -299,6 +304,8 @@ def test_checkin_shares_only_a_live_patients_own(app, client, case, ids):
     cond["id"] = "ci-cond"
     if case == "two-names":
         cond["patient"] = {"reference": f"Patient/{f.SIBLING}"}
+    if case == "absolute":
+        cond["subject"] = {"reference": f"https://h.example/Patient/{f.PT}"}
     f.seed(app, cond)
     types = ["Condition", "Patient"]
     resp = f.export(client, f.token(client, types), types)
@@ -343,8 +350,8 @@ def test_checkin_does_not_say_a_patient_is_missing_without_a_token(client):
 
 _TAG = {"system": "https://healthclaw.io/share-completeness",
         "code": "may-be-incomplete",
-        "display": "Some records were left out because we could not tell "
-                   "whose they are. This may not be a complete record."}
+        "display": "Some records were left out because they could not be shown "
+                   "to be this patient's. This may not be a complete record."}
 
 
 def _audit(tenant_id):
@@ -363,7 +370,7 @@ def test_left_out_records_are_counted_and_the_bundle_says_so(
     row = _audit(tenant_id)
     assert (row.outcome, row.detail) == (
         "success", f"share-bundle export (profile={profile}): 2 resources "
-                   "across 2 type(s); left_out=7")
+                   "across 2 type(s); left_out=7; other_patients=0")
 
 
 def test_only_the_types_asked_for_are_counted(
@@ -372,16 +379,43 @@ def test_only_the_types_asked_for_are_counted(
     resp = client.post(ROUTE, headers=auth_headers,
                        json={"resource_types": ["Patient"]})
     assert "meta" not in resp.get_json()
-    assert _audit(tenant_id).detail.endswith("; left_out=0")
+    assert _audit(tenant_id).detail.endswith("; left_out=0; other_patients=0")
 
 
 def test_another_live_patients_records_are_not_missing(
         client, auth_headers, tenant_id, two_people):
-    """MUTATION: count every record that is not this patient's -> red."""
+    """The other patient may be the same person from another source, so the
+    audit entry has how many there are, and no more. MUTATION: count every
+    record that is not this patient's; or leave the number out -> red."""
     resp = client.post(ROUTE, headers=auth_headers, json={"patient_id": "pt-a"})
     assert resp.status_code == 200
     assert "meta" not in resp.get_json()
-    assert _audit(tenant_id).detail.endswith("; left_out=0")
+    assert _audit(tenant_id).detail.endswith("; left_out=0; other_patients=1")
+
+
+def test_a_type_that_names_no_patient_stays_out_and_is_counted(
+        app, client, auth_headers, tenant_id, two_people):
+    """MUTATION: share a record that names nobody -> red."""
+    _seed_resource(app, "Organization", {
+        "resourceType": "Organization", "id": "org"}, tenant_id)
+    resp = client.post(ROUTE, headers=auth_headers, json={
+        "patient_id": "pt-a", "resource_types": ["Patient", "Organization"]})
+    assert [e["resource"]["id"] for e in resp.get_json()["entry"]] == ["pt-a"]
+    assert resp.get_json()["meta"] == {"tag": [_TAG]}
+    assert _audit(tenant_id).detail.endswith("; left_out=1; other_patients=1")
+
+
+def test_somebody_elses_policy_that_covers_the_patient_still_goes(
+        app, client, auth_headers, tenant_id, two_people):
+    """The beneficiary decides, not the subscriber. MUTATION: read
+    `subscriber` as naming the patient too -> red."""
+    _seed_resource(app, "Coverage", {
+        "resourceType": "Coverage", "id": "cov", "status": "active",
+        "beneficiary": {"reference": "Patient/pt-a"},
+        "subscriber": {"reference": "Patient/pt-b"}}, tenant_id)
+    resp = client.post(ROUTE, headers=auth_headers, json={
+        "patient_id": "pt-a", "resource_types": ["Coverage"]})
+    assert [e["resource"]["id"] for e in resp.get_json()["entry"]] == ["cov"]
 
 
 def test_a_record_that_names_nobody_is_not_none_s():

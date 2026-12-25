@@ -14,8 +14,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   people's records. A record that names no patient, or a second one, is now
   left out of every profile.
 - `$share-bundle` (`intake`, `deidentified`) says when it left records out
-  because it could not tell whose they are: a `may-be-incomplete` tag on the
-  Bundle, and a count in the audit entry. `checkin` answers 422 for a patient
+  because they could not be shown to be this patient's: a `may-be-incomplete`
+  tag on the Bundle, and a count in the audit entry, beside how many other
+  patient records the account holds. `checkin` answers 422 for a patient
   with no live record, and the token is not spent.
 - A patient id may be as long as the store holds (255 characters) wherever a
   record is matched to its patient. Labs, care gaps and quality skipped the

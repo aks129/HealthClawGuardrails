@@ -3410,7 +3410,9 @@ def share_bundle():
     # That Patient, and the records that name them and nobody else
     # (patient_named). A record naming no patient stays out: a deleted
     # person's leftovers look the same. `left_out` counts the ones we cannot
-    # give to any live patient; another live patient's own are not missing.
+    # give to any live patient. Another live patient's own are not in it:
+    # `other_patients` in the audit entry says how many such patients there
+    # are, who may be this person's records from another source.
     all_rows, left_out = [], 0
     for row in R6Resource.query.filter(
             R6Resource.tenant_id == tenant_id,
@@ -3456,8 +3458,9 @@ def share_bundle():
         bundle['meta'] = {'tag': [{
             'system': 'https://healthclaw.io/share-completeness',
             'code': 'may-be-incomplete',
-            'display': 'Some records were left out because we could not tell '
-                       'whose they are. This may not be a complete record.',
+            'display': 'Some records were left out because they could not be '
+                       "shown to be this patient's. This may not be a "
+                       'complete record.',
         }]}
 
     add_audit_event(
@@ -3467,7 +3470,8 @@ def share_bundle():
         tenant_id=tenant_id,
         detail=(
             f'share-bundle export (profile={profile}): {len(entries)} resources '
-            f'across {len(type_set)} type(s); left_out={left_out}'
+            f'across {len(type_set)} type(s); left_out={left_out}; '
+            f'other_patients={len(live) - 1}'
         ),
     )
     db.session.commit()
