@@ -543,11 +543,10 @@ def update_resource(resource_type, resource_id):
     require_grant(scope=Scope.WRITE, tenant=tenant,
                   absent_status=401, rejected_status=401)
     require_open_tenant(tenant)
-    # A completed form's delivered records are system-managed (#1171).
-    if record_lock.refuse_delivered_record(tenant_id, resource_type, resource_id):
-        return _operation_outcome('error', 'security',
-                                  'This record belongs to a completed form '
-                                  'and cannot be modified via API'), 403
+    # An approved form's delivered records are system-managed (#1171).
+    locked = record_lock.refusal(tenant_id, resource_type, resource_id)
+    if locked:
+        return locked
 
     # Unlike create, update gates before it parses, so only a token holder
     # reaches this line. That is a smaller blast radius, not a closed one: a
@@ -626,7 +625,9 @@ def update_resource(resource_type, resource_id):
                                       'Resource has been modified (ETag mismatch)'), 409
 
     resource_json = json.dumps(body, separators=(',', ':'), sort_keys=True)
-    resource.update_resource(resource_json)
+    locked = record_lock.update(resource, resource_json)
+    if locked:
+        return locked
 
     try:
         add_audit_event('update', resource_type, resource_id,
@@ -2422,8 +2423,7 @@ def ingest_bundle():
             skipped += 1
             errors.append({'index': idx, 'resourceType': rtype,
                            'code': 'locked_record',
-                           'message': 'This record belongs to a completed '
-                                      'form and cannot be replaced'})
+                           'message': record_lock.LOCKED_RECORD_MESSAGE})
         else:
             skipped += 1
             errors.append({'index': idx, 'resourceType': rtype,

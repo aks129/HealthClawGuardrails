@@ -20,6 +20,8 @@ import copy
 import json
 from urllib.parse import urlsplit
 
+import pytest
+
 from models import db
 from r6.actions.models import ProposedAction
 from r6.models import R6Resource
@@ -109,6 +111,7 @@ def test_the_reviewed_answers_cannot_be_rewritten_after_approval(
     assert json.dumps(after, sort_keys=True) == before
 
 
+@pytest.mark.extension
 def test_the_delivered_form_cannot_be_replaced_through_bundle_ingest(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
@@ -251,7 +254,10 @@ def test_the_internal_ingest_cannot_replace_the_delivered_form(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
     """The upload, SHC and Fasten ingester upserts by id too; the lock sits
-    on the write itself, so it holds there without a route of its own."""
+    on the write itself, so it holds there without a route of its own.
+
+    MUTATION: drop the check from R6Resource.update_resource -> red. Drop
+    the 'locked' branch from the route -> red on the code."""
     _a, _q, outcome = _completed_form(client, app, tenant_headers,
                                       auth_headers, tenant_id, monkeypatch)
     monkeypatch.setenv('INTERNAL_TOKEN_MINT_SECRET', SECRET)
@@ -265,11 +271,12 @@ def test_the_internal_ingest_cannot_replace_the_delivered_form(
                     json={'bundle': {'resourceType': 'Bundle',
                                      'type': 'collection',
                                      'entry': [{'resource': doc}]}})
-    _require(r.status_code in (200, 207, 400, 422), 'ingest-bundle: %s %s'
-             % (r.status_code, r.get_data(as_text=True)[:200]))
+    assert [e['code'] for e in r.get_json()['errors']] == ['locked_record'], (
+        r.get_data(as_text=True)[:300])
     assert _served(client, outcome['delivery_link']) != FORGED
 
 
+@pytest.mark.extension
 def test_the_ingest_context_refusal_is_audited(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
@@ -348,7 +355,9 @@ def test_a_failed_execution_after_persist_holds_no_lock(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
     """The ref recorded before persisting is cleared when execution fails,
-    so nothing is locked for a form that was never delivered."""
+    so nothing is locked for a form that was never delivered.
+
+    MUTATION: keep the ref when execution fails -> red."""
     import r6.sdc.delivery as delivery
     from r6.actions.rails.form_fill import delivered_record_locked
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
@@ -366,6 +375,7 @@ def test_a_failed_execution_after_persist_holds_no_lock(
         action = db.session.get(ProposedAction, action_id)
         assert action.status == 'failed'
         assert action.external_ref is None
+        assert action.outcome_summary == 'provider_error'
         assert not delivered_record_locked(
             tenant_id, 'QuestionnaireResponse',
             action.payload['reviewed_qr_id'])
@@ -382,7 +392,9 @@ def test_precreating_the_minted_id_delivers_nothing(
     not visible first, and any persist failure ends cleanly in 'failed'.
 
     The attacker here is handed the id outright, which is more than the
-    status route now gives it."""
+    status route now gives it.
+
+    MUTATION: drop the rollback before the ref is cleared -> red."""
     import r6.sdc.documents as documents
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
     _seed(app, tenant_id, [PATIENT, ALLERGY_A])
@@ -392,7 +404,7 @@ def test_precreating_the_minted_id_delivers_nothing(
 
     def racing(tenant, subject_ref, pdf_bytes, **kw):
         st = client.get('/r6/actions/%s' % action_id, headers=auth_headers)
-        seen['ref_visible'] = (st.get_json() or {}).get('external_ref')
+        seen['status'] = (st.status_code, st.get_json())
         doc = {'resourceType': 'DocumentReference', 'id': kw['resource_id'],
                'status': 'current',
                'subject': {'reference': 'Patient/%s' % PATIENT['id']},
@@ -410,14 +422,97 @@ def test_precreating_the_minted_id_delivers_nothing(
     _require(person.status_code == 200, person.get_data(as_text=True))
     conf = _confirm(client, app, auth_headers, action_id)
     assert conf.status_code != 500, conf.get_data(as_text=True)[:300]
-    assert seen.get('ref_visible') is None, seen
+    # The attack happened, and the status route showed no id to it.
+    assert seen['create'] == 201, seen
+    code, shown = seen['status']
+    assert code == 200 and shown['external_ref'] is None, seen
     with app.app_context():
         action = db.session.get(ProposedAction, action_id)
         status, ref, outcome = (action.status, action.external_ref,
                                 action.outcome_summary)
-    if status == 'completed':
-        link = json.loads(outcome)['delivery_link']
-        assert _served(client, link) != FORGED
-    else:
-        assert status == 'failed' and ref is None, (status, ref)
-        assert 'delivery_link' not in (outcome or '')
+    assert status == 'failed' and ref is None, (status, ref)
+    # The code only: a database error's text carries the statement's values.
+    assert outcome == 'provider_error'
+
+
+def _set_status(app, action_id, status):
+    with app.app_context():
+        ProposedAction.query.filter_by(id=action_id).update(
+            {'status': status}, synchronize_session=False)
+        db.session.commit()
+
+
+def test_a_put_that_races_the_start_of_execution_is_refused(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch):
+    """The form starts being made after the route asked whether the record is
+    locked. The write itself refuses, and that is a 403 with an audit row.
+
+    MUTATION: call resource.update_resource directly from the route -> red."""
+    import r6.routes as routes
+    action_id, _q, outcome = _completed_form(
+        client, app, tenant_headers, auth_headers, tenant_id, monkeypatch)
+    docref_id = outcome['document_reference_id']
+    doc = _forged_docref(_stored(client, auth_headers, 'DocumentReference',
+                                 docref_id))
+    _set_status(app, action_id, 'awaiting_confirmation')
+    real = routes.validator.validate_resource
+
+    def racing(body):
+        _set_status(app, action_id, 'executing')
+        return real(body)
+    monkeypatch.setattr(routes.validator, 'validate_resource', racing)
+    r = client.put('/r6/fhir/DocumentReference/%s' % docref_id,
+                   headers=auth_headers, json=doc)
+    assert r.status_code == 403, r.get_data(as_text=True)
+    assert _refusals(app, tenant_id, 'DocumentReference', docref_id) == 1
+    assert _served(client, outcome['delivery_link']) != FORGED
+
+
+def test_no_document_is_stored_for_an_action_that_stopped_executing(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch):
+    """The ops reaper moved the action while its PDF was being made. There is
+    no action to hold the lock, so the document is not stored either.
+
+    MUTATION: ignore the row count in _set_ref -> red."""
+    import r6.sdc.pdf as pdf
+    monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
+    _seed(app, tenant_id, [PATIENT, ALLERGY_A])
+    action_id = _staged_form_fill(client, tenant_headers, auth_headers)
+    real = pdf.render_questionnaire_response_pdf
+
+    def reaped(*a, **kw):
+        _set_status(app, action_id, 'needs_review')
+        return real(*a, **kw)
+    monkeypatch.setattr(pdf, 'render_questionnaire_response_pdf', reaped)
+    _require(_review(client, approval_headers(app, auth_headers, action_id),
+                     action_id, {'allergy-0': 'confirm'}).status_code == 200,
+             'review')
+    _confirm(client, app, auth_headers, action_id)
+    with app.app_context():
+        action = db.session.get(ProposedAction, action_id)
+        assert (action.status, action.external_ref) == ('needs_review', None)
+        assert R6Resource.query.filter_by(
+            tenant_id=tenant_id,
+            resource_type='DocumentReference').count() == 0
+
+
+def test_an_import_counts_a_locked_record_as_refused(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch):
+    """Refused, not skipped: a skip is a type we do not store (#293). The
+    Fasten loop reads the same set.
+
+    MUTATION: drop 'locked' from REFUSED_OUTCOMES -> red."""
+    from r6.shc import routes as shc
+    _a, _q, outcome = _completed_form(client, app, tenant_headers,
+                                      auth_headers, tenant_id, monkeypatch)
+    docref_id = outcome['document_reference_id']
+    doc = _forged_docref(_stored(client, auth_headers, 'DocumentReference',
+                                 docref_id))
+    doc['id'] = docref_id
+    counts = shc._ingest_bundle(app, [doc], tenant_id, 'flexpa', 'job-locked')
+    assert (counts['refused'], counts['skipped'], counts['ingested']) == (
+        1, 0, 0), counts
+    assert _refusals(app, tenant_id, 'DocumentReference', docref_id) == 1
