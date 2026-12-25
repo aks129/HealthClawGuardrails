@@ -62,6 +62,7 @@ def test_real_names_and_numbers_are_printable(value):
     'John ः Yes',    # DEVANAGARI SIGN VISARGA, on no letter
     'Johnः Yes',     # the same, on a Latin letter
     'Joःhn',         # inside a Latin word, where only the script tells
+    'Jo\u0940hn',     # DEVANAGARI VOWEL SIGN II on a Latin letter
     'John: Yes', 'John： Yes', 'John∶ Yes', 'John‎',
     'John‮', 'John\nYes', '́John', 'x' * 65, '',
     # R3-2: other look-alike colons, and a same-script visarga where it
