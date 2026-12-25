@@ -2,7 +2,7 @@
 
 Two rules meet here. When it is not clear whose form it is, nothing is
 drafted (#1309). A record belongs to a patient only when it names them and
-nobody else, the rule the share bundle uses (`is_about_patient`, #1312). A
+nobody else, the rule the share bundle uses (`patient_named`, #1312). A
 record that cannot be tied to anyone stays off the form, and the page then
 says it could not read the record: the "no allergies found" line sits above
 the box where the person says they have none.
@@ -143,8 +143,9 @@ def test_an_allergy_tied_to_no_live_patient_is_never_reported_as_none_found(
     page must not say none were found, because one is on file.
     MUTATION: treat an unmatched record as somebody else's -> red."""
     html = _page(client, auth_headers, form(PATIENT, _allergy(ref)))
-    assert PENICILLIN not in html
+    assert 'Smith' in html and PENICILLIN not in html
     assert UNREAD in html and NONE_FOUND not in html
+    assert 'part of the record could not be matched to this patient' in html
 
 
 def test_another_persons_allergy_does_not_make_the_record_unread(
@@ -176,3 +177,24 @@ def test_a_patient_who_is_not_live_here_does_not_explain_an_allergy(
         PATIENT, _allergy('Patient/other-patient')))
     assert 'Smith' in html and PENICILLIN not in html
     assert UNREAD in html and NONE_FOUND not in html
+
+
+@pytest.mark.parametrize('ref', [
+    'Patient/%(tenant)s-self', 'Device/d1', 'urn:uuid:never-stored', None])
+def test_a_reading_tied_to_no_one_does_not_make_the_form_unread(
+        client, auth_headers, form, tenant_id, ref):
+    """The form lists no readings, so one it cannot tie to a patient hides
+    nothing. A wearable connected before a patient is chosen files every
+    reading under Patient/<account>-self, which is never stored (the default
+    in r6/wearables/poller.py).
+    MUTATION: let an Observation mark the record unread -> red."""
+    reading = {'resourceType': 'Observation', 'id': 'reading-1',
+               'status': 'final', 'code': {'coding': [
+                   {'system': 'http://loinc.org', 'code': '8867-4'}]},
+               'valueQuantity': {'value': 61, 'unit': '/min'}}
+    if ref:
+        reading['subject'] = {'reference': ref % {'tenant': tenant_id}
+                              if '%' in ref else ref}
+    html = _page(client, auth_headers, form(PATIENT, reading))
+    assert 'Smith' in html and NONE_FOUND in html
+    assert UNREAD not in html

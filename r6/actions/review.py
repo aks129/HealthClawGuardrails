@@ -103,7 +103,7 @@ CONTENT_REASON_NO_PATIENT = 'no patient record has reached this account yet'
 CONTENT_REASON_UNKNOWN_SUBJECT = (
     'the form names a patient record this account does not hold')
 CONTENT_REASON_UNANCHORED = (
-    'part of the record refers to a patient we could not identify')
+    'part of the record could not be matched to this patient')
 
 
 @dataclass
@@ -470,7 +470,12 @@ def _gather_content(tenant_id, patient, subject_ref=None):
                 resource[subject_field] = dict(
                     as_dict(resource.get(subject_field)), reference=ref)
                 content.append(resource)
-            elif named not in live:
+            elif resource_type != 'Observation' and named not in live:
+                # Not an Observation: the form lists none, so a reading we
+                # cannot tie to anyone hides nothing from it. A wearable
+                # files its readings under a patient id we never store until
+                # a patient is chosen (r6/wearables/poller.py).
+                #
                 # It names no one, two people, somebody in a shape we cannot
                 # read, or a patient who is deleted or was never stored. That
                 # includes a Bundle entry whose fullUrl reference names no id
