@@ -31,6 +31,7 @@ from r6.access import (Scope, TenantRejected, TenantSource, audit_refusal,
                        has_grant, require_grant, require_open_tenant,
                        tenant_from_request)
 from r6.actions import errors
+from r6.actions.call_records import has_ended_call
 from r6.actions.confirmations import (ACTION_APPROVAL_AUDIENCE,
                                       APPROVED_VIA_VALUES,
                                       approval_operation,
@@ -60,17 +61,17 @@ rate_limit_middleware(actions_blueprint)
 
 def _error(status, message):
     """A JSON error body. Imported by r6/actions/call_outcome.py,
-    call_routes.py, calls.py, contacts.py and review.py; a change here
-    changes their answers too."""
+    call_routes.py, call_transcript.py, calls.py, contacts.py and review.py;
+    a change here changes their answers too."""
     return jsonify({'error': message}), status
 
 
 def _tenant_or_none():
     """Resolve X-Tenant-Id through the access kernel (spec §1.1, slice 10).
 
-    Imported by r6/actions/call_outcome.py, calls.py, contacts.py and
-    review.py; a change to what it returns changes their tenant handling
-    too (#468).
+    Imported by r6/actions/call_outcome.py, call_transcript.py, calls.py,
+    contacts.py and review.py; a change to what it returns changes their
+    tenant handling too (#468).
 
     Returns a validated `Tenant`, or None when the header is ABSENT so every
     handler keeps answering the 400 it always answered. A MALFORMED id now
@@ -864,6 +865,18 @@ def issue_action_approval_token(action_id):
     Even public tenants must present the server-to-server internal secret, so
     an agent that can obtain a normal tenant write token cannot mint its own
     approval credential.
+
+    It is also minted for a delegated call that has ended, for the read
+    of what was said (call_transcript.py). Today it can approve nothing
+    there: every other route that takes it (confirm, decline and the
+    form-fill review) acts only on an action awaiting an answer, and
+    the table in state.py lets no action return to that state
+    (test_no_action_returns_to_awaiting_an_answer). A write of the status
+    that skips the table would break this.
+    test_only_the_state_machine_writes_an_actions_status is a tripwire for
+    one, not a proof: its docstring lists what it misses, so review any new
+    writer of the status. The approval window does not apply to it:
+    a call can be read for as long as its record is kept.
     """
     tenant = _tenant_or_none()
     if tenant is None:
@@ -883,10 +896,11 @@ def issue_action_approval_token(action_id):
         id=action_id, tenant_id=tenant_id).first()
     if action is None:
         return _error(404, 'Unknown action')
-    if action.status != 'awaiting_confirmation':
+    ended_call = has_ended_call(action)
+    if action.status != 'awaiting_confirmation' and not ended_call:
         return _error(409, 'Action is %s, not awaiting_confirmation'
                       % action.status)
-    if action.is_expired():
+    if action.is_expired() and not ended_call:
         return _error(410, 'Approval window lapsed — propose the action again')
 
     token = generate_step_up_token(
@@ -899,7 +913,9 @@ def issue_action_approval_token(action_id):
     add_audit_event(
         'update', resource_type='ProposedAction', resource_id=action.id,
         agent_id='human-approval', tenant_id=tenant_id,
-        detail='action-bound approval credential issued',
+        detail=('action-bound credential issued to read an ended call'
+                if ended_call else
+                'action-bound approval credential issued'),
     )
     db.session.commit()
     return jsonify({'token': token, 'tenant_id': tenant_id,

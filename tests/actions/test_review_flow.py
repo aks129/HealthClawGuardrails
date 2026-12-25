@@ -800,7 +800,7 @@ def test_a_stored_questionnaire_never_drives_the_draft(app, tenant_id,
 
 def test_tombstoned_patient_is_not_resolved(app, tenant_id):
     """A soft-deleted Patient is not the subject of a review draft, whether
-    the action names it or the tenant's first Patient is taken.
+    the action names it or the tenant's only Patient is taken.
 
     MUTATION: drop `is_deleted=False` from either _load_patient query -> red."""
     from r6.actions import review

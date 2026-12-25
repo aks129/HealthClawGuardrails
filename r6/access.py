@@ -38,6 +38,7 @@ from r6 import health_compliance as _compliance_mod
 from r6 import redaction as _redaction_mod
 from r6 import stepup as _stepup_mod
 from r6 import terminology as _terminology_mod
+from r6.resource_ids import RESOURCE_ID
 from r6.safe_read import coding_system as _coding_system
 from r6.models import AuditEventRecord
 from r6.log_safety import loggable_id
@@ -1291,7 +1292,7 @@ _NAIC_SYSTEM = 'urn:oid:2.16.840.1.113883.6.300'
 
 #: A payor reference the check-in keeps: an Organization, by an id the store
 #: could hold. Anything else (a RelatedPerson, a Patient, a URL) is dropped.
-_PAYOR_REF = re.compile(r'Organization/[A-Za-z0-9\-.]{1,255}')
+_PAYOR_REF = re.compile(rf'Organization/{RESOURCE_ID}')
 
 
 def _is_ssn_identifier(ident):
