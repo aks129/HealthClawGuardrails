@@ -160,12 +160,12 @@ def _tenant_claim_is_authenticated(tenant_id):
     # that has a reason to survive it. The tenant is the raw X-Tenant-Id the
     # caller claimed, exactly what the validator bound the token to before.
     #
-    # Confirm and decline are the two endpoints whose credential is the
-    # action-approval token, which every audience-free question now refuses
-    # (#962). Asked first here, and only here, with that audience, so a
-    # legitimate approval keys by its tenant (not the shared CareAgents
-    # egress IP) and logs no refusal. Nowhere else does an approval token
-    # prove a tenant.
+    # The _APPROVAL_ENDPOINTS (confirm, decline and the call transcript read)
+    # take the action-approval token, which every audience-free question now
+    # refuses (#962). Asked first here, and only for them, with that audience,
+    # so a legitimate request keys by its tenant (not the client's shared
+    # egress IP) and logs no refusal. For no other endpoint does this limiter
+    # let an approval token prove a tenant.
     tenant = Tenant(id=tenant_id, source=TenantSource.HEADER)
     try:
         if (request.endpoint in _APPROVAL_ENDPOINTS
@@ -179,9 +179,11 @@ def _tenant_claim_is_authenticated(tenant_id):
         return False
 
 
-#: The endpoints that take the action-approval credential (r6/actions/routes.py).
+#: The endpoints that take the action-approval credential
+#: (r6/actions/routes.py and r6/actions/call_transcript.py).
 _APPROVAL_ENDPOINTS = frozenset({'actions.confirm_action',
-                                 'actions.decline_action'})
+                                 'actions.decline_action',
+                                 'actions.call_transcript'})
 
 
 def rate_limit_key():
