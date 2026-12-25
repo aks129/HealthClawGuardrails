@@ -169,7 +169,8 @@ def test_the_real_caller_reasons_are_todays(
     from r6.brief.engine import ALLERGIES_NONE_LISTED
     from r6.caregaps.report import _NOT_EVALUATED_NOTES
     assert _strings(_get(client, tenant_headers)) == [
-        _NOT_EVALUATED_NOTES["no-patient"], ALLERGIES_NONE_LISTED]
+        _NOT_EVALUATED_NOTES["no-patient"], "Allergies",
+        ALLERGIES_NONE_LISTED]
 
 
 def test_the_real_demographic_reason_is_todays(
