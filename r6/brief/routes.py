@@ -90,9 +90,9 @@ def _brief_to_extension(result: BriefResult) -> list[dict]:
     if result.care_gaps_cause:
         care_gap_state.append(
             {"url": "cause", "valueString": result.care_gaps_cause})
-    if result.care_gaps_read_together:
+    if result.care_gaps_read_together_note:
         care_gap_state.append({"url": READ_TOGETHER,
-                               "valueString": result.care_gaps_read_together})
+                               "valueString": result.care_gaps_read_together_note})
 
     return [
         _section("problems", result.problems),
@@ -159,8 +159,8 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT,
         )
         consumer = build_consumer_summary(results, voice=voice)
         return {"consumer": consumer,
-                "read_together": (READ_TOGETHER_NOTES[voice]
-                                  if patient_ids else "")}
+                "read_together_note": (READ_TOGETHER_NOTES[voice]
+                                       if patient_ids else "")}
     except Exception as exc:
         logger.warning("appointment brief: care-gaps evaluation failed (%s)",
                        type(exc).__name__)

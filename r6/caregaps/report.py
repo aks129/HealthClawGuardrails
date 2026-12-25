@@ -37,8 +37,8 @@ _NOT_MATCHED_NOTES = {
         "More than one patient record is connected here, and we could not "
         "confirm they belong to the same person, so this check could not "
         "tell whose preventive care to look at. Records count as one person "
-        "only when the birth date, sex, last name and first name all match "
-        "and no middle names conflict. "
+        "only when there are 10 or fewer, the birth date, sex, last name and "
+        "first name all match, and no middle names conflict. "
         "Nothing was examined, "
         "and that is not a finding that you have no screenings outstanding."),
     SAMPLE: (

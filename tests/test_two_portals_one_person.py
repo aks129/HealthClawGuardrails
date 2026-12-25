@@ -5,6 +5,7 @@ ambiguous and evaluates nothing: a wrong match gives someone else's gaps.
 Synthetic data only.
 """
 
+import ast
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -178,9 +179,14 @@ def test_a_row_with_no_middle_name_does_not_join_two_twins(
                                          (11, "ambiguous-patient")])
 def test_ten_rows_are_compared_and_eleven_are_not(
         app, client, tenant_id, tenant_headers, rows, state):
-    """MUTATION: change MAX_ROWS either way -> red."""
+    """MUTATION: change MAX_ROWS either way, or leave the limit out of the
+    note, which would then blame details that all match -> red."""
+    from r6.caregaps.same_person import MAX_ROWS
     _store(app, tenant_id, *(_patient(f"p{i:02d}") for i in range(rows)))
-    assert _gaps(client, tenant_headers)[0]["state"] == state
+    resolution, _, consumer = _gaps(client, tenant_headers)
+    assert resolution["state"] == state
+    assert (f"only when there are {MAX_ROWS} or fewer"
+            in consumer["unevaluated_note"]) is (rows > MAX_ROWS)
 
 
 def test_a_named_patient_reads_that_row_alone(
@@ -317,8 +323,8 @@ def test_with_nothing_due_the_list_stays_empty(unevaluated):
     from r6.brief.engine import build_care_gaps
     section = build_care_gaps({
         "consumer": {"lines": [], "unevaluated": unevaluated},
-        "read_together": "Read together."})
-    assert (section.fields, section.read_together) == ([], "Read together.")
+        "read_together_note": "Read together."})
+    assert (section.fields, section.read_together_note) == ([], "Read together.")
 
 
 NOT_ASKED = ["", "include=", "include=allergies", "include=read-togetherness",
@@ -383,9 +389,11 @@ OTHER_READS = [
 
 
 @pytest.mark.parametrize("method, path, body", OTHER_READS)
-def test_no_other_read_compares_or_combines_patient_rows(
+def test_no_other_read_compares_patient_rows(
         app, client, tenant_id, auth_headers, monkeypatch, method, path, body):
-    """MUTATION: give `resolve_person` `combine=True` by default -> red."""
+    """Labs and searches with no patient named read every row without
+    comparing them (#1315): this says nothing about those.
+    MUTATION: give `resolve_person` `combine=True` by default -> red."""
     from r6.caregaps import routes
     asked = []
     monkeypatch.setattr(routes, "same_person",
@@ -425,26 +433,70 @@ def test_a_drafted_form_reads_one_patient_row(
     assert "diabetes" not in page and asked == []
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _asks_to_combine(source):
+    """Every `resolve_person` call in `source` that could combine: the
+    argument, however it is passed, or the call itself when hidden in
+    `*args` or `**kwargs`."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and "resolve_person" in (
+                getattr(node.func, "id", ""), getattr(node.func, "attr", ""))):
+            continue
+        hidden = (any(isinstance(a, ast.Starred) for a in node.args)
+                  or any(k.arg is None for k in node.keywords))
+        passed = node.args[2:3] + [k.value for k in node.keywords
+                                   if k.arg == "combine"]
+        found += [ast.unparse(value) for value in
+                  ([node] if hidden else passed)]
+    return found
+
+
 def test_only_the_two_screening_routes_can_combine():
-    """The MCP tool and the care-gaps page do not ask, so an outside assistant
-    is never handed a combined answer. MUTATION: ask in tools.ts or the page,
-    or pass `combine` from another module -> red."""
-    root = Path(__file__).resolve().parents[1]
+    """MUTATION: call `resolve_person` to combine from any other module, by
+    keyword, position or `**kwargs`, or with a constant -> red."""
+    skip = {"node_modules", ".venv", "tests", ".claude", "worktrees"}
+    asks = {}
+    for path in ROOT.rglob("*.py"):
+        where = path.relative_to(ROOT)
+        if skip & set(where.parts):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "resolve_person" in text:
+            asks[str(where)] = _asks_to_combine(text)
+    assert {k: v for k, v in asks.items() if v} == {
+        "r6/caregaps/routes.py": ["combine"],
+        "r6/brief/routes.py": ["combine"]}
+    # And each route's `combine` is what the client asked for, nothing else.
+    for path, asked in (
+            ("r6/caregaps/routes.py",
+             "combine = asks_to_read_together(request.args)"),
+            ("r6/brief/routes.py",
+             "combine=asks_to_read_together(request.args)")):
+        assert (ROOT / path).read_text(encoding="utf-8").count(asked) == 1
 
-    def files_with(word, *globs):
-        found = [p for g in globs for p in root.glob(g)
-                 if "node_modules" not in p.parts]
-        assert found
-        return {str(p.relative_to(root)) for p in found
-                if word in p.read_text(encoding="utf-8")}
 
-    routes = {"r6/caregaps/routes.py", "r6/brief/routes.py"}
-    assert files_with("combine=combine", "r6/**/*.py", "*.py") == routes
-    assert files_with("combine=True", "r6/**/*.py", "*.py") == set()
-    assert files_with("same_person(", "r6/**/*.py", "*.py") == {
-        "r6/caregaps/same_person.py", "r6/caregaps/routes.py"}
-    assert files_with("read-together", "services/agent-orchestrator/src/*.ts",
-                      "templates/**/*.html") == set()
+@pytest.mark.parametrize("call", [
+    "resolve_person(None, t, True)", "resolve_person(None, t, combine=wants)",
+    "gaps.resolve_person(None, t, combine=True)",
+    "resolve_person(*args)", "resolve_person(None, t, **options)"])
+def test_the_search_for_callers_sees_every_way_to_ask(call):
+    """MUTATION: look for keywords only -> red."""
+    assert _asks_to_combine(call)
+    assert _asks_to_combine("resolve_person(None, t)") == []
+
+
+@pytest.mark.parametrize("where", ["services/agent-orchestrator/src/*.ts",
+                                   "templates/**/*.html"])
+def test_no_outside_assistant_or_page_asks_to_combine(where):
+    """The MCP tool and the care-gaps page cannot promise that the warning is
+    shown. MUTATION: ask in tools.ts or the page -> red."""
+    files = list(ROOT.glob(where))
+    assert files
+    assert not [p for p in files
+                if "read-together" in p.read_text(encoding="utf-8")]
 
 
 def test_the_register_quotes_the_sentence_the_patient_reads():
