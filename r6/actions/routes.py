@@ -867,10 +867,15 @@ def issue_action_approval_token(action_id):
     approval credential.
 
     It is also minted for a delegated call that has ended, for the read
-    of what was said (call_transcript.py). There it can approve
-    nothing: every other route that takes it (confirm, decline and the
-    form-fill review) acts only on an action awaiting an answer, and no
-    action returns to that state. The approval window does not apply to it:
+    of what was said (call_transcript.py). Today it can approve nothing
+    there: every other route that takes it (confirm, decline and the
+    form-fill review) acts only on an action awaiting an answer, and
+    the table in state.py lets no action return to that state
+    (test_no_action_returns_to_awaiting_an_answer). A write of the status
+    that skips the table would break this.
+    test_only_the_state_machine_writes_an_actions_status is a tripwire for
+    one, not a proof: its docstring lists what it misses, so review any new
+    writer of the status. The approval window does not apply to it:
     a call can be read for as long as its record is kept.
     """
     tenant = _tenant_or_none()

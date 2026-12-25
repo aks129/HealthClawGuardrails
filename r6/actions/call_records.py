@@ -52,7 +52,8 @@ def find_ended_call(action):
     """The record of a delegated call that has ended, or None. `action` may
     be None. Both rows must be the same tenant's. An action that can still
     be approved has not been called, whatever record names it: a credential
-    minted to read its call must never work as an approval."""
+    minted to read its call must never work as an approval. What that rests
+    on, and its limit, is in issue_action_approval_token."""
     if (action is None or action.kind != 'delegated-call'
             or action.status in ('proposed', 'awaiting_confirmation')):
         return None

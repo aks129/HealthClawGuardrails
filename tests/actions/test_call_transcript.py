@@ -386,6 +386,9 @@ def test_a_call_that_can_still_be_approved_is_not_an_ended_one(client, fake,
     assert mint.status_code == (409 if status == 'proposed' else 200)
     assert ('action-bound credential issued to read an ended call'
             not in _details())
+    # The row that is there instead, so the check above had one to look at.
+    assert ('action-bound approval credential issued' in _details()) is (
+        status == 'awaiting_confirmation')
     assert _read(client, action_id,
                  _bound_token(action_id)).status_code == 404
 
@@ -568,7 +571,7 @@ SECRET_HOLDERS = {
 
 def test_the_secret_holders_are_known_and_none_names_this_read():
     """No file the comment above covers, holder or not, names the read. The
-    mint is named only where a person's approval is sent. This looks for the
+    mint is named only at the known sites below. This looks for the
     name in the text: one built in pieces would pass."""
     root = pathlib.Path(__file__).resolve().parents[2]
     listed = subprocess.run(['git', 'ls-files', '-z'], cwd=root, check=True,
