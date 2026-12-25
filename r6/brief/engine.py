@@ -109,6 +109,18 @@ from r6.actions.vocabulary import MEDICINE_UNNAMED  # noqa: E402
 #: out is the directions, Dosage.text, which is free text from the source
 #: system (#884 QA F3). No "your", so it reads the same on sample records.
 DOSE_NOT_LISTED = "How to take it isn't shown here."
+#: An order whose status, or whose "do not perform" flag, we cannot read.
+#: Shown, never dropped: a list with a hole in it looks complete (#1297).
+MEDICINE_UNCLEAR = ("We couldn't read all of this record, so we can't tell if "
+                    "this is a current medicine. Check with a pharmacist or "
+                    "doctor.")
+#: An order NOT to use a medicine (MedicationRequest.doNotPerform, #1293).
+#: The name carries it too, because a page may list names alone under
+#: "Current medicines".
+NOT_TO_USE = ("There is an order on record not to use this. Check with a "
+              "pharmacist or doctor.")
+NOT_TO_USE_NAME = "Order not to use: {}"
+NOT_TO_USE_UNNAMED = "a medicine we can't name"
 #: A result with a number in a unit the brief does not recognise. The
 #: number is not shown (R884-1: only an allowlisted unit is ever paired with
 #: one), but the row stays, so a clinician knows the test was done (#1038
@@ -386,14 +398,8 @@ def _medication_display(resource: dict) -> str:
     the plain sentence MEDICINE_UNNAMED, as is a request with nothing to
     name it by (#884 G7).
     """
-    cc = resource.get("medicationCodeableConcept")
-    label = _concept_label(cc)
-    if label:
-        return label
-    if _has_code(cc) or (resource.get("medicationReference") or {}).get(
-            "reference"):
-        return MEDICINE_UNNAMED
-    return MEDICINE_UNNAMED
+    return (_concept_label(resource.get("medicationCodeableConcept"))
+            or MEDICINE_UNNAMED)
 
 
 def _visit_kind(enc: dict) -> str:
@@ -577,21 +583,40 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
 
 
 _ACTIVE_MED_STATUSES = {"active", "intended", "unknown"}
+#: The MedicationRequest statuses (R4 to R6) that say an order is not current.
+_PAST_MED_STATUSES = {"on-hold", "ended", "stopped", "completed", "cancelled",
+                      "entered-in-error", "draft"}
 
 
 def build_medications(medication_requests: list[dict]) -> list[BriefField]:
-    """Current medication list from MedicationRequest resources."""
+    """Current medication list from MedicationRequest resources.
+
+    Left off: an order the record says is not current. Ingest does not check
+    either field read here, so one we cannot read keeps its row, with a note
+    in place of a claim that the medicine is current.
+    """
     out = []
     for m in medication_requests:
-        status = m.get("status", "")
-        if status not in _ACTIVE_MED_STATUSES:
+        status = m.get("status")
+        if not isinstance(status, str):
+            status = ""
+        if status in _PAST_MED_STATUSES:
             continue
         label = _medication_display(m)
         # Dosage.text is free text from the source system, with no code to
         # label it by, so it is not shown (#884 QA F3).
+        value = DOSE_NOT_LISTED
+        not_to_use = m.get("doNotPerform")
+        if not_to_use is True:
+            label = NOT_TO_USE_NAME.format(
+                NOT_TO_USE_UNNAMED if label == MEDICINE_UNNAMED else label)
+            value = NOT_TO_USE
+        elif (status not in _ACTIVE_MED_STATUSES
+              or not (not_to_use is None or not_to_use is False)):
+            value = MEDICINE_UNCLEAR
         out.append(BriefField(
             label=label,
-            value=DOSE_NOT_LISTED,
+            value=value,
             source_type="MedicationRequest",
             source_id=m.get("id", ""),
         ))
