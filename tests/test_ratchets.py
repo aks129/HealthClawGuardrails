@@ -543,10 +543,10 @@ def test_no_resource_query_file_ignores_soft_delete():
 #: people under one Patient id. The check and the answer's body are in
 #: r6/reused_patient_id.py; each route keeps its own catch, because each
 #: answers in its own shape.
-#: 3763 -> 3776 (#1171): PUT, $ingest-context and /internal/ingest-bundle each
+#: 3763 -> 3778 (#1171): PUT, $ingest-context and /internal/ingest-bundle each
 #: refuse a write to an approved form's records. Only the calls are here; the
 #: rule is in r6/actions/rails/form_fill.py, the refusal in r6/record_lock.py.
-_GOD_MODULE_LINES = 3776
+_GOD_MODULE_LINES = 3778
 
 
 def test_the_god_module_only_shrinks():

@@ -2397,9 +2397,11 @@ def ingest_bundle():
         except ReusedPatientId:
             # The one entry that refuses the whole upload (#1321): the other
             # entries may be this second person's records.
-            return jsonify(refuse_import(
+            body = refuse_import(
                 tenant_id, 'ingest_bundle', 'direct-upload',
-                f'entries={len(entries_raw)} correlation={correlation_id}')), 409
+                f'entries={len(entries_raw)} correlation={correlation_id}')
+            record_lock.keep_refusals(tenant_id, 'direct-upload', entries_raw, errors)
+            return jsonify(body), 409
         except Exception as exc:  # noqa: BLE001
             # NEVER return `str(exc)` — SQL driver messages can echo
             # statements and parameters that carry PHI. Log ONLY the

@@ -37,3 +37,17 @@ def audit_refusal(tenant_id, resource_type, resource_id):
                     agent_id=request.headers.get('X-Agent-Id'),
                     outcome='failure', detail=AUDIT_DETAIL)
     db.session.commit()
+
+
+def keep_refusals(tenant_id, agent_id, entries, errors):
+    """Audit again the locked records an import had refused before the whole
+    import was dropped, since dropping it rolled those rows back."""
+    from r6.fasten.ingester import storable_id
+    for error in errors:
+        if error['code'] == 'locked_record':
+            resource = entries[error['index']]['resource']
+            add_audit_event('update', resource_type=resource['resourceType'],
+                            resource_id=storable_id(resource['id']),
+                            tenant_id=tenant_id, agent_id=agent_id,
+                            outcome='failure', detail=AUDIT_DETAIL)
+    db.session.commit()

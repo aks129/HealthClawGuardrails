@@ -323,7 +323,8 @@ def _set_ref(action, expected, ref):
     stored with nothing to lock it."""
     from r6.actions.models import ProposedAction
     moved = ProposedAction.query.filter_by(
-        id=action.id, status='executing', external_ref=expected).update(
+        id=action.id, tenant_id=action.tenant_id, status='executing',
+        external_ref=expected).update(
         {'external_ref': ref}, synchronize_session=False)
     if ref is not None and moved != 1:
         raise RuntimeError('the form is no longer being made')
