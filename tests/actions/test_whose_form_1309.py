@@ -83,6 +83,40 @@ def test_the_submit_is_refused_as_well_and_records_nothing(
     assert ActionConfirmation.query.filter_by(action_id=action_id).all() == []
     assert R6Resource.query.filter_by(
         resource_type="QuestionnaireResponse", tenant_id=tenant_id).all() == []
+    [row] = [r for r in AuditEventRecord.query.filter_by(
+        resource_id=action_id, tenant_id=tenant_id).all()
+        if "review submit refused" in (r.detail or "")]
+    assert row.detail == ("review submit refused; form not drafted: more "
+                          "than one patient record")
+
+
+def test_a_form_approved_before_the_second_record_is_not_called_unmade(
+        client, tenant_id, auth_headers, form):
+    """The approval is recorded, the send fails, a second record arrives and
+    the person reloads. A form was made and may still be sent, so the page
+    says so, and Decline still works. MUTATION: drop the earlier-approval
+    check -> red."""
+    action_id = form(PATIENT)
+    assert _post(client, _person(client, auth_headers, action_id), action_id,
+                 {"nka": "true"}).status_code == 200
+    _seed(client.application, tenant_id, [OTHER])
+    html = _get(client, auth_headers, action_id).get_data(as_text=True)
+    assert "You have already approved this form." in html
+    assert "it may still be sent" in html
+    assert "We can&#39;t show this form" in html
+    for untrue in ("have not made a form", "form and nothing was sent",
+                   "can&#39;t make this form"):
+        assert untrue not in html, untrue
+    for word in ("Smith", "Zzother", 'id="approve-btn"'):
+        assert word not in html, word
+    details = [r.detail for r in AuditEventRecord.query.filter_by(
+        resource_id=action_id, tenant_id=tenant_id).all()]
+    assert ("review page rendered; form already approved, not shown: more "
+            "than one patient record") in details
+    declined = client.post(
+        f"/r6/actions/{action_id}/decline", json={},
+        headers=_person(client, auth_headers, action_id))
+    assert declined.status_code == 200, declined.get_json()
 
 
 def test_a_request_that_names_the_patient_is_drafted_for_that_one(

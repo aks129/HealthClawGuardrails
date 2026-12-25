@@ -399,6 +399,14 @@ WHOSE_FORM_NEXT_STEP = (
     "For this visit, fill in the clinic's own form. If one of the records "
     "belongs to someone else, disconnect the records, connect only the right "
     "person's, and ask for the form again. You can decline this request.")
+#: The same, for a form the person approved before the second record arrived.
+#: One was made, and it can still be sent.
+APPROVED_FORM_NOT_SHOWN = (
+    "You have already approved this form. More than one patient record is "
+    "connected here now, so we can't show it again.")
+APPROVED_FORM_NEXT_STEP = (
+    "It keeps the answers you approved, and it may still be sent. If you "
+    "don't want that, you can decline this request.")
 
 
 class WhoseFormUnclear(Exception):
@@ -410,7 +418,8 @@ def _load_patient(tenant_id, subject_ref=None):
 
     A request that names no one gets the account's only Patient. With more
     than one, raises WhoseFormUnclear: the first row was as likely the wrong
-    person's (#1309)."""
+    person's (#1309). One person with records from two sources has two rows
+    and is refused as well, until such rows can be matched (#1295)."""
     if subject_ref:
         # `urn:uuid:<id>` first (a Bundle's own fullUrl reference), then the
         # last path segment, which covers `Patient/<id>` and an absolute URL.
@@ -682,11 +691,20 @@ def review_form(action_id):
             _questionnaire, _patient, draft_qr, content = _draft_qr(
                 action, tenant_id)
         except WhoseFormUnclear:
-            detail = ('review page rendered; form not drafted: more than one '
-                      'patient record')
+            # Approved before the second record arrived: a form was made, so
+            # the page must not say otherwise.
+            approved = has_confirmation(action_id)
+            detail = ('review page rendered; form %s: more than one patient '
+                      'record' % ('already approved, not shown' if approved
+                                  else 'not drafted'))
             template, context = 'action_review_blocked.html', dict(
-                action_id=action_id, blocked_reason=WHOSE_FORM_UNCLEAR,
-                blocked_next_step=WHOSE_FORM_NEXT_STEP)
+                action_id=action_id,
+                blocked_heading=("We can't show this form" if approved
+                                 else "We can't make this form"),
+                blocked_reason=(APPROVED_FORM_NOT_SHOWN if approved
+                                else WHOSE_FORM_UNCLEAR),
+                blocked_next_step=(APPROVED_FORM_NEXT_STEP if approved
+                                   else WHOSE_FORM_NEXT_STEP))
         else:
             demographics = _demographics(draft_qr)
             meds, allergies, conditions = _view_rows(
@@ -790,6 +808,10 @@ def review_submit(action_id):
         _questionnaire, patient, draft_qr, content = _draft_qr(
             action, tenant_id)
     except WhoseFormUnclear:
+        _audit_review(action, tenant_id,
+                      'review submit refused; form not drafted: more than '
+                      'one patient record')
+        db.session.commit()
         # Not 409: the page reads that as "already approved".
         return _error(422, '%s %s' % (WHOSE_FORM_UNCLEAR,
                                       WHOSE_FORM_NEXT_STEP))

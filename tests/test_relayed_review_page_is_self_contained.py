@@ -238,7 +238,26 @@ def _render_review_page() -> str:
         )
 
 
-def test_no_template_internals_reach_the_page():
+def _render_blocked_page() -> str:
+    """The page for a form we will not draft (#1309)."""
+    import main  # noqa: PLC0415
+    from r6.actions import review  # noqa: PLC0415
+
+    with main.app.app_context():
+        return main.app.jinja_env.get_template(
+            "action_review_blocked.html").render(
+                action_id="act-test-0001",
+                blocked_heading="We can't make this form",
+                blocked_reason=review.WHOSE_FORM_UNCLEAR,
+                blocked_next_step=review.WHOSE_FORM_NEXT_STEP)
+
+
+RENDERERS = pytest.mark.parametrize(
+    "render", [_render_review_page, _render_blocked_page])
+
+
+@RENDERERS
+def test_no_template_internals_reach_the_page(render):
     """MUTATION: write a literal comment-close inside the header comment -> red.
 
     Every other check in this file reads SOURCE. This one existed nowhere, and
@@ -254,7 +273,7 @@ def test_no_template_internals_reach_the_page():
     files because their own rationale named the thing they forbid: prose about
     a delimiter, sitting inside that delimiter.
     """
-    html = _render_review_page()
+    html = render()
 
     assert html.lstrip().startswith("<!DOCTYPE html>"), (
         f"the page does not begin with its doctype; something leaks ahead of "
@@ -265,13 +284,14 @@ def test_no_template_internals_reach_the_page():
             f"delimiter written as prose closes the construct it describes")
 
 
-def test_the_rendered_page_requests_nothing():
+@RENDERERS
+def test_the_rendered_page_requests_nothing(render):
     """Source says it fetches nothing; confirm the render agrees.
 
     A `{% block head %}` filled by a child, or an inherited block, could add a
     request that no source scan of these two files would see.
     """
-    html = _render_review_page()
+    html = render()
 
     assert "<link" not in html.lower(), "the rendered page carries a <link>"
     assert not re.search(r"<script[^>]+\bsrc\s*=", html, re.I), (

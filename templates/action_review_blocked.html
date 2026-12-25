@@ -1,15 +1,16 @@
 {% extends "review_base.html" %}
 {# A form request we will not draft, because the account holds more than one
-   patient record and the request does not name one (#1309). No answers, no
-   Approve: only why, what to do next, and Decline. #}
-{% block title %}We can't make this form — HealthClaw Guardrails{% endblock %}
+   patient record and the request does not name one (#1309), or one approved
+   before that and not shown again. No answers, no Approve: only why, what to
+   do next, and Decline. #}
+{% block title %}{{ blocked_heading }} — HealthClaw Guardrails{% endblock %}
 
 {% block content %}
 <div class="row justify-content-center">
   <div class="col-lg-9">{% if voice == 'sample' %}
     <div class="alert alert-warning mb-3" role="note">{{ sample_banner }}</div>{% endif %}
 
-    <h2 class="mb-3">We can't make this form</h2>
+    <h2 class="mb-3">{{ blocked_heading }}</h2>
 
     <form id="review-form" method="post"
           action="/r6/actions/{{ action_id }}/review">
