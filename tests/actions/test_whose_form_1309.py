@@ -95,7 +95,7 @@ def test_a_form_approved_before_the_second_record_is_not_called_unmade(
     """The approval is recorded, the send fails, a second record arrives and
     the person reloads. A form was made and may still be sent, so the page
     says so, and Decline still works. MUTATION: drop the earlier-approval
-    check -> red."""
+    check, or fix the heading at "can't make" -> red."""
     action_id = form(PATIENT)
     assert _post(client, _person(client, auth_headers, action_id), action_id,
                  {"nka": "true"}).status_code == 200
@@ -103,7 +103,7 @@ def test_a_form_approved_before_the_second_record_is_not_called_unmade(
     html = _get(client, auth_headers, action_id).get_data(as_text=True)
     assert "You have already approved this form." in html
     assert "it may still be sent" in html
-    assert "We can&#39;t show this form" in html
+    assert '<h2 class="mb-3">We can&#39;t show this form</h2>' in html
     for untrue in ("have not made a form", "form and nothing was sent",
                    "can&#39;t make this form"):
         assert untrue not in html, untrue
