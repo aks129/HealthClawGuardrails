@@ -138,8 +138,8 @@ def test_another_patients_reference_does_not_match(
     ("Patient/p1/", None),
     (" Patient/p1", None),
     ("patient/p1", None),
-    ("Patient/" + "a" * 128, "a" * 128),
-    ("Patient/" + "a" * 129, None),
+    ("Patient/" + "a" * 255, "a" * 255),
+    ("Patient/" + "a" * 256, None),
 ])
 def test_the_reference_forms_the_matcher_accepts(ref, expected):
     from r6.caregaps.routes import referenced_patient_id

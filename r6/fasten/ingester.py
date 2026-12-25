@@ -17,7 +17,6 @@ import collections
 import json
 import logging
 import os
-import re
 import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -29,6 +28,7 @@ from r6.audit import add_audit_event
 from r6.fasten.models import connection_revoked, tenant_closed
 from r6.log_safety import loggable_id
 from r6.models import RECORD_SOURCES, R6Resource, RecordLocked
+from r6.resource_ids import RESOURCE_ID_PATTERN as _RESOURCE_ID_PATTERN
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +52,7 @@ _DOWNLOAD_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=60.0, pool=10.
 # forced us off, as `invalid_id` skips on the live Fasten connector rather
 # than a crash — which is worse, because nothing would page. Validated
 # before use, not filtered: a failing id is refused per-entry, never
-# truncated or replaced.
-_RESOURCE_ID_PATTERN = re.compile(r'^[A-Za-z0-9\-\.]{1,255}$')
+# truncated or replaced. The pattern is r6/resource_ids.py's.
 
 # `_ingest_one` outcomes that mean WE REFUSED DATA, as opposed to `skipped`,
 # which means "a resource type this store does not keep" — routine, expected,
@@ -412,6 +411,11 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
                     msg_lines.append(f'• {curatr_issues} data-quality issues flagged')
                 msg_lines.append('')
                 msg_lines.append('Try `/summary`, `/conditions`, `/curatr`, or `/dashboard`.')
+                if not download_links:   # an empty export (routes.py)
+                    msg_lines = ['*Import finished*',
+                                 'No records came through from your health '
+                                 "system this time. That doesn't mean you "
+                                 'have none.']
                 notify_tenant(tenant_id, '\n'.join(msg_lines))
             except Exception as notify_exc:  # pragma: no cover - defensive
                 logger.warning('Fasten notify push failed: %s',

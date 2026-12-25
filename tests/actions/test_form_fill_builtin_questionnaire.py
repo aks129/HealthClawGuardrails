@@ -307,6 +307,45 @@ def _items(items):
         yield from _items(item.get('item'))
 
 
+def test_the_review_page_skips_a_demographics_item_off_the_fixed_list(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch):
+    """Even if the intake itself grew an item, the page would show only the
+    listed demographics, which are all the response carries. The extra item
+    has a string answer, because the page ignores other unlisted types
+    whether or not it skips the item.
+
+    MUTATION: drop the DEMOGRAPHIC_LABELS skip from _demographics -> red."""
+    from r6.actions import review
+    widened = copy.deepcopy(intake_questionnaire())
+    (demo,) = [g for g in widened['item'] if g['linkId'] == 'demographics']
+    demo['item'].append({
+        'linkId': 'demographics.extra', 'type': 'string',
+        'text': 'Extra question', 'extension': [{
+            'url': INITIAL_EXPRESSION_URL, 'valueExpression': {
+                'language': 'text/fhirpath',
+                'expression': "'OFFLISTANSWER'"}}]})
+    monkeypatch.setattr(intake, 'INTAKE_QUESTIONNAIRE', widened)
+    _seed(app, tenant_id, [PATIENT, ALLERGY_A])
+    action_id = _staged_form_fill(client, tenant_headers, auth_headers)
+    with app.app_context():
+        _q, _p, draft, _c = review._draft_qr(
+            db.session.get(ProposedAction, action_id), tenant_id)
+    _require({'linkId': 'demographics.extra',
+              'answer': [{'valueString': 'OFFLISTANSWER'}]}.items()
+             <= next(i for i in _items(draft['item'])
+                     if i['linkId'] == 'demographics.extra').items(),
+             'the extra item did not populate')
+
+    page = client.get('/r6/actions/%s/review' % action_id,
+                      headers=auth_headers)
+    html = page.get_data(as_text=True)
+    assert page.status_code == 200, html[:300]
+    assert 'Smith' in html, 'the listed demographics are missing'
+    for absent in ('OFFLISTANSWER', 'demographics.extra', 'Extra question'):
+        assert absent not in html, absent
+
+
 def test_the_fixed_item_ids_match_the_builtin_intake():
     """The fixed lists name the intake's own items, so a renamed intake
     item fails here rather than silently dropping from every form."""
