@@ -18,7 +18,6 @@ pinned to shrink (tests/test_ratchets.py): `mint` is the check-in branch of
 
 import json
 import os
-import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -29,7 +28,9 @@ from r6 import access, stepup
 from r6 import us_core_profiles as _us_core_profiles
 from r6.audit import add_audit_event
 from r6.models import R6Resource
+from r6.resource_ids import RESOURCE_ID_PATTERN
 from r6.runtime_config import resolve_app_env
+from r6.safe_read import is_about_patient
 
 #: The six items a check-in may ask for. Organization is deliberately absent:
 #: payor Organizations are fetched by the ids the exported Coverage
@@ -107,7 +108,7 @@ def has_claim(resource):
 
 
 #: The patient a check-in names: the store's own id shape.
-_PATIENT_ID = re.compile(r'[A-Za-z0-9\-.]{1,255}')
+_PATIENT_ID = RESOURCE_ID_PATTERN
 
 #: Types an entry's fullUrl may name: the six, plus the payor Organization.
 _ENTRY_TYPES = CHECKIN_TYPES | {'Organization'}
@@ -242,12 +243,21 @@ def _payor_ids(resource):
     return ids
 
 
+def has_live_patient(tenant, patient_id):
+    """Whether this tenant holds this Patient, not deleted."""
+    return R6Resource.query.filter_by(
+        resource_type='Patient', id=patient_id, tenant_id=tenant.id,
+        is_deleted=False).first() is not None
+
+
 def collect(tenant, types, patient_id, profile, *, stamp=True):
     """The entries an export sends, the types among them, and a count of
     the records kept home, by (type, reason).
 
     Only `types`, only rows of the one patient (a Patient by id, anything
-    else by its subject/patient/beneficiary reference), not deleted. Each
+    else by its subject/patient/beneficiary reference, none of them
+    naming anyone else: is_about_patient), not deleted. The caller
+    refuses when that patient has no live Patient record (#1312). Each
     row goes through `profile`, then the payor Organizations its Coverage
     references are fetched by id in this tenant, never by type. An entry
     without a fullUrl we would serve is not sent.
@@ -292,7 +302,10 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
             ref = next((r.get('reference') for r in (
                 stored.get('subject'), stored.get('patient'),
                 stored.get('beneficiary')) if isinstance(r, dict)), None)
-            if ref != own:
+            # Not counted in X-Records-Held yet (#1322): one that also names
+            # somebody else, or names this patient by an absolute or
+            # versioned reference.
+            if ref != own or not is_about_patient(stored, patient_id):
                 continue
         # A record its source withdrew, whose status we cannot read, or
         # that carries a modifier we would drop, is never sent, claimed or
@@ -456,6 +469,8 @@ def export(tenant, body):
       or rows r6/us_core_profiles.py classify passes, which then carry
       that claim (collect, #1058). The rest are counted by fixed reason in
       the X-Records-Held header and the audit row; no record content.
+    - No live Patient of that id (absent, deleted): 422, audited, token not
+      spent.
     - References naming nothing in the bundle are dropped (collect).
     - Each row goes through r6/access.py _checkin_profile. Payor Organizations
       are fetched by the ids the exported Coverage references, in this
@@ -505,6 +520,20 @@ def export(tenant, body):
                  audience=AUDIENCE, operation=operation(types),
                  absent_status=401, rejected_status=401)
     access.require_grant(**grant)
+
+    # Refused, not an empty bundle that reads as "no records", and the token
+    # is not spent. After the grant, so only its holder learns it.
+    if not has_live_patient(tenant, patient_id):
+        add_audit_event(
+            'read', resource_type='Bundle', resource_id='share-bundle',
+            agent_id=AUDIT_AGENT, tenant_id=tenant.id, outcome='failure',
+            detail='share-bundle export (profile=checkin) refused: '
+                   'no live patient record')
+        db.session.commit()
+        return jsonify({'resourceType': 'OperationOutcome', 'issue': [{
+            'severity': 'error', 'code': 'not-found',
+            'diagnostics': 'the named patient has no patient record '
+                           'here'}]}), 422
 
     entries, type_set, held = collect(tenant, types, patient_id,
                                       access._checkin_profile)

@@ -186,8 +186,13 @@ def test_a_stored_hostile_profile_never_reaches_read_or_share(
     path."""
     from models import db
     db.session.add(R6Resource(
-        resource_type="Condition", resource_json=json.dumps(_nested()),
+        resource_type="Condition", resource_json=json.dumps(
+            {**_nested(), "subject": {"reference": "Patient/n-p-1"}}),
         resource_id="n-c-1", tenant_id="test-tenant"))
+    db.session.add(R6Resource(
+        resource_type="Patient", resource_id="n-p-1",
+        resource_json='{"resourceType": "Patient", "id": "n-p-1"}',
+        tenant_id="test-tenant"))
     db.session.commit()
     read = client.get("/r6/fhir/Condition/n-c-1", headers=tenant_headers)
     search = client.get("/r6/fhir/Condition", headers=tenant_headers)

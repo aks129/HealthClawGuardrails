@@ -33,7 +33,7 @@ from r6.actions import errors
 from r6.actions.registry import ExecutionResult, register_executor
 from r6.curatr import (FIXABLE_ROOTS, FixRefused, _parse_fix, apply_fix,
                        find_fix_provenance)
-from r6.resource_ids import _PATH_RESOURCE_ID_PATTERN
+from r6.resource_ids import RESOURCE_ID_PATTERN
 
 FLAG = 'CURATR_FIX_RAIL_ENABLED'
 MAX_FIXES = 20
@@ -53,7 +53,7 @@ def _spec_errors(payload):
     roots = FIXABLE_ROOTS.get(rtype) if isinstance(rtype, str) else None
     if roots is None:
         return [errors.PAYLOAD_INVALID]
-    if not isinstance(rid, str) or not _PATH_RESOURCE_ID_PATTERN.match(rid):
+    if not isinstance(rid, str) or not RESOURCE_ID_PATTERN.fullmatch(rid):
         return [errors.PAYLOAD_INVALID]
     # The label the human approves names the record that gets changed.
     if payload.get('to') != '%s/%s' % (rtype, rid):
