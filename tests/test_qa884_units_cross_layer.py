@@ -60,6 +60,13 @@ def _world(cfg, svc, monkeypatch):  # noqa: F811
     return chain
 
 
+def _labs(chain):
+    brief = chain.hc.fetch_appointment_brief(TENANT)
+    [labs] = [ext for ext in brief["extension"]
+              if ext["url"].endswith("brief-section-labs")]
+    return [json.loads(sub["valueString"]) for sub in labs["extension"]]
+
+
 def _brief_values(chain):
     brief = chain.hc.fetch_appointment_brief(TENANT)
     out = {}
@@ -85,7 +92,8 @@ def test_the_brief_shows_each_number_beside_its_own_unit(
     # does get a place are pinned in tests/test_brief_visit_handoff.py.
     for oid in ("qa-chol-case", "qa-ldl-unknown"):
         assert oid not in v
-    assert "more on file" in v[""], v[""]
+    assert [f["value"] for f in _labs(chain) if f["label"] == "More results"
+            ] == ["15 more on file \u2014 see your record"]
     text = json.dumps(v)
     for wrong in ("88 mg/dL", "5.4 mg/dL", "43 %", "190 mg/dL", "100 mg/dL",
                   "MG/DL", "mg/dl/x"):

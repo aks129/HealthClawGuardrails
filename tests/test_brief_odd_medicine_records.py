@@ -224,7 +224,44 @@ def test_more_than_ten_readable_results_shows_the_newest_and_counts_the_rest():
 
 def test_ten_results_or_fewer_say_nothing_about_more():
     labs = [_a1c(f"a-{i}", f"2026-{i + 1:02d}-01") for i in range(10)]
-    assert "More results" not in [r.label for r in build_labs(labs)]
+    rows = build_labs(labs)
+    assert len(rows) == 10
+    assert "More results" not in [r.label for r in rows]
+
+
+def _in_category(*code_values):
+    return {"category": [{"coding": [{"code": c}]} for c in code_values]}
+
+
+@pytest.mark.parametrize("category,counted", [
+    (_in_category("laboratory"), True),
+    (_in_category("vital-signs", "laboratory"), True),
+    # A category we do not know, or none: it may be a lab.
+    (_in_category("local-7"), True), ({}, True), ({"category": 5}, True),
+    ({"category": [5]}, True),
+    (_in_category("vital-signs"), False), (_in_category("survey"), False),
+    (_in_category("social-history", "local-7"), False)])
+def test_more_on_file_counts_labs_only(category, counted):
+    """MUTATION: count every reading -> red. MUTATION: count only what says
+    "laboratory" -> red."""
+    labs = [_a1c(f"a-{i}", f"2026-{i + 1:02d}-01") for i in range(10)]
+    rows = build_labs([*labs, dict(_a1c("old", "2020-01-01"), **category)])
+    assert [r.source_id for r in rows][:10] == [f"a-{i}" for i in
+                                                range(9, -1, -1)]
+    assert [r.value for r in rows[10:]] == (
+        ["1 more on file \u2014 see your record"] if counted else [])
+
+
+def test_more_on_file_leaves_out_a_vital_sign_with_no_category():
+    """Home blood pressures often carry none. MUTATION: go by category
+    alone -> red."""
+    labs = [_a1c(f"a-{i}", f"2026-{i + 1:02d}-01") for i in range(10)]
+    pulse = _lab("pulse", "2020-01-01", "8867-4",
+                 valueQuantity={"value": 60, "unit": "/min", "code": "/min"})
+    marked = dict(pulse, id="m", **_in_category("laboratory"))
+    assert len(build_labs([*labs, pulse])) == 10
+    assert build_labs([*labs, pulse, marked])[-1].value == (
+        "1 more on file \u2014 see your record")
 
 
 def test_a_lab_with_no_result_at_all_is_still_left_off():
@@ -255,13 +292,47 @@ def _condition(**fields):
 
 
 @pytest.mark.parametrize("odd", _MALFORMED + [
-    _status("Active"), _status("nonsense"), _status("unknown"),
-    {"text": "Active"}, {}])
+    _status("Active"), _status("nonsense"), {"text": "Active"}, {}])
 def test_a_condition_whose_status_we_cannot_read_says_so(odd):
     """Listed, and never called active."""
     [row] = build_problems([_condition(clinicalStatus=odd)])
     assert row.label == "Type 2 diabetes mellitus"
     assert row.value == _CONDITION_UNCLEAR
+
+
+@pytest.mark.parametrize("said", [("unknown",), ("local-1", "unknown")])
+def test_a_condition_the_record_is_unsure_about_says_that(said):
+    """It was read. MUTATION: say we couldn't read it -> red."""
+    [row] = build_problems([_condition(clinicalStatus=_status(*said))])
+    assert row.value == ("This record doesn't say if this is a current "
+                         "condition. Check with a doctor.")
+
+
+@pytest.mark.parametrize("unsure", [_status("unknown"), _status("Active"), 5])
+@pytest.mark.parametrize("status", ["active", "recurrence", "relapse"])
+def test_one_condition_whose_records_disagree_is_listed_once_as_current(
+        unsure, status):
+    """In either order, dated by the record that says it is current.
+    MUTATION: list both, or keep the unsure one -> red."""
+    records = [_condition(id="sure", clinicalStatus=_status(status),
+                          onsetDateTime="2021-03-04"),
+               _condition(id="unsure", clinicalStatus=unsure,
+                          onsetDateTime="2019-03-04")]
+    for order in (records, records[::-1]):
+        [row] = build_problems(order)
+        assert (row.source_id, row.value) == (
+            "sure", f"{status.capitalize()} since Mar 2021")
+
+
+def test_an_unsure_record_of_another_condition_keeps_its_row():
+    """MUTATION: drop every unsure record beside a current one -> red."""
+    other = _condition(id="c-2", clinicalStatus=_status("unknown"),
+                       code={"coding": [{"system": "http://snomed.info/sct",
+                                         "code": "38341003"}]})
+    unnamed = _condition(id="c-3", clinicalStatus=_status("unknown"),
+                         code={"text": "words"})
+    assert [r.source_id for r in build_problems(
+        [_condition(), other, unnamed])] == ["c-1", "c-2", "c-3"]
 
 
 def test_an_unrecognised_status_code_does_not_hide_one_we_know():

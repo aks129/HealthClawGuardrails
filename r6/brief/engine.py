@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from r6 import terminology
 from r6.labs.interpret import LOINC_RANGES
-from r6.safe_read import as_dict, codes, codings, is_number
+from r6.safe_read import as_dict, as_list, codes, codings, is_number
 from r6.voice import PATIENT, SAMPLE
 
 
@@ -118,10 +118,13 @@ MEDICINE_UNCLEAR = ("We couldn't read all of this record, so we can't tell if "
 #: source does not know.
 MEDICINE_NOT_STATED = ("This record doesn't say if this is a current "
                        "medicine. Check with a pharmacist or doctor.")
-#: A condition whose clinical status is there and does not say, in a code
-#: FHIR defines, whether it is current: unreadable, unrecognised, "unknown".
+#: A condition whose clinical status is there and is malformed, or is not a
+#: code FHIR defines.
 CONDITION_UNCLEAR = ("We couldn't read all of this record, so we can't tell "
                      "if this is a current condition. Check with a doctor.")
+#: One whose clinical status is "unknown": read, and the source does not know.
+CONDITION_NOT_STATED = ("This record doesn't say if this is a current "
+                        "condition. Check with a doctor.")
 #: An order NOT to use a medicine (MedicationRequest.doNotPerform, #1293).
 #: The name carries it too, because a page may list names alone under
 #: "Current medicines".
@@ -544,6 +547,10 @@ def _first_of_each(conditions: list[tuple[dict, str]]
     recorded is the date a clinician wants (#1038 ruling). Only an exact key
     match merges, so nothing chains from one entry to another, and an entry
     with no real coding is never merged.
+
+    An entry that does not say whether the condition is current gives way to
+    one that says it is, and lends it no date: the condition is listed once,
+    as current.
     """
     kept: list[tuple[dict, str]] = []
     slot: dict[tuple, int] = {}
@@ -552,14 +559,17 @@ def _first_of_each(conditions: list[tuple[dict, str]]
         if ident is None:
             kept.append((c, status))
             continue
-        key = (status, ident)
+        key = (status if status in _ACTIVE_CONDITION_STATUSES else "", ident)
         if key not in slot:
             slot[key] = len(kept)
             kept.append((c, status))
             continue
         if _earlier_onset(_onset_key(c), _onset_key(kept[slot[key]][0])):
             kept[slot[key]] = (c, status)
-    return kept
+    current = {ident for status, ident in slot if status}
+    return [(c, status) for c, status in kept
+            if status in _ACTIVE_CONDITION_STATUSES
+            or _identity(c) not in current]
 
 
 #: verificationStatus codes that say the entry is not a condition the
@@ -585,10 +595,11 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
     for c in conditions:
         clinical = c.get("clinicalStatus")
         # The first code FHIR defines, so an unrecognised one listed before
-        # it hides nothing. "" when there is none.
-        status = next((s for s in codes(clinical)
-                       if s in _ACTIVE_CONDITION_STATUSES
-                       or s in _PAST_CONDITION_STATUSES), "")
+        # it hides nothing. When there is none, "unknown" if it says so.
+        said = codes(clinical)
+        status = next((s for s in said if s in _ACTIVE_CONDITION_STATUSES
+                       or s in _PAST_CONDITION_STATUSES),
+                      "unknown" if "unknown" in said else "")
         if clinical is None or status in _PAST_CONDITION_STATUSES \
                 or _only_absences(c):
             continue
@@ -599,8 +610,11 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
     for c, status in _first_of_each(active):
         label = _code_text(c)
         onset = _onset_display(c)
-        value = (f"{_STATUS_WORD[status]}{f' since {onset}' if onset else ''}"
-                 if status else CONDITION_UNCLEAR)
+        if status in _STATUS_WORD:
+            value = _STATUS_WORD[status] + (f" since {onset}" if onset else "")
+        else:
+            value = (CONDITION_NOT_STATED if status == "unknown"
+                     else CONDITION_UNCLEAR)
         out.append(BriefField(
             label=label,
             value=value,
@@ -659,15 +673,36 @@ _MAX_LABS = 10
 #: What a row says when its result, or the name of its test, cannot be shown.
 _RESULT_NOT_SHOWN = {RESULT_ON_FILE, RESULT_UNREADABLE, UNLABELLED}
 _TEST_NOT_NAMED = {UNLABELLED, UNKNOWN}
+#: FHIR's observation categories other than "laboratory".
+_NOT_LAB_CATEGORIES = {"activity", "exam", "imaging", "procedure",
+                       "social-history", "survey", "therapy", "vital-signs"}
+#: LOINC codes of FHIR's vital-signs profiles, with the older blood pressure
+#: panel and pulse oximetry: home readings often carry no category.
+_VITAL_CODES = {"85353-1", "9279-1", "8867-4", "2708-6", "59408-5", "8310-5",
+                "8302-2", "9843-4", "29463-7", "39156-5", "85354-9",
+                "55284-4", _SYSTOLIC, _DIASTOLIC}
+
+
+def _is_lab(obs: dict) -> bool:
+    """False when the record's category says otherwise, or it gives none we
+    know and its code is a vital sign's. Anything else may be a lab, so it is
+    counted as one."""
+    said = {code for concept in as_list(obs.get("category"))
+            for code in codes(concept)}
+    if "laboratory" in said:
+        return True
+    return not (said & _NOT_LAB_CATEGORIES
+                or _VITAL_CODES.intersection(codes(obs.get("code"))))
 
 
 def build_labs(observations: list[dict],
                voice: str = PATIENT) -> list[BriefField]:
-    """Most recent lab results from Observation resources (capped at 10).
+    """Ten recent results from Observation resources, and a last row that
+    counts any more labs.
 
     A result we can name and show takes a place before one we cannot, however
-    much older it is; the ten then read newest first, and a last row counts
-    the rest. A lab with no value element, or a null one, is left off; an
+    much older it is; the ten then read newest first. Vitals can take a place
+    but are not counted in the last row, which is about labs. A lab with no value element, or a null one, is left off; an
     empty or unreadable coded value keeps its row. `voice` words the rows
     about the sample person on made-up records."""
 
@@ -708,7 +743,7 @@ def build_labs(observations: list[dict],
             source_type="Observation",
             source_id=obs.get("id", ""),
         ))
-    more = len(found) - len(out)
+    more = sum(_is_lab(obs) for _, obs, _, _ in found[_MAX_LABS:])
     if more:
         out.append(BriefField(
             label=MORE_RESULTS_NAME,
