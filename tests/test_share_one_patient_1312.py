@@ -164,8 +164,8 @@ def leftovers(app, tenant_id, two_people):
 @pytest.mark.parametrize("named", [{}, {"patient_id": "pt-a"}])
 def test_only_the_live_patients_own_records_go(
         client, auth_headers, leftovers, profile, named):
-    """MUTATION: filter only when patient_id is given; share a record that
-    names nobody; or let any one matching reference do -> red."""
+    """MUTATION: leave out nothing when no patient_id is given; share a
+    record that names nobody; or let any one matching reference do -> red."""
     resp = client.post(ROUTE, headers=auth_headers,
                        json={"profile": profile, **named})
     assert resp.status_code == 200
@@ -231,6 +231,50 @@ def test_the_reference_forms_that_name_the_patient(field, ref, mine):
     """The forms every other reader takes (#867), so a share does not lose
     records labs shows. MUTATION: compare with Patient/<id> exactly -> red."""
     assert is_about_patient({field: {"reference": ref}}, "pt-a") is mine
+
+
+# --- an id as long as the store holds -----------------------------------------
+
+@pytest.mark.parametrize("length", [64, 65, 128, 129, 200, 255])
+@pytest.mark.parametrize("profile", [
+    "intake", "deidentified", "checkin", "ktc"])
+def test_a_long_patient_id_keeps_its_records(
+        app, client, monkeypatch, profile, length):
+    """The store takes 255 characters; the reader took 128, and the patient's
+    records went missing without a word. MUTATION: restore 128 -> red."""
+    from tests import checkin_fixtures as f
+    from r6.stepup import generate_step_up_token
+    monkeypatch.setenv("KTC_EXPORT_ENABLED", "true")
+    pid = "e" * length
+    f.seed(app, f.patient(pid), f.condition("ci-cond", pid))
+    types = ["Condition", "Patient"]
+    if profile in ("checkin", "ktc"):
+        mint = f.mint(client, types, purpose=profile)
+        assert mint.status_code == 200, mint.get_data(as_text=True)
+        token = mint.get_json()["token"]
+    else:
+        token = generate_step_up_token(f.TENANT)
+    resp = client.post(ROUTE, headers={"X-Tenant-Id": f.TENANT,
+                                       "X-Step-Up-Token": token},
+                       json={"profile": profile, "patient_id": pid,
+                             "resource_types": types})
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    assert sorted(r["id"] for r in f.resources(resp)) == ["ci-cond", pid]
+
+
+@pytest.mark.parametrize("profile", [
+    "intake", "deidentified", "checkin", "ktc"])
+def test_an_id_longer_than_the_store_holds_is_refused(
+        client, auth_headers, monkeypatch, two_people, profile):
+    """MUTATION: widen the pattern to 256 -> red."""
+    monkeypatch.setenv("KTC_EXPORT_ENABLED", "true")
+    resp = client.post(ROUTE, headers=auth_headers, json={
+        "profile": profile, "patient_id": "e" * 256,
+        "resource_types": ["Patient"]})
+    assert resp.status_code == 400
+    assert "entry" not in resp.get_json()
+    assert patient_named(
+        {"subject": {"reference": "Patient/" + "e" * 256}}) is None
 
 
 # --- the profiles with their own tokens ---------------------------------------

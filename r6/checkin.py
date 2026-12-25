@@ -18,7 +18,6 @@ pinned to shrink (tests/test_ratchets.py): `mint` is the check-in branch of
 
 import json
 import os
-import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -29,6 +28,7 @@ from r6 import access, stepup
 from r6 import us_core_profiles as _us_core_profiles
 from r6.audit import add_audit_event
 from r6.models import R6Resource
+from r6.resource_ids import RESOURCE_ID_PATTERN
 from r6.runtime_config import resolve_app_env
 from r6.safe_read import is_about_patient
 
@@ -108,7 +108,7 @@ def has_claim(resource):
 
 
 #: The patient a check-in names: the store's own id shape.
-_PATIENT_ID = re.compile(r'[A-Za-z0-9\-.]{1,255}')
+_PATIENT_ID = RESOURCE_ID_PATTERN
 
 #: Types an entry's fullUrl may name: the six, plus the payor Organization.
 _ENTRY_TYPES = CHECKIN_TYPES | {'Organization'}

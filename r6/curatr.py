@@ -26,6 +26,8 @@ from typing import Optional
 
 import requests
 
+from r6.resource_ids import RESOURCE_ID
+
 logger = logging.getLogger(__name__)
 
 # Public terminology service endpoints (no auth required)
@@ -1003,7 +1005,7 @@ FIXABLE_ROOTS = {
     "DiagnosticReport": frozenset({"status", "code"}),
 }
 _LINKAGE_ROOTS = frozenset({"subject", "patient"})
-_PATIENT_REF = re.compile(r"^Patient/[A-Za-z0-9\-.]{1,255}$")
+_PATIENT_REF = re.compile(rf"^Patient/{RESOURCE_ID}$")
 
 # The shape of every fix the evaluator can propose, by root (#413 P1-B).
 # A path is `Type.root`, optionally `.coding`, `.coding[i]`,

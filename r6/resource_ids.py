@@ -9,7 +9,7 @@ from a body already existed; the path had none.
 
 The width is 255, not FHIR's 64, on purpose: the live Fasten connector
 exports ids longer than 64, which is why `R6Resource.id` and the ingester's
-`_RESOURCE_ID_PATTERN` were widened rather than truncated. A read of an
+check were widened rather than truncated. A read of an
 ingested row must keep working; the charset is what keeps free text out.
 """
 
@@ -19,10 +19,13 @@ from flask import jsonify, request
 
 from r6.discovery_paths import _R6_PREFIX
 
-# Same charset and width as r6/fasten/ingester.py::_RESOURCE_ID_PATTERN, so
-# every id that can be stored can be read back, and nothing else can be
-# asked for.
-_PATH_RESOURCE_ID_PATTERN = re.compile(r'^[A-Za-z0-9\-.]{1,255}$')
+#: A stored resource id, for `fullmatch`: FHIR's charset, at the width of
+#: `R6Resource.id`. The one statement of it. The ingester, the check-in
+#: export and the reference reader (r6/safe_read.py) build on this, so an id
+#: that can be stored can be read back, matched and shared. The reference
+#: reader's own copy said 128, and lost a longer id's records (#1316).
+RESOURCE_ID = r'[A-Za-z0-9\-.]{1,255}'
+RESOURCE_ID_PATTERN = re.compile(RESOURCE_ID)
 
 
 def refuse_malformed_resource_id():
@@ -38,7 +41,7 @@ def refuse_malformed_resource_id():
     if not rule.startswith(f'{_R6_PREFIX}/<resource_type>/<resource_id>'):
         return None
     resource_id = (request.view_args or {}).get('resource_id')
-    if resource_id is None or _PATH_RESOURCE_ID_PATTERN.fullmatch(resource_id):
+    if resource_id is None or RESOURCE_ID_PATTERN.fullmatch(resource_id):
         return None
     return jsonify({
         'resourceType': 'OperationOutcome',

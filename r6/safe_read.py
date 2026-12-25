@@ -21,6 +21,8 @@ import re
 
 from flask.json.provider import DefaultJSONProvider
 
+from r6.resource_ids import RESOURCE_ID
+
 
 def as_dict(value):
     """`value` when it is a JSON object, else {}."""
@@ -52,9 +54,7 @@ def subject_reference(res, field="subject"):
     return ref if isinstance(ref, str) else None
 
 
-#: A resource id: the FHIR charset, up to 128 characters. Live Epic Patient
-#: ids reach 109 (#878), past FHIR's nominal 64.
-_ID = r"[A-Za-z0-9\-.]{1,128}"
+_ID = RESOURCE_ID
 _VERSION = rf"(?:/_history/{_ID})?"
 #: Each is matched in full (`fullmatch`): nothing before, nothing after, not
 #: even a trailing newline. A relative reference is exactly Patient/<id>; an
@@ -114,8 +114,8 @@ def is_about_patient(resource, patient_id):
 
     The rule for a record leaving the account, so it never guesses: one that
     names no patient, or names one in a shape we cannot read, is not shown to
-    be this patient's and is False (#1312). `subject_match` in r6/caregaps
-    gives such a record to the only patient; that is a read by its owner.
+    be this patient's and is False (#1312). Not the rule for the owner's own
+    reads, which is `subject_match` in r6/caregaps/routes.py.
     """
     return patient_id is not None and patient_named(resource) == patient_id
 

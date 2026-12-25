@@ -3310,7 +3310,7 @@ def share_bundle():
 
     Body (all optional JSON):
         patient_id      — whose records to share: a live Patient's id. May be
-                          left out when the tenant holds exactly one. The
+                          left out when the account holds exactly one. The
                           bundle is that Patient and the records that name
                           them, and nobody else, as subject, patient or
                           beneficiary. A record we cannot give to any live
@@ -3374,7 +3374,7 @@ def share_bundle():
         resource_types = list(requested_types)
 
     # Whose share is this? Always one live Patient's (#1312). Asked of the
-    # whole tenant, not of the types requested: two people's Conditions mix
+    # whole account, not of the types requested: two people's Conditions mix
     # just as well without a Patient. After the grant, so only a token holder
     # learns who is or is not here.
     def refused(code, reason, diagnostics):

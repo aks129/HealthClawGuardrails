@@ -210,6 +210,7 @@ def test_share_bundle_rejects_unknown_type(client, auth_headers):
 def test_share_bundle_tenant_isolation(client, auth_headers, app):
     """Resource belonging to a different tenant must not appear in the bundle."""
     _seed_resource(app, 'Patient', PATIENT_RESOURCE)
+    _seed_resource(app, 'Condition', CONDITION_RESOURCE)
     # Seed a condition under a different tenant
     _seed_resource(app, 'Condition', OTHER_TENANT_CONDITION, tenant_id='other-tenant')
 
@@ -221,7 +222,7 @@ def test_share_bundle_tenant_isolation(client, auth_headers, app):
     assert resp.status_code == 200
     bundle = json.loads(resp.data)
     ids = [e['resource'].get('id') for e in bundle['entry']]
-    assert ids == []
+    assert ids == ['share-cond-001']
 
 
 def test_share_bundle_emits_audit(client, auth_headers, app):
