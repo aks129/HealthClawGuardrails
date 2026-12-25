@@ -12,7 +12,8 @@ a name cannot read as a "label: value" row in the title or the form, on the
 page, in the stored response, or at execution. A sentence with no colon that
 fits the length still prints, as the page shows it.
 
-Every digest here is read off the rendered page (approval_helpers.reviewed).
+The digest a passing submit sends is read off the rendered page
+(approval_helpers.reviewed); forged ones and the two unit tests are built here.
 Set-up steps raise RuntimeError. Synthetic data only.
 """
 import copy
@@ -217,13 +218,37 @@ def test_a_submit_without_the_pages_digest_is_refused(
             body['draft_digest'] = digest
         r = _submit(client, app, auth_headers, action_id, body)
         assert r.status_code == 422, (digest, r.get_data(as_text=True))
-        # No digest is a page from before it carried one, not a change in
-        # the records, so the refusal does not say there was one.
+        # With no digest nothing was compared, so the refusal does not say
+        # the page stopped matching.
         assert (STALE if digest else OUT_OF_DATE) in r.get_json()['error']
     assert _nothing_recorded(app, tenant_id, action_id)
     assert _refusals(app, action_id) == (
         ['review submit refused; no page digest sent'] * 2
         + [MISMATCH] * 3)
+
+
+def test_a_page_open_during_the_upgrade_is_refused_then_works_after_a_reload(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch):
+    """A page opened before pages carried a digest posts its answers without
+    one. Nothing is recorded, the request still waits, and the reloaded page
+    can be approved.
+
+    MUTATION: accept a submit with no digest -> red."""
+    action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
+                        monkeypatch)
+    old_page = _submit(client, app, auth_headers, action_id,
+                       {'allergy-0': 'confirm'})
+    assert old_page.status_code == 422, old_page.get_data(as_text=True)
+    assert old_page.get_json()['error'] == (
+        'This page is out of date, so nothing was recorded. '
+        'Reload the page and review it again.')
+    assert _nothing_recorded(app, tenant_id, action_id)
+    assert _status(app, action_id) == 'awaiting_confirmation'
+
+    reloaded = _submit(client, app, auth_headers, action_id, reviewed(
+        client, auth_headers, action_id, {'allergy-0': 'confirm'}))
+    assert reloaded.status_code == 200, reloaded.get_data(as_text=True)
 
 
 @pytest.mark.parametrize('arrived', [ALLERGY_A, MED_A],
@@ -413,7 +438,7 @@ def test_an_unanswered_row_on_a_current_page_is_still_named(
     assert _nothing_recorded(app, tenant_id, action_id)
 
 
-def test_a_post_view_rename_cannot_put_a_sentence_in_the_title(
+def test_a_post_view_rename_cannot_put_a_label_and_value_in_the_title(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
     """F1c, after the page was shown: refused by the digest."""

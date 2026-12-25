@@ -131,7 +131,7 @@ class FormFillExecutor:
                                    'was made'})
         # (3c) The same for a demographic answer outside the printable
         # bound (#1174): one reviewed before the bound existed could put a
-        # sentence in the title or a row.
+        # label and value in the title or a row.
         if not demographics_printable(reviewed_qr):
             return ExecutionResult(
                 status='needs_review',
@@ -218,8 +218,8 @@ class FormFillExecutor:
 
 
 #: Characters a printed demographic answer may hold beside letters, marks
-#: and digits: enough for names, addresses and phone numbers, and no colon,
-#: so an answer cannot read as a "label: value" row.
+#: and digits: meant for names, addresses and phone numbers, with no colon,
+#: so an answer does not read as a "label: value" row.
 _PRINTABLE_PUNCTUATION = frozenset(" .,'’-/#&+()")
 
 #: The modifier letters (Lm) that real names are written with: the okina
@@ -227,16 +227,16 @@ _PRINTABLE_PUNCTUATION = frozenset(" .,'’-/#&+()")
 #: mark, the katakana long-vowel mark and the Thai repetition mark.
 _NAME_MODIFIER_LETTERS = frozenset('ʻʼ々ーๆ')
 
-#: Signs that do a visarga's job, or are drawn as two dots, under another
-#: name: Tibetan rnam bcad; Khmer reahmuk and yuukaleapintu; Balinese bisah;
+#: Signs that, as we understand them, do a visarga's job or are drawn as two
+#: dots under another name (shapes not checked by eye): Tibetan rnam bcad; Khmer reahmuk and yuukaleapintu; Balinese bisah;
 #: Javanese wignyan; Sundanese pangwisad; Cham final h. Listed by hand, so a
 #: sign neither here nor named VISARGA is not caught: a known limit (#1175).
 _OTHER_COLON_LIKE_SIGNS = frozenset(
     '\u0f7f\u17c7\u17c8\u1b04\ua983\u1b82\uaa4d')
 
-#: The ones that ordinarily end a word: Burmese, Khmer, Balinese, Javanese,
-#: Sundanese, Cham. Refusing those at a word's end would blank real names, so
-#: they are refused only beside another script. A label and value written
+#: The ones we understand to end words ordinarily: Burmese, Khmer, Balinese,
+#: Javanese, Sundanese, Cham. Refusing those at a word's end could blank real
+#: names, so they are refused only beside another script. A label and value written
 #: wholly in one of these scripts still passes: a known limit (#1175).
 _WORD_FINAL_SIGNS = frozenset(
     '\u1038\u17c7\u17c8\u1b04\ua983\u1b82\uaa4d')
@@ -248,8 +248,9 @@ def _script(ch):
 
 
 def _acts_as_colon(value, i):
-    """True when value[i] is a two-dot sign standing where a colon would:
-    anywhere but before another letter of its own script."""
+    """True when value[i] is a listed sign standing where a colon would:
+    anywhere but before another letter of its own script or, for
+    _WORD_FINAL_SIGNS, only in a value that also holds another script."""
     ch = value[i]
     if ch not in _OTHER_COLON_LIKE_SIGNS \
             and 'VISARGA' not in unicodedata.name(ch, ''):
@@ -276,9 +277,9 @@ def printable_answer(value):
     # Lm holds look-alike colons such as U+02D0. A mark is accepted only on
     # a letter, and only a generic COMBINING diacritic or one of that
     # letter's own script, so a Devanagari visarga cannot sit on a Latin
-    # name. A sign that reads as a colon is accepted only inside a word of
-    # its own script (_acts_as_colon; #1175 R2-2, R3-2). The length limit and
-    # the character rule are both meant: neither implies the other.
+    # name. Where a sign that reads as a colon may stand is _acts_as_colon's
+    # rule. The length limit and the character rule are both meant: neither
+    # implies the other.
     script = None
     for i, ch in enumerate(value):
         if _acts_as_colon(value, i):

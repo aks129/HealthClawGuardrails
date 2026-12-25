@@ -99,8 +99,8 @@ def review_draft_digest(action_id, draft):
     """Keyed digest over the review draft as the page rendered it (#1174).
 
     The page carries it in a hidden input; the submit recomputes it from the
-    draft it re-populates and refuses on any difference, so a record
-    changed between the page and the submit is never what gets signed.
+    draft it re-populates and refuses on any difference, so a draft that
+    differs from the page's is never what gets signed.
     `draft` is the JSON-able projection review.py builds; the label keeps
     it apart from the answers and payload digests on the same key.
     """

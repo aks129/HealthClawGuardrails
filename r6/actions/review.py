@@ -838,13 +838,13 @@ def review_submit(action_id):
                                       'conditions.item')
     submitted = _submitted(action_id)
 
-    # (0) The records must be the ones the page showed (#1174). The draft
-    # above is re-populated from live records, so a write between the page
-    # and this submit (a renamed Patient, a swapped allergy) would otherwise
-    # be what the person signs. The page carries the digest of the draft it
-    # rendered; any difference, or none sent, records nothing. None sent is
-    # a page from before it carried one, open across a deploy: that shows no
-    # change in the records, so it is not said.
+    # (0) The draft must be the one the page showed (#1174). It is
+    # re-populated above from live records, so a write between the page and
+    # this submit (a renamed Patient, a swapped allergy) would otherwise be
+    # what the person signs. The page carries the digest of the draft it
+    # rendered; any difference, or none sent, records nothing. None sent may
+    # be a page opened before pages carried one, or a hand-built submit, so
+    # that answer says nothing about the records.
     # Before the row checks: a row that arrived since is not on the person's
     # screen, so "row 1 was not acted on" would leave them nothing to do.
     if not submitted.get('draft_digest'):
@@ -1139,9 +1139,9 @@ def _printable_only(item):
 
 def _draft_digest(action_id, patient, draft_qr, content):
     """Keyed digest of the draft as the page renders it (#1174): whose record
-    it is, the fixed demographics, every row in order with the fixed leaves the response
-    would carry, each allergy's absence flag, and whether the record was
-    read. The GET puts it on the page; the POST refuses a submit whose
+    it is, the fixed demographics, every row in order with the fixed leaves
+    the response would carry, each allergy's absence flag, and whether the
+    record was read. The GET puts it on the page; the POST refuses a submit whose
     re-populated draft gives another."""
     absence_refs = _absence_only_refs(content.resources)
     return review_draft_digest(action_id, {
