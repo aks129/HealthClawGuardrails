@@ -15,23 +15,18 @@ from r6.models import LOCKED_RECORD_MESSAGE, RecordLocked
 AUDIT_DETAIL = 'refused: record of an approved form'
 
 
-def refusal(tenant_id, resource_type, resource_id):
-    """The audited 403 for an approved form's records, or None."""
-    from r6.actions.rails.form_fill import delivered_record_locked
-    if not delivered_record_locked(tenant_id, resource_type, resource_id):
-        return None
-    return _refuse(tenant_id, resource_type, resource_id)
-
-
 def update(resource, new_json):
-    """Rewrite the row. The same 403 when it became locked after `refusal`
-    was asked: the form can start being made in between."""
+    """Rewrite the row. Returns the audited 403 when it is an approved form's
+    record, else None."""
     try:
         resource.update_resource(new_json)
     except RecordLocked as e:
         tenant_id = resource.tenant_id
         db.session.rollback()
-        return _refuse(tenant_id, e.resource_type, e.resource_id)
+        audit_refusal(tenant_id, e.resource_type, e.resource_id)
+        return jsonify({'resourceType': 'OperationOutcome', 'issue': [{
+            'severity': 'error', 'code': 'security',
+            'diagnostics': LOCKED_RECORD_MESSAGE}]}), 403
     return None
 
 
@@ -42,10 +37,3 @@ def audit_refusal(tenant_id, resource_type, resource_id):
                     agent_id=request.headers.get('X-Agent-Id'),
                     outcome='failure', detail=AUDIT_DETAIL)
     db.session.commit()
-
-
-def _refuse(tenant_id, resource_type, resource_id):
-    audit_refusal(tenant_id, resource_type, resource_id)
-    return jsonify({'resourceType': 'OperationOutcome', 'issue': [{
-        'severity': 'error', 'code': 'security',
-        'diagnostics': LOCKED_RECORD_MESSAGE}]}), 403

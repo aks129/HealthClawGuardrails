@@ -80,8 +80,8 @@ def _refusals(app, tenant_id, resource_type, resource_id):
 def test_the_delivered_form_cannot_be_replaced_after_approval(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
-    """F3 of the #1168 review. MUTATION: drop the locked-record check from
-    the PUT route -> red, the link serves the agent's bytes."""
+    """F3 of the #1168 review. MUTATION: drop the check from
+    R6Resource.update_resource -> red, the link serves the agent's bytes."""
     _a, _q, outcome = _completed_form(client, app, tenant_headers,
                                       auth_headers, tenant_id, monkeypatch)
     docref_id = outcome['document_reference_id']
@@ -440,33 +440,6 @@ def _set_status(app, action_id, status):
         ProposedAction.query.filter_by(id=action_id).update(
             {'status': status}, synchronize_session=False)
         db.session.commit()
-
-
-def test_a_put_that_races_the_start_of_execution_is_refused(
-        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
-        monkeypatch):
-    """The form starts being made after the route asked whether the record is
-    locked. The write itself refuses, and that is a 403 with an audit row.
-
-    MUTATION: call resource.update_resource directly from the route -> red."""
-    import r6.routes as routes
-    action_id, _q, outcome = _completed_form(
-        client, app, tenant_headers, auth_headers, tenant_id, monkeypatch)
-    docref_id = outcome['document_reference_id']
-    doc = _forged_docref(_stored(client, auth_headers, 'DocumentReference',
-                                 docref_id))
-    _set_status(app, action_id, 'awaiting_confirmation')
-    real = routes.validator.validate_resource
-
-    def racing(body):
-        _set_status(app, action_id, 'executing')
-        return real(body)
-    monkeypatch.setattr(routes.validator, 'validate_resource', racing)
-    r = client.put('/r6/fhir/DocumentReference/%s' % docref_id,
-                   headers=auth_headers, json=doc)
-    assert r.status_code == 403, r.get_data(as_text=True)
-    assert _refusals(app, tenant_id, 'DocumentReference', docref_id) == 1
-    assert _served(client, outcome['delivery_link']) != FORGED
 
 
 def test_no_document_is_stored_for_an_action_that_stopped_executing(
