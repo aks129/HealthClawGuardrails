@@ -93,14 +93,22 @@ def test_a_report_that_does_not_show_it_was_done_closes_nothing(rtype, fields):
     assert got["status"] == "indeterminate"
 
 
-def test_a_partial_view_or_a_mammogram_named_only_in_text_closes_nothing():
-    """A spot view after a call-back is not the screening, and `text` is
-    never read as a code. MUTATION: add `37551-9` to the codes, or have
-    `_codes_of` return `text` too -> red."""
-    named = _doc("DiagnosticReport", "LOCAL-1")
-    named["code"]["text"] = "MAMMOGRAM SCREENING"
-    got = _evaluate("mammography", _doc("Observation", "37551-9"), named)
+def test_a_partial_view_closes_nothing():
+    """A spot view after a call-back is not the screening.
+    MUTATION: add `37551-9` to the codes -> red."""
+    got = _evaluate("mammography", _doc("Observation", "37551-9"))
     assert got["status"] == "indeterminate"
+
+
+@pytest.mark.parametrize("rule, code", [("mammography", "24606-6"),
+                                        ("cervical-screening", "19762-4")])
+def test_text_is_never_read_as_a_code(rule, code):
+    """The very code that closes the gap, written in `text` alone.
+    MUTATION: have `_codes_of` return `text` too -> red."""
+    coded = _doc("DiagnosticReport", code)
+    assert _evaluate(rule, coded)["status"] == "up_to_date"
+    named = {**coded, "code": {"text": code}}
+    assert _evaluate(rule, named)["status"] == "indeterminate"
 
 
 def test_the_finding_is_never_repeated():
