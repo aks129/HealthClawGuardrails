@@ -54,6 +54,7 @@ from r6.access import (Scope, Tenant, TenantRejected, TenantSource,
                        tenant_from_request)
 from r6.stepup import generate_step_up_token
 from r6.oauth import register_oauth_routes
+from r6.reused_patient_id import ReusedPatientId, refuse_import
 from r6.read_auth import (
     authenticate_tenant_read,
     read_auth_enabled as _read_auth_enabled,
@@ -1112,6 +1113,10 @@ def ingest_context():
         return _operation_outcome('error', 'invalid', str(e)), 400
     except ValueError as e:
         return _operation_outcome('error', 'invalid', str(e)), 400
+    except ReusedPatientId:
+        refused = refuse_import(tenant_id, 'create', resource_type='Bundle',
+                                agent_id=request.headers.get('X-Agent-Id'))
+        return _operation_outcome('error', 'conflict', refused['message']), 409
     except Exception as exc:
         db.session.rollback()
         logger.error('Failed to ingest bundle: %s', type(exc).__name__)
@@ -2133,7 +2138,8 @@ def seed_tenant():
 
     Body (all optional):
         tenant_id: str  — defaults to 'desktop-demo'
-        bundle: dict    — custom FHIR Bundle; if omitted, uses built-in sample
+        bundle: dict    — custom FHIR Bundle; if omitted, uses built-in sample.
+            409 `patient_id_in_use`: its Patient id is someone else's here.
     """
     from r6.seed import seed_demo_data
 
@@ -2159,7 +2165,11 @@ def seed_tenant():
     else:
         resources = None  # use built-in defaults
 
-    count = seed_demo_data(tenant_id, resources=resources)
+    try:
+        count = seed_demo_data(tenant_id, resources=resources)
+    except ReusedPatientId:  # only a caller's bundle, before any of it lands
+        return jsonify(refuse_import(tenant_id, 'create', 'seed',
+                                     resource_type='Bundle')), 409
 
     token = None
     try:
@@ -2270,11 +2280,11 @@ def ingest_bundle():
       - wrong content-type (415), malformed JSON (400)
       - body larger than INGEST_BUNDLE_MAX_BYTES via streaming cap (413)
       - not a FHIR Bundle, or entry count over INGEST_BUNDLE_MAX_ENTRIES (400)
-      - legacy `tenant_id` in body (400)
+      - legacy `tenant_id` in body (400); closed tenant, `patient_id_in_use` (409)
 
-    Per-entry failures are ATOMIC per-entry via SAVEPOINT: a failure rolls
-    back only that row, so a mid-Bundle DB exception can never delete
-    earlier successes while still counting them as ingested. Every failure
+    Per-entry failures are ATOMIC via SAVEPOINT: a failure rolls back only that
+    row (`patient_id_in_use` alone drops them all), so a DB exception can never
+    delete earlier successes still counted as ingested. Every failure
     is surfaced in `errors[]` with a stable code; exception text is NEVER
     returned to the caller (SQL/driver messages can carry PHI). Instead a
     correlation id is logged server-side and returned as an opaque handle.
@@ -2384,6 +2394,14 @@ def ingest_bundle():
                     agent_id='direct-upload',
                     detail='Ingested via patient direct upload',
                     allowed_types=_INGEST_BUNDLE_ALLOWED_TYPES, source='upload')
+        except ReusedPatientId:
+            # The one entry that refuses the whole upload (#1321): the other
+            # entries may be this second person's records.
+            body = refuse_import(
+                tenant_id, 'ingest_bundle', 'direct-upload',
+                f'entries={len(entries_raw)} correlation={correlation_id}')
+            record_lock.keep_refusals(tenant_id, 'direct-upload', entries_raw, errors)
+            return jsonify(body), 409
         except Exception as exc:  # noqa: BLE001
             # NEVER return `str(exc)` — SQL driver messages can echo
             # statements and parameters that carry PHI. Log ONLY the

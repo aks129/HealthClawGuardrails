@@ -6,7 +6,8 @@ DocumentReference; a signed link serves those bytes. Both that
 DocumentReference and the reviewed QuestionnaireResponse it was made from
 were ordinary tenant resources, so the write token the proposing agent holds
 could PUT over either after the person approved, and the link then served
-the agent's bytes. They are now refused once the action has completed.
+the agent's bytes. Writes to either are now refused from the moment the
+approved form starts being made.
 
 The PDF title name used to be read from the Patient at execution, so a
 rename between review and confirm changed whose form it said it was. It is
@@ -24,12 +25,15 @@ import pytest
 
 from models import db
 from r6.actions.models import ProposedAction
-from r6.models import R6Resource
+from r6.models import (AuditEventRecord, LOCKED_RECORD_MESSAGE,
+                       R6Resource)
+from r6.record_lock import AUDIT_DETAIL
 from tests.actions.test_form_fill_builtin_questionnaire import (
     _confirm, _require, _review, _review_and_confirm, _spy_rows)
 from tests.actions.test_review_flow import (ALLERGY_A, PATIENT, _seed,
                                             _staged_form_fill)
 from tests.approval_helpers import approval_headers
+from tests.test_import_reused_patient_id import by_portal
 
 FORGED = b'%PDF-1.4\n% synthetic forged intake: No known allergies: Yes\n'
 
@@ -70,7 +74,6 @@ def _served(client, link):
 
 
 def _refusals(app, tenant_id, resource_type, resource_id):
-    from r6.models import AuditEventRecord
     with app.app_context():
         return AuditEventRecord.query.filter_by(
             tenant_id=tenant_id, resource_type=resource_type,
@@ -129,6 +132,7 @@ def test_the_delivered_form_cannot_be_replaced_through_bundle_ingest(
                     json=bundle)
     _require(r.status_code != 501, 'bundle ingest not installed')
     assert r.status_code == 400, r.get_data(as_text=True)
+    assert r.get_json()['issue'][0]['diagnostics'] == LOCKED_RECORD_MESSAGE
     assert _served(client, outcome['delivery_link']) != FORGED
 
 
@@ -489,3 +493,74 @@ def test_an_import_counts_a_locked_record_as_refused(
     assert (counts['refused'], counts['skipped'], counts['ingested']) == (
         1, 0, 0), counts
     assert _refusals(app, tenant_id, 'DocumentReference', docref_id) == 1
+
+
+# --- One import that breaks both this rule and the reused Patient id's ------
+
+@pytest.mark.parametrize('patient_first', [True, False])
+@pytest.mark.parametrize('door', [
+    pytest.param('context', marks=pytest.mark.extension), 'upload', 'shc',
+    'portal'])
+def test_an_import_with_a_locked_record_and_a_reused_patient_id_keeps_neither(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch, door, patient_first):
+    """Two people under one Patient id refuse the whole import (#1321); a
+    locked record is refused by itself (#1171). Whichever comes first, the
+    person's name, the served form and everything else stay as they were.
+
+    An upload writes as it reads, so a locked record it had already refused
+    keeps its audit row when the import is dropped. The connected-app and
+    portal imports compare every Patient first.
+
+    MUTATION: drop either check -> red. Drop keep_refusals from the upload
+    route -> red on the audit row."""
+    _a, _q, outcome = _completed_form(client, app, tenant_headers,
+                                      auth_headers, tenant_id, monkeypatch)
+    docref_id = outcome['document_reference_id']
+    doc = _forged_docref(_stored(client, auth_headers, 'DocumentReference',
+                                 docref_id))
+    doc['id'] = docref_id
+    someone_else = {'resourceType': 'Patient', 'id': PATIENT['id'],
+                    'name': [{'family': 'Zzother', 'given': ['Quinn']}],
+                    'gender': 'female', 'birthDate': '1951-07-04'}
+    extra = {'resourceType': 'Observation', 'id': 'both-extra-1',
+             'status': 'final', 'code': {'coding': [{'code': 'x'}]},
+             'subject': {'reference': 'Patient/%s' % PATIENT['id']}}
+    pair = [someone_else, doc] if patient_first else [doc, someone_else]
+    entries = [extra] + pair
+    bundle = {'resourceType': 'Bundle', 'type': 'collection',
+              'entry': [{'resource': r} for r in entries]}
+
+    if door == 'context':
+        r = client.post('/r6/fhir/Bundle/$ingest-context',
+                        headers=auth_headers, json=bundle)
+        # It stops at the first refusal, whichever that is.
+        assert r.status_code == (409 if patient_first else 400), (
+            r.get_data(as_text=True))
+    elif door == 'upload':
+        r = client.post('/r6/fhir/internal/ingest-bundle',
+                        headers={'X-Tenant-Id': tenant_id},
+                        json={'bundle': bundle})
+        assert r.status_code == 409, r.get_data(as_text=True)
+        assert _refusals(app, tenant_id, 'DocumentReference', docref_id) == (
+            0 if patient_first else 1)
+        with app.app_context():
+            details = [a.detail for a in AuditEventRecord.query.filter_by(
+                tenant_id=tenant_id, outcome='failure')]
+        assert (AUDIT_DETAIL in details) is not patient_first
+        assert not [d for d in details if 'Zzother' in d or 'Smith' in d]
+    elif door == 'portal':
+        # True: the job ended as failed, for the reused id.
+        assert by_portal(client, tenant_id, entries, monkeypatch)
+    else:
+        from r6.shc import routes as shc
+        counts = shc._ingest_bundle(app, entries, tenant_id, 'flexpa', 'both')
+        assert (counts['ingested'], counts['refused']) == (0, 3), counts
+
+    assert _served(client, outcome['delivery_link']) != FORGED
+    with app.app_context():
+        held = db.session.get(R6Resource, (tenant_id, 'Patient',
+                                           PATIENT['id'])).resource_json
+        assert 'Smith' in held and 'Zzother' not in held
+        assert db.session.get(
+            R6Resource, (tenant_id, 'Observation', 'both-extra-1')) is None
