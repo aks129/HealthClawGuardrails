@@ -3407,12 +3407,10 @@ def share_bundle():
             'There is no patient record to share for, so nothing was shared.')
     [patient_id] = people
 
-    # That Patient, and the records that name them and nobody else
-    # (patient_named). A record naming no patient stays out: a deleted
-    # person's leftovers look the same. `left_out` counts the ones we cannot
-    # give to any live patient. Another live patient's own are not in it:
-    # `other_patients` in the audit entry says how many such patients there
-    # are, who may be this person's records from another source.
+    # That Patient, and the records that name them and nobody else. One naming
+    # no patient stays out: a deleted person's leftovers look the same.
+    # `left_out` counts what no live patient can be given. Another live
+    # patient, perhaps the same person from another source, is only counted.
     all_rows, left_out = [], 0
     for row in R6Resource.query.filter(
             R6Resource.tenant_id == tenant_id,
