@@ -354,7 +354,8 @@ def stream_ingest(app, job_id: int, download_links: list, tenant_id: str) -> Non
             # Before the download: a full disk would end the job there. This
             # reads the filesystem, not a platform quota. A quota that several
             # large exports pass together can stop the whole service, and the
-            # job then stays `downloading` with no message (#1330).
+            # job then stays `downloading` with no message until a later start
+            # picks it up (r6/fasten/reaper.py, #1330).
             folder = tempfile.gettempdir()
             free = shutil.disk_usage(folder).free
             logger.info('Fasten: streaming download for job %s; temporary '
