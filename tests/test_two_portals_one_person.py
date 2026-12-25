@@ -6,6 +6,7 @@ Synthetic data only.
 """
 
 import ast
+import inspect
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -436,14 +437,24 @@ def test_a_drafted_form_reads_one_patient_row(
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _uses(source, name):
+    """Every use of `name` in `source` that is not its definition or a plain
+    import: the call, or the bare name when it is passed on or renamed."""
+    tree = ast.parse(source)
+    called = {id(n.func): n for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    found = [called.get(id(n), n) for n in ast.walk(tree)
+             if name in (getattr(n, "id", ""), getattr(n, "attr", ""))]
+    return found + [n for n in ast.walk(tree)
+                    if isinstance(n, ast.alias) and n.name == name and n.asname]
+
+
 def _asks_to_combine(source):
-    """Every `resolve_person` call in `source` that could combine: the
-    argument, however it is passed, or the call itself when hidden in
-    `*args` or `**kwargs`."""
+    """Each use of `resolve_person` that could combine: the argument, however
+    it is passed, or the whole use when it is hidden."""
     found = []
-    for node in ast.walk(ast.parse(source)):
-        if not (isinstance(node, ast.Call) and "resolve_person" in (
-                getattr(node.func, "id", ""), getattr(node.func, "attr", ""))):
+    for node in _uses(source, "resolve_person"):
+        if not isinstance(node, ast.Call):
+            found.append(ast.unparse(node))
             continue
         hidden = (any(isinstance(a, ast.Starred) for a in node.args)
                   or any(k.arg is None for k in node.keywords))
@@ -454,37 +465,56 @@ def _asks_to_combine(source):
     return found
 
 
-def test_only_the_two_screening_routes_can_combine():
-    """MUTATION: call `resolve_person` to combine from any other module, by
-    keyword, position or `**kwargs`, or with a constant -> red."""
+def _our_python():
     skip = {"node_modules", ".venv", "tests", ".claude", "worktrees"}
-    asks = {}
     for path in ROOT.rglob("*.py"):
         where = path.relative_to(ROOT)
-        if skip & set(where.parts):
-            continue
-        text = path.read_text(encoding="utf-8")
-        if "resolve_person" in text:
-            asks[str(where)] = _asks_to_combine(text)
+        if not skip & set(where.parts):
+            yield str(where), path.read_text(encoding="utf-8")
+
+
+def test_only_the_two_screening_routes_can_combine():
+    """MUTATION: use `resolve_person` to combine from any other module, by
+    keyword, position, `**kwargs` or another name, or set either route's
+    `combine` to anything but what the request asked -> red."""
+    using = {where: text for where, text in _our_python()
+             if "resolve_person" in text}
+    asks = {where: _asks_to_combine(text) for where, text in using.items()}
     assert {k: v for k, v in asks.items() if v} == {
         "r6/caregaps/routes.py": ["combine"],
         "r6/brief/routes.py": ["combine"]}
-    # And each route's `combine` is what the client asked for, nothing else.
-    for path, asked in (
-            ("r6/caregaps/routes.py",
-             "combine = asks_to_read_together(request.args)"),
-            ("r6/brief/routes.py",
-             "combine=asks_to_read_together(request.args)")):
-        assert (ROOT / path).read_text(encoding="utf-8").count(asked) == 1
+    for where in ("r6/caregaps/routes.py", "r6/brief/routes.py"):
+        values = [ast.unparse(n.value) for n in ast.walk(ast.parse(using[where]))
+                  if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign,
+                                    ast.NamedExpr))
+                  and "combine" in {getattr(t, "id", "") for t in
+                                    getattr(n, "targets", None) or [n.target]}]
+        assert values == ["asks_to_read_together(request.args)"], where
 
 
-@pytest.mark.parametrize("call", [
+def test_only_the_brief_uses_the_helper_that_can_combine():
+    """The brief's helper reads the request itself, so a caller cannot choose
+    to combine. A new caller must also show the warning, so it is a decision
+    made here. MUTATION: call it from another module or a second time, or
+    give it a `combine` argument -> red."""
+    uses = {where: [ast.unparse(n) for n in _uses(text, "_care_gap_result")]
+            for where, text in _our_python() if "_care_gap_result" in text}
+    assert uses == {
+        "r6/brief/routes.py": ["_care_gap_result(tenant_id, voice)"]}
+    from r6.brief.routes import _care_gap_result
+    assert list(inspect.signature(_care_gap_result).parameters) == [
+        "tenant_id", "voice"]
+
+
+@pytest.mark.parametrize("use", [
     "resolve_person(None, t, True)", "resolve_person(None, t, combine=wants)",
     "gaps.resolve_person(None, t, combine=True)",
-    "resolve_person(*args)", "resolve_person(None, t, **options)"])
-def test_the_search_for_callers_sees_every_way_to_ask(call):
-    """MUTATION: look for keywords only -> red."""
-    assert _asks_to_combine(call)
+    "resolve_person(*args)", "resolve_person(None, t, **options)",
+    "partial(resolve_person, combine=True)", "read = gaps.resolve_person",
+    "from r6.caregaps.routes import resolve_person as read"])
+def test_the_search_for_callers_sees_every_way_to_ask(use):
+    """MUTATION: look for keywords only, or for direct calls only -> red."""
+    assert _asks_to_combine(use)
     assert _asks_to_combine("resolve_person(None, t)") == []
 
 
@@ -501,6 +531,8 @@ def test_no_outside_assistant_or_page_asks_to_combine(where):
 
 def test_the_register_quotes_the_sentence_the_patient_reads():
     """A clinician initials the register's copy. MUTATION: change a word of
-    the patient's sentence -> red."""
-    text = REGISTER.read_text(encoding="utf-8")
-    assert f'"{READ_TOGETHER_NOTES[PATIENT]}"' in " ".join(text.split())
+    the patient's sentence, or the register's row limit -> red."""
+    from r6.caregaps.same_person import MAX_ROWS
+    text = " ".join(REGISTER.read_text(encoding="utf-8").split())
+    assert f'"{READ_TOGETHER_NOTES[PATIENT]}"' in text
+    assert f"More than {MAX_ROWS} rows are never read as one" in text

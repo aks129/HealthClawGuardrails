@@ -104,8 +104,7 @@ def _brief_to_extension(result: BriefResult) -> list[dict]:
     ]
 
 
-def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT,
-                     combine: bool = False) -> dict:
+def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT) -> dict:
     """Run care-gaps evaluation; on failure say so rather than returning {}.
 
     The brief must not 500 when the screening rules break, but the old empty
@@ -116,7 +115,8 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT,
     record content, and audit/log detail stays PHI-free.
 
     Several records are read as one person's only for a client that says it
-    shows the warning (`combine`). For any other the screenings are not
+    shows the warning. That is read from the request here, not passed in, so
+    no caller can choose it. For any other client the screenings are not
     checked, as they never were for several records.
     """
     try:
@@ -131,6 +131,7 @@ def _care_gap_result(tenant_id: str, voice: str = voices.PATIENT,
         # operation cannot disagree about one person. The brief used to pass
         # patient=None, and every brief said the review had nothing to read
         # while $care-gaps found screenings due on the same record (#435).
+        combine = asks_to_read_together(request.args)
         subject, state, patient_ids = resolve_person(
             None, tenant_id, combine=combine)
         subject_resources = partial(gaps.subject_resources,
@@ -248,8 +249,7 @@ def register_brief_routes(blueprint, deps):
         observations = _resources_for(tenant_id, "Observation")
         encounters = _resources_for(tenant_id, "Encounter")
 
-        care_gap = _care_gap_result(
-            tenant_id, voice, combine=asks_to_read_together(request.args))
+        care_gap = _care_gap_result(tenant_id, voice)
 
         result = generate_brief(
             conditions=conditions,
