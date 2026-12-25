@@ -97,6 +97,7 @@ def readings(app, tenant_id):
     return subjects
 
 
+@pytest.mark.extension   # stores through r6/smbp
 def test_one_patient_gets_the_reading(say, add_patient, readings):
     add_patient('pat-a')
     assert 'Recorded: *150/94*' in say('bp 150/94')
@@ -117,6 +118,7 @@ def test_two_patients_store_nothing_and_the_reply_says_so(
     assert 'pat-a' not in reply and 'pat-b' not in reply
 
 
+@pytest.mark.extension   # stores through r6/smbp
 def test_a_deleted_second_patient_does_not_block_the_reading(
         say, add_patient, readings):
     add_patient('pat-a')
