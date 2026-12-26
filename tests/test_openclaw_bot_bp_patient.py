@@ -172,3 +172,55 @@ def test_the_bot_asks_for_two_so_a_missing_total_cannot_hide_the_second(
         'entry': rows[:int(path.rsplit('_count=', 1)[1])]})
     with pytest.raises(bot.PatientUnclear):
         bot._only_patient_ref()
+
+
+# --- an unsaved reading still says what to do next (#1345) -------------------
+
+@pytest.fixture
+def two_patients(add_patient):
+    add_patient('pat-a')
+    add_patient('pat-b')
+
+
+@pytest.mark.extension   # classified by r6/smbp
+def test_an_unsaved_crisis_reading_gets_the_same_advice_as_a_saved_one(
+        say, two_patients, readings):
+    reply = say('bp 200/130')
+    assert 'Not saved: *200/130*' in reply
+    assert bot._BAND_LINES['crisis'] in reply
+    assert readings() == []
+
+
+@pytest.mark.extension
+@pytest.mark.parametrize('text,expected', [
+    ('150/94', 'Stage 2'), ('134/82', 'Stage 1'), ('118/76', 'target range')])
+def test_an_unsaved_reading_says_its_band_and_never_that_it_was_logged(
+        say, two_patients, text, expected):
+    reply = say(text)
+    assert expected in reply
+    assert 'logging' not in reply and 'Logged' not in reply
+
+
+def test_a_symptom_is_never_followed_by_a_reassuring_band(say, two_patients):
+    reply = say('bp 118/76 and I have chest pain')
+    assert 'Call 911' in reply and 'target range' not in reply
+
+
+def test_a_failed_classification_is_said_not_guessed(
+        say, two_patients, monkeypatch):
+    def down(*args):
+        raise requests.ConnectionError('down')
+    monkeypatch.setattr(bot, '_smbp_triage', down)
+    reply = say('bp 200/130')
+    assert 'could not check how high' in reply
+    assert not any(line in reply for line in bot._BAND_LINES.values())
+
+
+def test_every_band_has_a_line_for_an_unsaved_reading():
+    """An emergency band needs none: it takes a symptom, which is answered
+    with 911 before any band."""
+    from r6.smbp.triage import classify
+    bands = {classify(s, d)['band'] for s in range(60, 260, 5)
+             for d in range(30, 160, 5)}
+    assert bands == {'at_goal', 'stage1', 'stage2', 'crisis'}
+    assert bands <= set(bot._BAND_LINES)

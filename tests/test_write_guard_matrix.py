@@ -684,6 +684,10 @@ BY_ID = {row.id: row for row in MATRIX}
 # ---------------------------------------------------------------------------
 
 NON_CLINICAL_MUTATORS = {
+    # A POST so the numbers stay out of URLs. It answers a triage band and
+    # reads and writes no record; its write grant, and that it stores
+    # nothing, are pinned in tests/test_smbp_classify_route.py.
+    "smbp.classify_reading": "stateless: a band for two numbers; no write",
     # Was a MATRIX row (read auth, then step-up once a draft existed). The
     # route no longer drafts anything: it answers 410 before it reads a
     # credential or a body, so there is no gate left to probe. Pinned in
