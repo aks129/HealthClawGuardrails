@@ -63,12 +63,14 @@ from r6.audit import add_audit_event, record_audit_event
 from r6.internal_auth import internal_secret_presented
 from r6.actions.vocabulary import MEDICINE_UNNAMED
 from r6.medication_names import with_medication_names
-from r6.medication_standing import PAST, WORDS
+from r6.medication_standing import (ASK_FIRST, PAST, RECORDS_DISAGREE,
+                                    WORDS)
 from r6.models import R6Resource
 from r6.redaction import apply_redaction
 from r6.safe_read import as_dict, patient_named
 from r6.sdc.intake import intake_questionnaire
-from r6.sdc.populate import (MEDICINES_LEFT_OFF_URL, POPULATED_ROW_SOURCE_URL,
+from r6.sdc.populate import (MEDICINE_DISPUTED_URL, MEDICINES_LEFT_OFF_URL,
+                             POPULATED_ROW_SOURCE_URL,
                              medicines_left_off, one_row_per_condition,
                              populate_questionnaire)
 from r6.terminology import ABSENCE_CONCEPTS, absence_text, is_absence_coding
@@ -648,10 +650,11 @@ def _is_absence_entry(row, absence_refs):
 
 def _left_off_view(resources, patient, sample):
     """What the page says of the orders that are not on the form (#1300): a
-    note per standing, with each name once (and what its status leaves in
-    doubt), and how many records when there are several; and whether any order is past, which names no medicine."""
+    note per standing, with each name once (and what leaves it in doubt), and how many records when there are several; and whether any order is past, which names no medicine."""
     names = {}
-    for why, name, note in medicines_left_off(resources, patient):
+    disagree = RECORDS_DISAGREE + ('' if sample else ASK_FIRST)
+    for why, name, note, in_dispute in medicines_left_off(resources, patient):
+        note = ' '.join(filter(None, (note, in_dispute and disagree)))
         counts = names.setdefault(why, {})
         key = (name or "A medicine we can't name", note)
         counts[key] = counts.get(key, 0) + 1
@@ -661,7 +664,8 @@ def _left_off_view(resources, patient, sample):
                         + (': ' + note if note else '')
                         for (name, note), n in names[why].items()]}
              for why, (heading, says, tell) in WORDS.items() if why in names]
-    return {'left_off_notes': notes, 'past_orders': PAST in names}
+    return {'left_off_notes': notes, 'past_orders': PAST in names,
+            'disagree': disagree}
 
 
 def _view_rows(draft_qr, absence_refs=frozenset()):
@@ -673,6 +677,9 @@ def _view_rows(draft_qr, absence_refs=frozenset()):
             'name': (_leaf_value(row, 'medications.item.name')
                      or MEDICINE_UNNAMED),
             'dose': _leaf_value(row, 'medications.item.dose'),
+            # Another order says not to use it, further down the page.
+            'disputed': any(ext.get('url') == MEDICINE_DISPUTED_URL
+                            for ext in row.get('extension') or []),
         })
     allergies = []
     for row in _section_repeats(draft_qr, 'allergies', 'allergies.item'):
