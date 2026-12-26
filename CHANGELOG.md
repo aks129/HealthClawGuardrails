@@ -8,8 +8,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 - `prod-watch` can send a test alert (`test_alert` on a manual run). It checks
-  nothing, opens an issue marked as a test, and leaves real alerts alone. The
-  next normal run closes it.
+  nothing, opens an issue marked as a test, and leaves real alerts alone. A
+  later normal run closes it.
 - When the live service for code names fails or times out, the code is asked
   for again later. Before, the failure was kept as "no name" until the next
   restart. After a failure that service is paused for 60 seconds, and the code

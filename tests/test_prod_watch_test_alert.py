@@ -148,6 +148,12 @@ def test_any_other_run_checks_production(tmp_path, value):
 
 
 def test_the_input_is_off_by_default_and_reaches_both_steps():
+    """The other tests set TEST_ALERT themselves, so only this one sees the
+    workflow lose it. Without it in the second step, a test would fire the
+    real outage alert.
+
+    MUTATION: remove TEST_ALERT from either step's env -> red.
+    """
     trigger = WORKFLOW[True]   # YAML 1.1 reads the key `on` as a boolean
     assert "schedule" in trigger
     declared = trigger["workflow_dispatch"]["inputs"]["test_alert"]
@@ -167,6 +173,7 @@ def test_a_test_alert_cannot_cancel_a_waiting_run():
 
 
 def test_a_test_alert_opens_one_marked_issue():
+    """MUTATION: give the test row the outage title -> red."""
     log, issues = _sync([_test_run()])
     assert [(e[1], e[2]) for e in log] == [("create", TEST)]
     assert "Production was not checked." in log[0][3]
@@ -201,7 +208,10 @@ def test_a_test_alert_leaves_open_alarms_alone():
 
 
 def test_a_second_test_alert_speaks_again():
-    """An edit sends no notification, so a repeat has to comment."""
+    """An edit sends no notification, so a repeat has to comment.
+
+    MUTATION: give the test row a constant fingerprint -> red.
+    """
     log, _ = _sync([_test_run(), _test_run()])
     assert ("comment", TEST) in [(e[1], e[2]) for e in log if e[0] == 1]
 

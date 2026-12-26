@@ -238,8 +238,10 @@ jobs:
                'deployment problem, and the outage alarm stays open until a ' +
                'complete run observes production passing.',
                incompleteFp],
-              // Any normal run closes it, whatever that run found: it speaks
-              // for delivery, not for production.
+              // The next normal run that reaches this step closes it, whatever
+              // that run found: it speaks for delivery, not for production. A
+              // normal run that overlaps the test can miss it, because the two
+              // are in different concurrency groups; the one after closes it.
               [TEST_TITLE, testing, !testing,
                'This is a test alert. It says nothing about production.',
                unknown],
@@ -298,6 +300,8 @@ jobs:
               }
             }
 
+      # A test alert ends red on purpose, though nothing was checked. The next
+      # normal run sets the badge again.
       - name: Fail the run so the badge reflects reality
         if: steps.watch.outputs.exit != '0'
         run: exit 1

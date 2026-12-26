@@ -226,8 +226,10 @@ Flask/DB), report builders, and a `register_*_routes` function wired in
   `gh workflow run prod-watch.yml -f test_alert=true`. It does not check
   production. It opens an issue titled "TEST ALERT - prod-watch: production
   checks failing", ends red like a real failure, and leaves the other alert
-  issues alone. The next normal run closes the issue; start one with
-  `gh workflow run prod-watch.yml`.
+  issues alone. The next normal run that gets as far as updating the issues
+  closes it; after the test run ends, start one with
+  `gh workflow run prod-watch.yml`. A normal run that overlaps the test can miss
+  the issue, and the run after it closes it.
 
 - Release process: [RELEASING.md](../RELEASING.md). Drift guards
   (`tests/test_site_version_sync.py`, `tests/test_gemini_extension.py`) fail
