@@ -46,8 +46,10 @@ def _fixture_codings():
 
 @pytest.fixture(autouse=True)
 def _static_table_only(monkeypatch):
-    """The static table answers, never the opt-in resolver."""
-    from r6 import terminology_resolver
+    """The static table answers, never the shipped file or the opt-in
+    resolver."""
+    from r6 import code_names, terminology_resolver
+    monkeypatch.setattr(code_names, 'name_of', lambda *a: None)
     monkeypatch.setattr(terminology_resolver, 'resolve', lambda *a: None)
 
 

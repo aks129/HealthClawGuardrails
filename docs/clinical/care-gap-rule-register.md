@@ -13,7 +13,8 @@ next reader trusts.
 
 Generated against the rule table as of this document's commit. The code is the
 source of truth: `tests/test_caregaps_evaluate.py` pins the cadences and bands,
-and `tests/test_care_gap_register_drift.py` fails if this page stops matching
+`tests/test_colorectal_look_back.py` pins the colorectal intervals, and
+`tests/test_care_gap_register_drift.py` fails if this page stops matching
 them.
 
 ---
@@ -118,9 +119,9 @@ register most needs an initial against.
 | Field | As encoded |
 | --- | --- |
 | Population | Any sex, ages 45–75 |
-| Cadence | Every 120 months (colonoscopy interval, taken as a conservative upper bound) |
+| Cadence | **Colonoscopy: every 120 months. Flexible sigmoidoscopy (`45330`): every 60 months.** **Awaiting clinician initial** (changed in #1395) |
 | Source | `uspstf`. Guideline year: **not encoded** |
-| What closes the gap | `Procedure` with code `45378`, `45380`, `45385`, `44388` or `45330` |
+| What closes the gap | `Procedure` with code `45378`, `45380` or `45385` (colonoscopy), `44388` (colonoscopy through a stoma) or `45330` (flexible sigmoidoscopy) |
 | What is NOT read | **stool-based tests (FIT or Cologuard)** — accepted by USPSTF on their own schedules, and arriving as lab `Observation`s rather than `Procedure`s. This rule reads neither |
 | Related eCQM | CMS130 (related, not implemented) |
 | Status | **indeterminate by design** |
@@ -130,6 +131,17 @@ reports "due". A patient screening exactly as advised with annual FIT would
 have matched nothing and been told they were overdue. Instead it reports
 `indeterminate` and says what was not read, and the patient still gets a line
 telling them to raise it with their clinician (#425, #428, #436).
+
+With both tests on file, the one that covers the person for longer decides, and
+the date and interval shown are that test's. When the sigmoidoscopy on file has
+run out and nothing else counts, the answer is `indeterminate` and states **no
+interval**: "every 10 years" would tell that person they have years to go.
+
+Two limits. USPSTF also accepts a sigmoidoscopy every 10 years **with a yearly
+FIT**; this rule reads no FIT, so a person on that schedule gets the same
+"could not check" answer once the sigmoidoscopy is over 5 years old. And a
+colonoscopy counts for its full interval whatever it found and whether or not
+it was completed: neither is read.
 
 ---
 
@@ -247,6 +259,8 @@ what a verdict above means.
   to decide. The sentence is true of the records that were read, but the rule
   reaches it without ever establishing the person's age.
 - A rule with a sex requirement and no sex on file → `indeterminate`.
+- One more row carries no cadence: `colorectal-screening` when a sigmoidoscopy
+  on file has run out and nothing else counts (#1395, section 4).
 - A patient the operation could not resolve at all → **no rules are evaluated**,
   the result set is empty, and the audit records `evaluated=0` (#542). Nothing
   in this register is asserted about someone who was never identified.
@@ -314,7 +328,8 @@ and is released on that basis.
 - Date: ______________________________
 - Confirms the values on this page were transcribed from
   `r6/caregaps/evaluate.py`, that the cadences and bands are pinned by
-  `tests/test_caregaps_evaluate.py`, and that this page is held to those
+  `tests/test_caregaps_evaluate.py` and `tests/test_colorectal_look_back.py`,
+  and that this page is held to those
   values by `tests/test_care_gap_register_drift.py`:
   ______________________________
 - Signature: ______________________________

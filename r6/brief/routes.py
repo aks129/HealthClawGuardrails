@@ -259,14 +259,11 @@ def register_brief_routes(blueprint, deps):
         if voice != voices.PATIENT and not internal_secret_presented():
             voice = voices.PATIENT
 
-        conditions = _resources_for(tenant_id, "Condition")
+        # Medicines first, then the sections asked for: the reads share one
+        # small budget of live lookups (r6/terminology_resolver.py), and
+        # conditions can use all of it.
         medication_requests = with_medication_names(
             _resources_for(tenant_id, "MedicationRequest"), tenant_id)
-        observations = _resources_for(tenant_id, "Observation")
-        encounters = _resources_for(tenant_id, "Encounter")
-
-        care_gap = _care_gap_result(tenant_id, voice)
-
         included = _included(request.args.getlist("include"))
         optional = {
             name.replace("-", "_"): _resources_for(
@@ -275,6 +272,11 @@ def register_brief_routes(blueprint, deps):
         if "medication_statements" in optional:
             optional["medication_statements"] = with_medication_names(
                 optional["medication_statements"], tenant_id)
+        conditions = _resources_for(tenant_id, "Condition")
+        observations = _resources_for(tenant_id, "Observation")
+        encounters = _resources_for(tenant_id, "Encounter")
+
+        care_gap = _care_gap_result(tenant_id, voice)
 
         result = generate_brief(
             conditions=conditions,
