@@ -8,9 +8,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 - When the live service for code names fails or times out, the code is asked
-  for again later. Before, the failure was kept as "no name" until the next restart.
-  After a failure that service is paused for 60 seconds, and the code that
-  failed for 10 minutes. A failed lookup no longer writes the code to the
+  for again later. Before, the failure was kept as "no name" until the next
+  restart. After a failure that service is paused for 60 seconds, and the code
+  that failed for 10 minutes. A failed lookup no longer writes the code to the
   debug log (#1364, #1373).
 - A code goes to a public code service only when it has the format of its code
   system. Before, the Curatr quality scan sent whatever stood in the code

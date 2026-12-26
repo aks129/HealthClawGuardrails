@@ -219,9 +219,9 @@ def resolve(system: str, code: str) -> str | None:
 
     if _paused(_SERVICES[system]) or _paused(key) or not _budget_allows():
         # Not cached as a miss: the code is unresolved because we ran out of
-        # room, or the service or this code is paused, not because the terminology server
-        # said no. Caching it here would make one slow request poison the
-        # label forever.
+        # room, or the service or this code is paused, not because the
+        # terminology server said no. Caching it here would make one slow
+        # request poison the label forever.
         return None
 
     _budget_spend()
