@@ -243,6 +243,41 @@ def _payor_ids(resource):
     return ids
 
 
+def _medication_id(resource):
+    """The id of the Medication a MedicationRequest names its medicine by,
+    or None: another type, a medicine already coded inline, or a reference
+    that is not plainly `Medication/<id>`."""
+    if (resource.get('resourceType') != 'MedicationRequest'
+            or resource.get('medicationCodeableConcept')):
+        return None
+    ref = resource.get('medicationReference')
+    ref = ref.get('reference') if isinstance(ref, dict) else None
+    rtype, _, rid = ref.partition('/') if isinstance(ref, str) else ('',) * 3
+    return rid if (rtype == 'Medication'
+                   and _PATIENT_ID.fullmatch(rid)) else None
+
+
+def _medicine_codes(tenant, resources):
+    """{Medication id: its code, codings only} for the Medications that
+    `resources` name, fetched by id in this tenant, as a Coverage's payor is.
+    One that status_hold would keep home, or with nothing coded, is left out,
+    so the order that names it stays home too."""
+    ids = {_medication_id(r) for r in resources} - {None}
+    if not ids:
+        return {}
+    codes = {}
+    for row in R6Resource.query.filter(
+            R6Resource.tenant_id == tenant.id,
+            R6Resource.is_deleted == False,  # noqa: E712
+            R6Resource.resource_type == 'Medication',
+            R6Resource.id.in_(sorted(ids))).all():
+        medication = row.to_fhir_json()
+        code = access._codes_only(medication.get('code'))
+        if code and not _us_core_profiles.status_hold(medication):
+            codes[row.id] = code
+    return codes
+
+
 def has_live_patient(tenant, patient_id):
     """Whether this tenant holds this Patient, not deleted."""
     return R6Resource.query.filter_by(
@@ -261,6 +296,11 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
     row goes through `profile`, then the payor Organizations its Coverage
     references are fetched by id in this tenant, never by type. An entry
     without a fullUrl we would serve is not sent.
+
+    A MedicationRequest that names its medicine by reference carries the
+    referenced Medication's codes instead (_medicine_codes): the Medication
+    itself is not sent, and an order that names no medicine tells a clinic
+    nothing. Codes only; its label is ours, like any other.
 
     A row its source marked entered-in-error, whose status is malformed, or
     that carries a modifierExtension is never sent, claimed or not
@@ -293,8 +333,9 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
         held[(rtype, reason)] = held.get((rtype, reason), 0) + 1
 
     candidates = []
-    for row in rows:
-        stored = row.to_fhir_json()
+    loaded = [(row, row.to_fhir_json()) for row in rows]
+    medicines = _medicine_codes(tenant, [stored for _, stored in loaded])
+    for row, stored in loaded:
         if row.resource_type == 'Patient':
             if row.id != patient_id:
                 continue
@@ -307,6 +348,10 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
             # versioned reference.
             if ref != own or not is_about_patient(stored, patient_id):
                 continue
+        medicine = medicines.get(_medication_id(stored))
+        if medicine:
+            del stored['medicationReference']
+            stored['medicationCodeableConcept'] = medicine
         # A record its source withdrew, whose status we cannot read, or
         # that carries a modifier we would drop, is never sent, claimed or
         # not.

@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
+  through `medicationReference` now goes, with the stored Medication's codes
+  in `medicationCodeableConcept` and our label. Before, every such order was
+  kept home. An order whose Medication is not on file, is not coded, or was
+  withdrawn is still kept home and counted in `X-Records-Held`.
 - Intake form: once a form is being made or is finished, its PDF and the
   answers the person approved cannot be rewritten. A PUT on either answers 403,
   `Bundle/$ingest-context` answers 400, a file upload reports the entry as
