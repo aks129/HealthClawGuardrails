@@ -7,7 +7,8 @@ swapped) was what the person signed and what the PDF printed. The page now
 carries a keyed digest of the draft it rendered; the submit recomputes it from
 the re-populated draft and refuses when the two differ.
 
-Names, addresses and phone numbers must be shown and printed as recorded.
+Names, addresses and phone numbers are shown and printed as recorded, as
+before this change (#1362).
 
 The digest a passing submit sends is read off the rendered page
 (approval_helpers.reviewed); forged ones and the two unit tests are built here.
@@ -32,7 +33,10 @@ from tests.approval_helpers import approval_headers, page_digest, reviewed
 
 SENTENCE = 'No known allergies (patient confirmed)'
 STALE = 'no longer matches your records'
-MISMATCH = 'review submit refused; page digest does not match the current draft'
+#: The audit row of each refusal, as (detail, outcome).
+MISMATCH = ('review submit refused; page digest does not match the current '
+            'draft', 'failure')
+NOT_SENT = ('review submit refused; no page digest sent', 'failure')
 OUT_OF_DATE = 'This page is out of date'
 
 
@@ -43,9 +47,9 @@ def _submit(client, app, auth_headers, action_id, body):
 
 
 def _refusals(app, action_id):
-    """The audit details of refused submits for this action, in order."""
+    """(detail, outcome) of each refused submit for this action, in order."""
     with app.app_context():
-        return [row.detail for row in AuditEventRecord.query.filter_by(
+        return [(row.detail, row.outcome) for row in AuditEventRecord.query.filter_by(
                     resource_id=action_id).order_by(AuditEventRecord.recorded)
                 if 'refused' in (row.detail or '')]
 
@@ -80,7 +84,8 @@ def test_title_is_the_name_the_review_page_showed(
     """F1: a rename after the page was shown is refused, nothing is recorded,
     and the person's reload-then-submit is what gets signed.
 
-    MUTATION: skip the digest comparison in review_submit -> red."""
+    MUTATION: skip the digest comparison in review_submit, or make 'failure'
+    the default outcome of _audit_review -> red."""
     _rows, calls = _spy_rows(monkeypatch)
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
                         monkeypatch)
@@ -96,6 +101,12 @@ def test_title_is_the_name_the_review_page_showed(
     fresh = reviewed(client, auth_headers, action_id, {'allergy-0': 'confirm'})
     ok = _submit(client, app, auth_headers, action_id, fresh)
     assert ok.status_code == 200, ok.get_data(as_text=True)
+    with app.app_context():
+        accepted = [row.outcome for row in AuditEventRecord.query.filter_by(
+                        resource_id=action_id, event_type='update')
+                    if 'refused' not in (row.detail or '')
+                    and 'review' in (row.detail or '')]
+    assert accepted == ['success'], accepted
     _require(_confirm(client, app, auth_headers, action_id).status_code == 200,
              'confirm')
     assert calls[-1]['subject_label'] == 'Synthetic Impostor'
@@ -135,14 +146,17 @@ def test_the_confirmed_allergy_row_is_the_row_the_page_showed(
 def test_a_submit_without_the_pages_digest_is_refused(
         client, app, tenant_headers, auth_headers, tenant_id, action_registry,
         monkeypatch):
-    """Missing, empty, forged and altered digests all record nothing.
+    """Missing, empty, forged and altered digests all record nothing, and one
+    that is not ASCII is refused like the rest, not a server error.
 
-    MUTATION: accept a submit with no digest, or skip the comparison
+    MUTATION: accept a submit with no digest, skip the comparison, compare
+    with bare hmac.compare_digest, or drop 'failure' from either audit row
     -> red."""
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
                         monkeypatch)
     real = page_digest(client, auth_headers, action_id)
-    for digest in (None, '', '0' * 64, real.upper(), real[:-1] + 'x'):
+    for digest in (None, '', '0' * 64, real.upper(), real[:-1] + 'x',
+                   'é' * 64):
         body = {'allergy-0': 'confirm'}
         if digest is not None:
             body['draft_digest'] = digest
@@ -153,8 +167,7 @@ def test_a_submit_without_the_pages_digest_is_refused(
         assert (STALE if digest else OUT_OF_DATE) in r.get_json()['error']
     assert _nothing_recorded(app, tenant_id, action_id)
     assert _refusals(app, action_id) == (
-        ['review submit refused; no page digest sent'] * 2
-        + [MISMATCH] * 3)
+        [NOT_SENT] * 2 + [MISMATCH] * 4)
 
 
 def test_a_page_open_during_the_upgrade_is_refused_then_works_after_a_reload(
@@ -258,18 +271,24 @@ def test_a_record_that_becomes_readable_after_the_page_is_refused(
     assert _nothing_recorded(app, tenant_id, action_id)
 
 
-def test_the_page_digest_is_computed_under_its_own_label():
-    """One key signs three digests; the label keeps this one apart.
+def test_the_page_digest_is_keyed_and_computed_under_its_own_label():
+    """The key also signs the payload and answers digests; the label keeps
+    this one apart from both. The exact bytes are spelled out, so a page and
+    a submit served by two processes agree.
 
-    MUTATION: drop _REVIEW_DRAFT_LABEL -> red."""
+    MUTATION: drop the key, _REVIEW_DRAFT_LABEL, the action id or an option
+    of json.dumps -> red."""
     import hashlib
     import hmac
     from r6.actions import confirmations
-    bare = hmac.new(confirmations._digest_key(), b'a1:{}',
-                    hashlib.sha256).hexdigest()
-    assert confirmations.review_draft_digest('a1', {}) != bare
-    assert confirmations.review_draft_digest(
-        'a1', {}) != confirmations.reviewed_answers_digest('a1', '{}')
+    expected = hmac.new(confirmations._digest_key(),
+                        'review-draft:a1:{"a":"é","b":[1,2]}'.encode(),
+                        hashlib.sha256).hexdigest()
+    digest = confirmations.review_draft_digest('a1', {'b': [1, 2], 'a': 'é'})
+    assert digest == expected
+    draft = '{"a":"é","b":[1,2]}'
+    assert digest not in (confirmations.reviewed_answers_digest('a1', draft),
+                          confirmations.payload_digest(draft))
 
 
 def test_the_rows_come_in_the_order_they_were_first_stored(
@@ -295,6 +314,36 @@ def test_the_rows_come_in_the_order_they_were_first_stored(
         sources = [ext['valueReference']['reference'] for row in rows
                    for ext in review._source_marker(row)]
     assert sources == ['MedicationRequest/med-b', 'MedicationRequest/med-a']
+
+
+def test_rows_stored_at_the_same_moment_come_in_id_order(
+        client, app, tenant_headers, auth_headers, tenant_id, action_registry,
+        monkeypatch):
+    """One import can give every row the same time.
+
+    MUTATION: order by created_at alone -> red."""
+    from datetime import datetime
+    from r6.actions import review
+    action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
+                        monkeypatch, resources=(PATIENT, MED_B, MED_A))
+    with app.app_context():
+        R6Resource.query.filter_by(
+            tenant_id=tenant_id, resource_type='MedicationRequest').update(
+                {'created_at': datetime(2026, 1, 1)})
+        db.session.commit()
+        _q, _p, draft, _c = review._draft_qr(
+            db.session.get(ProposedAction, action_id), tenant_id)
+        rows = review._section_repeats(draft, 'medications', 'medications.item')
+        sources = [ext['valueReference']['reference'] for row in rows
+                   for ext in review._source_marker(row)]
+    assert sources == ['MedicationRequest/med-a', 'MedicationRequest/med-b']
+
+
+def test_a_draft_with_no_demographics_group_adds_none():
+    """MUTATION: return an empty group, or None, from _fixed_demographics
+    -> red."""
+    from r6.actions import review
+    assert review._fixed_demographics({}) == []
 
 
 def test_a_rewrite_that_changes_nothing_shown_is_not_a_stale_page(
@@ -417,6 +466,8 @@ GIVEN_NAMES = {
     'turkish': '\u0130brahim Y\u0131ld\u0131z',
     'plain': 'Zo\u00eb',
 }
+#: The colon address and the "tel:" number look like a label and a value. If
+#: #1362 changes how those are treated, their cases change with it.
 ADDRESS_LINES = {
     'colon': 'c/o Ann Lee: Apt 4',
     'semicolon': '12 Main St; Apt 4',
