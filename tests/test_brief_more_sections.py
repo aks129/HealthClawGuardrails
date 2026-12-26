@@ -127,6 +127,16 @@ def test_an_allergy_is_never_hidden_for_its_status_or_its_code():
     ]
 
 
+@pytest.mark.parametrize("clinical,word", [
+    ("inactive", "Inactive"), ("resolved", "Resolved")])
+def test_a_past_allergy_says_so_and_comes_after_a_current_one(clinical, word):
+    """MUTATION: call it active -> red."""
+    fields = build_allergies([_allergy("past", clinical=clinical),
+                              _allergy("now")])
+    assert [(f.source_id, f.value) for f in fields] == [
+        ("now", "Active"), ("past", word)]
+
+
 def test_a_caller_that_did_not_read_allergies_claims_nothing():
     assert generate_brief([], [], [], [], {}).allergies == []
     _only_the_none_listed_line(
