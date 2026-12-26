@@ -14,6 +14,8 @@ import pytest
 from models import db
 from r6.models import R6Resource
 from tests import checkin_fixtures as f
+from tests.test_ehr_sandbox_pull import (epic_medication,
+                                         epic_medication_request)
 
 TYPES = ['MedicationRequest', 'Patient']
 RXNORM = 'http://www.nlm.nih.gov/research/umls/rxnorm'
@@ -90,6 +92,7 @@ def test_ktc_carries_it_too(app, client):
     (_medication(status='entered-in-error'), 'entered-in-error'),
     (_medication(modifierExtension=[{'url': 'https://ehr.example/not'}]),
      'unknown-modifier'),
+    (_medication(status=5), 'malformed-status'),
     (_medication(code={'text': f.CANARY_DISPLAY}), 'no-standard-code'),
     (_medication(code='a string'), 'no-standard-code'),
     (_medication(code={'coding': [{'system': 'urn:oid:1.2.3',
@@ -103,6 +106,39 @@ def test_an_order_whose_medicine_cannot_be_read_stays_home(
     assert f.resources(resp, 'MedicationRequest') == []
     assert _held(resp) == {'MedicationRequest': {reason: 1}}
     assert f.CANARY_DISPLAY not in resp.get_data(as_text=True)
+
+
+def test_a_modifier_on_the_reference_still_holds_the_order(app, client):
+    """MUTATION: swap the medicine in before status_hold reads the order ->
+    red."""
+    order = _order()
+    order['medicationReference']['modifierExtension'] = [
+        {'url': 'https://ehr.example/not'}]
+    f.seed(app, f.patient(), order, _medication())
+    resp = _export(client)
+    assert f.resources(resp, 'MedicationRequest') == []
+    assert _held(resp) == {'MedicationRequest': {'unknown-modifier': 1}}
+
+
+def test_a_stray_reference_on_another_type_pulls_no_medicine(app, client):
+    """MUTATION: drop the resourceType check in _medication_id -> red."""
+    f.seed(app, f.patient(), _medication(), dict(
+        f.condition(), medicationReference={'reference': 'Medication/med-1'}))
+    types = ['Condition', 'Patient']
+    resp = f.export(client, f.token(client, types), types)
+    [condition] = f.resources(resp, 'Condition')
+    assert 'medicationCodeableConcept' not in condition
+    assert '314076' not in resp.get_data(as_text=True)
+
+
+def test_an_epic_shaped_pair_goes(app, client):
+    """Dotted ids, a requester outside the bundle, words beside the code."""
+    f.seed(app, f.patient(), epic_medication_request(f.PT), epic_medication())
+    resp = _export(client)
+    [order] = f.resources(resp, 'MedicationRequest')
+    assert order['medicationCodeableConcept']['coding'] == [
+        {'system': RXNORM, 'code': '197361'}]
+    assert 'CANARY' not in resp.get_data(as_text=True)
 
 
 def test_another_tenants_medication_is_never_read(app, client):
@@ -133,9 +169,9 @@ def test_a_sentence_in_the_code_never_leaves(app, client):
     f.seed(app, f.patient(),
            _order(meta=f.claim('us-core-medicationrequest')),
            _medication(code={'coding': [{
-               'system': RXNORM, 'code': 'Given to Marisol by her sister'}]}))
+               'system': RXNORM, 'code': 'Given to Petronella by her sister'}]}))
     resp = _export(client)
-    assert 'Marisol' not in resp.get_data(as_text=True)
+    assert 'Petronella' not in resp.get_data(as_text=True)
     assert f.resources(resp, 'MedicationRequest') == []
     assert _held(resp) == KEPT_HOME
 

@@ -245,15 +245,16 @@ def _payor_ids(resource):
 
 def _medication_id(resource):
     """The id of the Medication a MedicationRequest names its medicine by,
-    or None: another type, a medicine already coded inline, or a reference
-    that is not plainly `Medication/<id>`."""
+    or None: another type (a stray reference pulls no codes onto it), a
+    medicine already coded inline, or a reference that is not plainly
+    `Medication/<id>`."""
     if (resource.get('resourceType') != 'MedicationRequest'
             or resource.get('medicationCodeableConcept')):
         return None
     ref = resource.get('medicationReference')
     ref = ref.get('reference') if isinstance(ref, dict) else None
     rtype, _, rid = ref.partition('/') if isinstance(ref, str) else ('',) * 3
-    return rid if rtype == 'Medication' and rid else None
+    return rid if rtype == 'Medication' else None
 
 
 def _medicine_codes(tenant, resources):
@@ -347,18 +348,19 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
             # versioned reference.
             if ref != own or not is_about_patient(stored, patient_id):
                 continue
-        medicine, withdrawn = medicines.get(_medication_id(stored),
-                                            (None, None))
-        if medicine:
-            del stored['medicationReference']
-            stored['medicationCodeableConcept'] = medicine
         # A record its source withdrew, whose status we cannot read, or
         # that carries a modifier we would drop, is never sent, claimed or
-        # not. Nor is an order for a Medication like that.
+        # not. Nor is an order for a Medication like that. The order is read
+        # before its medicine is swapped in, which removes an element.
+        medicine, withdrawn = medicines.get(_medication_id(stored),
+                                            (None, None))
         reason = _us_core_profiles.status_hold(stored) or withdrawn
         if reason:
             hold(row.resource_type, reason)
             continue
+        if medicine:
+            del stored['medicationReference']
+            stored['medicationCodeableConcept'] = medicine
         claimed = has_claim(stored)
         # Whether a claimed record met its required elements as stored (a
         # value given only as `_x` counts): if it did and the export's own
