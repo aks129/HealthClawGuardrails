@@ -216,13 +216,15 @@ def one_row_per_condition(resources):
     brief, because the form shows only the name.
 
     The one exception is a pair with the same name and statuses, one coded
-    only in ICD-10-CM and one only in SNOMED CT (r6/condition_names.py). A row cites every record it stands
-    for, so the person's answer covers all of them.
+    only in ICD-10-CM and one only in SNOMED CT (r6/condition_names.py).
+
+    A row cites every record it stands for, so the person's answer covers
+    all of them.
 
     An entry coded only as an examination or a screening is not a condition
     and is left out. Those we cannot name become one last row that says how
-    many, so the person and the clinic know that they are on record; it
-    cites each of them. Conditions the form leaves out anyway, and other
+    many, so the person and the clinic know that they are on record.
+    Conditions the form leaves out anyway, and other
     resources, pass through.
 
     Conditions are taken by id. Which entry stands for a merge, and so its
@@ -252,14 +254,14 @@ def one_row_per_condition(resources):
         if _condition_name(resource):
             rows.append((_condition_name(resource), records))
         else:
-            unnamed.append(resource)
+            unnamed.append(records)
     out += [{**records[0], _STANDS_FOR: records} if len(records) > 1
             else records[0] for _name, records in join_same_name(rows)]
     if unnamed:
         text = ("1 condition on record, name not shown" if len(unnamed) == 1
                 else f"{len(unnamed)} conditions on record, names not shown")
-        out.append({**unnamed[0], "code": {"text": text},
-                    _STANDS_FOR: unnamed})
+        out.append({**unnamed[0][0], "code": {"text": text},
+                    _STANDS_FOR: [r for records in unnamed for r in records]})
     return out
 
 
