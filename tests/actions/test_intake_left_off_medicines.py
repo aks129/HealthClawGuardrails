@@ -15,21 +15,15 @@ import pytest
 from models import db
 from r6.actions.models import ProposedAction
 from r6.medication_standing import (
-    ASK_FIRST,
     MAY_HAVE_ENDED,
     ON_HOLD,
     PAST_STATUSES,
-    RECORDS_DISAGREE,
     WORDS,
 )
 from r6.models import R6Resource
 from r6.sdc.intake import intake_questionnaire
 from r6.sdc.pdf import MEDICINES_LEFT_OFF, render_questionnaire_response_pdf
-from r6.sdc.populate import (
-    MEDICINE_DISPUTED_URL,
-    MEDICINES_LEFT_OFF_URL,
-    populate_questionnaire,
-)
+from r6.sdc.populate import MEDICINES_LEFT_OFF_URL, populate_questionnaire
 from tests.actions.test_review_flow import (
     MED_A,
     PATIENT,
@@ -47,11 +41,14 @@ NONE_FOUND = 'No medications found in your records.'
 DO_NOT = {'doNotPerform': True}
 PROPOSAL = {'intent': 'proposal'}
 PLAN = {'intent': 'plan'}
+ALSO_LISTED = (' If this medicine is also listed elsewhere on this page, your '
+               "records don't agree. Ask a pharmacist or doctor before "
+               'you take it or stop it.')
 #: fields of the order -> (data-left-off, heading, a phrase of its sentence)
 LEFT_OFF = [
-    (DO_NOT, 'not-to-use', 'Order not to use', 'not to use this. Check with a pharmacist or doctor.'),
+    (DO_NOT, 'not-to-use', 'Order not to use', 'not to use this.' + ALSO_LISTED),
     (dict(PLAN, reportedBoolean=True, **DO_NOT), 'not-to-use',
-     'Order not to use', 'not to use this. Check with a pharmacist or doctor.'),
+     'Order not to use', 'not to use this.' + ALSO_LISTED),
     ({'doNotPerform': 'yes'}, 'unreadable', "We can't tell",
      "We couldn't read whether this is an order to use the medicine"),
     (PROPOSAL, 'only-planned', 'Only planned', 'suggested, not prescribed'),
@@ -153,32 +150,17 @@ def test_a_past_order_is_not_listed_and_the_page_says_so(page, status, extra):
     assert 'isinopril' not in html
 
 
-def _disagree(html):
-    return [' '.join(m.split()) for m in re.findall(
-        r'<div class="[^"]*" data-disagree>(.*?)</div>', html,
-        re.S)]
-
-
-@pytest.mark.parametrize('code,fields', [
-    ('314076', {}), ('314076', {'status': 'on-hold'}),
-    # The ingredient alone, with no strength.
-    ('29046', {}), ('999999999', {})], ids=repr)
-def test_both_are_shown_and_say_that_the_records_disagree(page, code, fields):
-    """MUTATION: leave the note off either one -> red.
-    MUTATION: compare the names with their strength -> red.
-    MUTATION: do not compare the codes -> red."""
-    other = '999999999' if code == '999999999' else '314076'
-    _, html = page(MED_A, _order(code=other, rid='a', **fields),
-                   _order(code=code, rid='b', **DO_NOT))
-    assert len(_asked(html)) == 2
-    assert _disagree(html) == [RECORDS_DISAGREE + ASK_FIRST]
-    assert RECORDS_DISAGREE + ASK_FIRST in _notes(html)['not-to-use']
-
-
-def test_two_different_medicines_do_not_disagree(page):
-    """MUTATION: call every listed medicine disputed -> red."""
-    _, html = page(MED_A, _order(**DO_NOT))
-    assert _disagree(html) == [] and 'disagree' not in html
+@pytest.mark.parametrize('status', ['active', 'on-hold', None])
+def test_a_medicine_listed_and_not_to_be_used_shows_in_both_places(
+        page, status):
+    """Which of the two is right is not ours to say.
+    MUTATION: leave either one out -> red.
+    MUTATION: drop the sentence on records that don't agree -> red."""
+    _, html = page(_order(rid='a', status=status), _order(rid='b', **DO_NOT))
+    [asked] = _asked(html)
+    note = _notes(html)['not-to-use']
+    assert 'isinopril' in asked and 'isinopril' in note
+    assert ALSO_LISTED in note and html.count("records don't agree") == 1
 
 
 def test_none_found_is_said_when_there_are_no_orders(page):
@@ -207,7 +189,7 @@ def test_the_sample_notes_ask_nothing_of_the_reader(
     monkeypatch.setattr('r6.actions.review.internal_secret_presented',
                         lambda: True)
     _seed(app, tenant_id, [PATIENT, _order(rid='a', **DO_NOT),
-                           _order(rid='b', **PLAN), _order(rid='z'),
+                           _order(rid='b', **PLAN),
                            _order(rid='c', **PROPOSAL),
                            _order(rid='e', status=None, doNotPerform='yes'),
                            _order(rid='d', status='stopped')])
@@ -217,10 +199,8 @@ def test_the_sample_notes_ask_nothing_of_the_reader(
     notes = _notes(html.replace('&#39;', "'"))
     assert set(notes) == {'not-to-use', 'not-confirmed', 'only-planned',
                           'past', 'unreadable'}
-    # MUTATION: keep the advice beside a disputed medicine -> red.
-    assert _disagree(html) == [RECORDS_DISAGREE]
     assert not [n for n in notes.values()
-                if {'you', 'check', 'tell'} & set(
+                if {'you', 'your', 'check', 'ask', 'tell'} & set(
                     re.findall(r"[a-z']+", n.lower().replace(
                         "we can't tell", '')))]
 
@@ -306,12 +286,6 @@ def test_populate_marks_the_list_only_for_this_patient(
 
     mine = group(_order(**DO_NOT))
     assert [e['url'] for e in mine['extension']] == [MEDICINES_LEFT_OFF_URL]
-    assert MEDICINE_DISPUTED_URL not in json.dumps(mine)
-    # MUTATION: leave the mark off the row of a disputed medicine -> red.
-    [row] = [i for i in group(_order(code='861007', **DO_NOT))['item']
-             if i['linkId'] == 'medications.item']
-    assert {'url': MEDICINE_DISPUTED_URL,
-            'valueString': RECORDS_DISAGREE} in row['extension']
     assert [i['linkId'] for i in mine['item']].count('medications.item') == 1
     theirs = group(_order(subject={'reference': 'Patient/x'}, **DO_NOT))
     assert 'extension' not in theirs

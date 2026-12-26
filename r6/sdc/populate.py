@@ -46,8 +46,7 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
-from r6.medication_standing import (LISTED, PAST, PAUSED, RECORDS_DISAGREE,
-                                    disputed, standing, status_note)
+from r6.medication_standing import LISTED, PAST, PAUSED, standing, status_note
 from r6.safe_read import (as_dict, as_list, codes, codings, is_number,
                           string_field)
 from r6.sdc.expressions import build_context, evaluate
@@ -169,24 +168,16 @@ def _medication_request_included(resource):
     return standing(resource) in (LISTED, PAUSED)
 
 
-def _disputed_orders(content_resources, subject):
-    """The subject's orders, and the id() of each that another contradicts."""
-    subject_ref = _reference(subject)
-    orders = [r for r in content_resources or []
-              if r.get("resourceType") == "MedicationRequest"
-              and _references_subject(r, "subject", subject_ref)]
-    return orders, disputed(orders, _medication_name, (LISTED, PAUSED))
-
-
 def medicines_left_off(content_resources, subject):
-    """[(standing, name or None, status note, disputed)] for each of the
-    subject's orders that is not a row of the medicine list, in the order
-    given. The caller must say so: a list with a hole in it looks complete
-    (#1300)."""
-    orders, in_dispute = _disputed_orders(content_resources, subject)
-    return [(standing(r), _medication_name(r), status_note(r),
-             id(r) in in_dispute)
-            for r in orders if not _medication_request_included(r)]
+    """[(standing, name or None, status note)] for each of the subject's orders that is
+    not a row of the medicine list, in the order given. The caller must say
+    so: a list with a hole in it looks complete (#1300)."""
+    subject_ref = _reference(subject)
+    return [(standing(r), _medication_name(r), status_note(r))
+            for r in content_resources or []
+            if r.get("resourceType") == "MedicationRequest"
+            and _references_subject(r, "subject", subject_ref)
+            and not _medication_request_included(r)]
 
 
 def _allergy_intolerance_included(resource):
@@ -491,8 +482,6 @@ def _populate_list_group(item, resource_type, subject, context, observations,
         and _references_subject(r, config["subject_field"], subject_ref)
         and config["included"](r)
     ]
-    in_dispute = (_disputed_orders(content_resources, subject)[1]
-                  if resource_type == "MedicationRequest" else ())
 
     return [_row_with_source(
                 {"linkId": item.get("linkId"),
@@ -500,7 +489,7 @@ def _populate_list_group(item, resource_type, subject, context, observations,
                                                  resource_type, config, resource,
                                                  context, observations, issues,
                                                  warned)},
-                resource_type, resource, id(resource) in in_dispute)
+                resource_type, resource)
             for resource in resources]
 
 
@@ -536,12 +525,7 @@ MEDICINE_STATUS_UNCLEAR = (
     "person before you rely on it.")
 
 
-#: On the row of a medicine that another order says not to use.
-MEDICINE_DISPUTED_URL = (
-    "http://healthclaw.io/fhir/StructureDefinition/medicine-records-disagree")
-
-
-def _row_with_source(row, resource_type, resource, in_dispute=False):
+def _row_with_source(row, resource_type, resource):
     rids = [r.get("id") for r in resource.get(_STANDS_FOR, [resource])]
     markers = [{
         "url": POPULATED_ROW_SOURCE_URL,
@@ -551,9 +535,6 @@ def _row_with_source(row, resource_type, resource, in_dispute=False):
             and resource.get("status") not in _ACTIVE_MEDICATION_STATUSES:
         markers.append({"url": MEDICINE_STATUS_UNCLEAR_URL,
                         "valueString": MEDICINE_STATUS_UNCLEAR})
-    if in_dispute:
-        markers.append({"url": MEDICINE_DISPUTED_URL,
-                        "valueString": RECORDS_DISAGREE})
     if markers:
         row["extension"] = markers
     return row
