@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: a medicine the person answers "Not anymore" about is no longer
+  printed under "Current medications". The form lists it under "Medications
+  the patient says they no longer take", and the page says so. The PDF's note
+  about orders left off the list now says the patient was not asked about
+  them, so it is not read as covering those medicines (#1382).
 - Care gaps: a flexible sigmoidoscopy (`45330`) now counts as colorectal
   screening for 5 years, as USPSTF recommends, not for the 10 years of a
   colonoscopy. After that, with nothing newer, the answer is that we can't

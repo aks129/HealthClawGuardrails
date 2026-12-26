@@ -147,6 +147,7 @@ def test_a_dose_that_is_there_is_printed():
     ('medications.item.name', NAME_NOT_SHOWN),
     ('medications.item.dose', DOSE_NOT_SHOWN),
     ('medications-other.item.name', NAME_NOT_SHOWN),
+    ('medications-no-longer-taken.item.name', NAME_NOT_SHOWN),
     ('conditions.item.name', '\u2014'),
     ('allergies.no-known-allergies', '\u2014')])
 @pytest.mark.parametrize('answer', [{}, {'answer': []},

@@ -1036,14 +1036,18 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
                        allergy_rows, allergy_decisions, nka_affirmed,
                        condition_rows, condition_decisions):
     """Assemble the completed QuestionnaireResponse: the shown demographics,
-    only kept meds/allergies/conditions included, and the NKA boolean set
-    ONLY from the explicit attestation.
+    only kept allergies/conditions included, and the NKA boolean set ONLY
+    from the explicit attestation. A medicine answered "yes" is under
+    `medications`, "no" under `medications-no-longer-taken`, and "remove" is
+    left out.
 
     Built item by item from fixed ids (#1170), never by copying a draft
     group: a group copied whole carried any leaf the draft held, including
     one the page never listed, into the answers the person approved. Each
-    item keeps its linkId, its answer and the "from your records" marker,
-    and no text — the PDF prefers an item's own text over the label."""
+    item keeps its answer and the "from your records" marker, and no text —
+    the PDF prefers an item's own text over the label. It keeps its linkId
+    too, except a medicine answered "no": _no_longer_taken gives that row the
+    ids of its own section, and delivery refuses the form without them."""
     from r6.actions.models import _utcnow
 
     items = []
@@ -1058,7 +1062,7 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
     allergy_rows = [_fixed_row(row) for row in allergy_rows]
     condition_rows = [_fixed_row(row) for row in condition_rows]
     kept_meds = [row for row, decision in zip(med_rows, med_decisions)
-                 if decision != 'remove']
+                 if decision == 'yes']
     meds_group = {'linkId': 'medications', 'item': list(kept_meds)}
     items.append(meds_group)
     left_off = [ext for group in draft_qr.get('item', [])
@@ -1067,6 +1071,15 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
                 if ext.get('url') == MEDICINES_LEFT_OFF_URL]
     if left_off:
         meds_group['extension'] = left_off
+
+    # Not under "Current medications", and not left out (#1382). Held by
+    # tests/actions/test_intake_no_longer_taken.py::
+    # test_not_anymore_is_listed_apart_and_not_as_current.
+    no_longer_taken = [_no_longer_taken(row) for row, decision
+                       in zip(med_rows, med_decisions) if decision == 'no']
+    if no_longer_taken:
+        items.append({'linkId': 'medications-no-longer-taken',
+                      'item': no_longer_taken})
 
     kept_allergies = [row for row, decision in zip(allergy_rows,
                                                    allergy_decisions)
@@ -1101,6 +1114,16 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
         qr['subject'] = {'reference': 'Patient/%s' % subject['id']}
         qr['source'] = {'reference': 'Patient/%s' % subject['id']}
     return qr
+
+
+def _no_longer_taken(row):
+    """A medicine row under the ids of the "no longer take" section, by name
+    only. Redaction removes the directions, so the dose is always blank, and
+    asking the clinic about the dose of a medicine the person stopped adds
+    nothing."""
+    return dict(row, linkId='medications-no-longer-taken.item', item=[
+        dict(leaf, linkId='medications-no-longer-taken.item.name')
+        for leaf in row['item'] if leaf['linkId'] == 'medications.item.name'])
 
 
 def _source_marker(item):

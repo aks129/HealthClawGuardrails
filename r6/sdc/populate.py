@@ -50,6 +50,7 @@ from r6.medication_standing import LISTED, PAST, PAUSED, standing, status_note
 from r6.safe_read import (as_dict, as_list, codes, codings, is_number,
                           string_field)
 from r6.sdc.expressions import build_context, evaluate
+from r6.sdc.intake import ANSWERED_IN_REVIEW_URL
 from r6.terminology import canonical_system, is_encounter_concept
 from r6.condition_names import join_same_name
 
@@ -385,6 +386,9 @@ def _populate_item(item, subject, context, observations, issues,
     item_type = item.get("type")
 
     if item_type == "group":
+        if any(as_dict(ext).get("url") == ANSWERED_IN_REVIEW_URL
+               for ext in as_list(item.get("extension"))):
+            return []
         list_resource_type = _list_group_resource_type(item)
         if item.get("repeats") and list_resource_type:
             return _populate_list_group(item, list_resource_type, subject,
