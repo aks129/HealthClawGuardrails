@@ -46,10 +46,10 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
-from r6.condition_names import join_same_name
 from r6.safe_read import as_dict, as_list
 from r6.sdc.expressions import build_context, evaluate
 from r6.terminology import canonical_system, is_encounter_concept
+from r6.condition_names import join_same_name
 
 #: Why attempted-but-unresolved leaves report, said ONCE PER RESPONSE. ONE
 #: sentence for both causes, because the server does not tell the two apart
