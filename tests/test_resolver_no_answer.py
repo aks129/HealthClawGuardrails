@@ -83,7 +83,8 @@ def test_every_system_has_a_shape_and_a_service():
 
 
 def test_the_services_are_the_ones_curatr_asks(monkeypatch):
-    """MUTATION: send LOINC to the ICD-10 service in curatr -> red."""
+    """For RxNorm the resolver itself asks r6/rxnav.py, not curatr; both
+    ask RxNav. MUTATION: send LOINC to the ICD-10 service in curatr -> red."""
     methods = {"NLM Clinical Tables": "_validate_icd10_nlm",
                "tx.fhir.org": "_validate_tx_fhir", "RxNav": "_validate_rxnorm"}
     for name in methods.values():

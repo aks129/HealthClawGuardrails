@@ -117,7 +117,8 @@ _SERVICES = {
 # A failure is not an answer and is not cached, so without a pause every read
 # during an outage would wait for its timeout. The service is paused for
 # a minute. The code that failed waits longer, so that one code a service
-# never answers for cannot keep that service paused.
+# never answers for cannot keep that service paused. About ten such codes
+# still could: each pauses it for one minute in ten.
 PAUSE_SECONDS = 60.0
 CODE_PAUSE_SECONDS = 600.0
 _PAUSED_UNTIL: dict[str | tuple[str, str], float] = {}
@@ -261,13 +262,13 @@ def resolve(system: str, code: str) -> str | None:
         # the error can quote the URL. Each process logs its own pauses.
         logger.info("terminology lookup failed (system %s, %s); %s is "
                     "paused for %d seconds", system, type(exc).__name__,
-                    _SERVICES[system], PAUSE_SECONDS)
+                    _SERVICES[system], int(PAUSE_SECONDS))
         now = time.monotonic()
-        for what, until in list(_PAUSED_UNTIL.items()):
-            if until <= now:
-                _PAUSED_UNTIL.pop(what, None)
-        _PAUSED_UNTIL[_SERVICES[system]] = now + PAUSE_SECONDS
-        _PAUSED_UNTIL[key] = now + CODE_PAUSE_SECONDS
+        with _CACHE_LOCK:
+            for what in [w for w, t in _PAUSED_UNTIL.items() if t <= now]:
+                del _PAUSED_UNTIL[what]
+            _PAUSED_UNTIL[_SERVICES[system]] = now + PAUSE_SECONDS
+            _PAUSED_UNTIL[key] = now + CODE_PAUSE_SECONDS
         return None
 
     with _CACHE_LOCK:

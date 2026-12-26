@@ -640,7 +640,10 @@ class CuratrEngine:
     # ------------------------------------------------------------------ #
 
     def _lookup_code(self, system: str, code: str) -> Optional[dict]:
-        """Route to the right terminology API for the given system."""
+        """Route to the right terminology API for the given system.
+
+        Sends `code` as it is. r6/terminology_resolver.py checks the shape
+        first; the quality scan in `evaluate` does not (#1380)."""
         if system in (
             "http://hl7.org/fhir/sid/icd-10-cm",
             "http://hl7.org/fhir/sid/icd-10",
