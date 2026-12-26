@@ -799,10 +799,14 @@ def search_resources(resource_type):
         # Our own self link, from the parameters forwarded; never the
         # upstream's links, which point around redaction and audit (#954).
         self_link = search_self_link(request.host_url, resource_type, params)
+        # A total counts matches, so not a warning or an included record. The
+        # Telegram bot refuses to save a reading when it is over 1.
+        matches = sum(e['resource'].get('resourceType') == resource_type
+                      for e in entries)
         result = {
             'resourceType': 'Bundle',
             'type': 'searchset',
-            'total': upstream_total(bundle.get('total'), len(entries)),
+            'total': upstream_total(bundle.get('total'), matches),
             'link': [{'relation': 'self', 'url': self_link}],
             'entry': entries + warning_entries,
             '_source': 'upstream',
