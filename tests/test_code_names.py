@@ -106,13 +106,16 @@ def test_the_file_agrees_with_what_rxnav_answered():
     ("754509", "aprepitant pack"),                     # branded parts only
     ("846101", "doxycycline / salicylic acid pack")])  # branded and generic
 def test_a_pack_with_branded_parts_names_every_ingredient(code, name):
-    """MUTATION: have the build script skip the branded parts -> red."""
+    """MUTATION: have the build script keep the RxNorm name of a brand
+    -> red."""
     assert code_names.name_of(RXNORM, code) == name
 
 
-def _release(tmp_path, without=(), unlinked=(), also=()):
+def _release(tmp_path, without=(), unlinked=(), also=(), others=(),
+             readme="Readme_Full_Prescribe_12072026.txt"):
     """A made-up RxNorm release: a pack (1) of a plain medicine (2) and a
-    brand (3), whose component (5) is also there under the brand name (6)."""
+    brand (3), whose component (5) is also there under the brand name (6).
+    `others` are the (code, term type, name) of another source."""
     concepts = {"1": "GPCK", "2": "SCD", "3": "SBD", "4": "SCDC", "5": "SCDC",
                 "6": "SBDC", "7": "IN", "8": "IN"}
     links = [("1", "contains", "2"), ("1", "contains", "3"),
@@ -124,11 +127,13 @@ def _release(tmp_path, without=(), unlinked=(), also=()):
         return "|".join(fields.get(n, "") for n in range(18)) + "|\n"
     path = tmp_path / "rx.zip"
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr("Readme_Full_Prescribe_12072026.txt", "")
+        z.writestr(readme, "")
         z.writestr("rrf/RXNCONSO.RRF", "".join(
             _row({0: c, 11: "RXNORM", 12: tty, 14: f"Name{c}",
                   16: "O" if c in without else "N"})
-            for c, tty in concepts.items()))
+            for c, tty in concepts.items()) + "".join(
+            _row({0: c, 11: "MTHSPL", 12: tty, 14: name, 16: "N"})
+            for c, tty, name in others))
         z.writestr("rrf/RXNREL.RRF", "".join(
             _row({4: a, 7: rela, 0: b, 10: "RXNORM"})
             for a, rela, b in links if (a, b) not in unlinked))
@@ -161,6 +166,57 @@ def test_the_build_stops_when_a_branded_component_has_no_plain_one(tmp_path):
                     also=[("3", "consists_of", "4")])
     with pytest.raises(SystemExit, match="would leave one out"):
         build_code_names.rxnorm(path)
+
+
+def test_the_build_uses_only_names_that_nlm_created(tmp_path):
+    """The licence basis in THIRD_PARTY_NOTICES.md rests on this. The other
+    source names a code we have (2, 7) and one we do not (9).
+    MUTATION: drop the check of the source -> red."""
+    path = _release(tmp_path, others=[
+        ("2", "SCD", "Foreign"), ("7", "IN", "Foreign"),
+        ("9", "IN", "Foreign")])
+    _version, names = build_code_names.rxnorm(path)
+    assert (names["1"], names["2"], names["7"]) == (
+        "name7 / name8 pack", "Name2", "Name7")
+    assert "9" not in names
+    assert not [n for n in names.values() if "foreign" in n.lower()]
+
+
+def test_the_build_refuses_another_release_of_rxnorm(tmp_path):
+    """The full release needs a licence.
+    MUTATION: accept a zip without a Prescribe_ file -> red."""
+    path = _release(tmp_path, readme="Readme_Full_12072026.txt")
+    with pytest.raises(SystemExit, match="not the Current Prescribable"):
+        build_code_names.rxnorm(path)
+
+
+def test_a_build_that_stops_leaves_the_old_file(tmp_path, monkeypatch):
+    """MUTATION: write to the shipped file itself -> red."""
+    folder = tmp_path / "data"
+    folder.mkdir()
+    monkeypatch.setattr(code_names, "PATH", folder / "names.sqlite3")
+    code_names.PATH.write_bytes(b"the old file")
+    icd, cvx = tmp_path / "icd.zip", tmp_path / "CVX.txt"
+    with zipfile.ZipFile(icd, "w") as z:
+        z.writestr("icd10cm-order-2027.txt",
+                   "00001 X000    1 " + "Short".ljust(61) + "Made-up name\n")
+    cvx.write_text("01|made-up vaccine|||||2026/09/10\n")
+    with pytest.raises(SystemExit, match="would leave one out"):
+        build_code_names.main(icd, _release(tmp_path, without="5"), cvx)
+    assert code_names.PATH.read_bytes() == b"the old file"
+    assert list(folder.iterdir()) == [code_names.PATH]
+    # The same downloads without the gap do replace it.
+    build_code_names.main(icd, _release(tmp_path), cvx)
+    assert code_names.name_of(RXNORM, "1") == "name7 / name8 pack"
+    assert code_names.name_of(ICD10, "X00.0") == "Made-up name"
+    assert list(folder.iterdir()) == [code_names.PATH]
+
+
+def test_the_build_reads_the_term_types_that_the_rule_names():
+    """MUTATION: leave a term type out of the build script -> red."""
+    assert build_code_names._NAMED == (
+        rxnav._INGREDIENT_LEVEL | rxnav._COMPONENT_LEVEL | rxnav._PACKS
+        | {"SCD", "SBD"})
 
 
 def _all(sql):
