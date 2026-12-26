@@ -1060,13 +1060,13 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
     kept_meds = [row for row, decision in zip(med_rows, med_decisions)
                  if decision != 'remove']
     meds_group = {'linkId': 'medications', 'item': list(kept_meds)}
+    items.append(meds_group)
     left_off = [ext for group in draft_qr.get('item', [])
                 if group.get('linkId') == 'medications'
                 for ext in group.get('extension') or []
                 if ext.get('url') == MEDICINES_LEFT_OFF_URL]
     if left_off:
         meds_group['extension'] = left_off
-    items.append(meds_group)
 
     kept_allergies = [row for row, decision in zip(allergy_rows,
                                                    allergy_decisions)
