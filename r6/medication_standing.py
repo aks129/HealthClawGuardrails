@@ -32,10 +32,11 @@ NOT_CONFIRMED = "not-confirmed"
 _TELL = " Tell the clinic if you take it."
 _CHECK = " Check with a pharmacist or doctor."
 #: Always the same: no page compares the two lists. The heading and this
-#: sentence stay together, however far off the other entry is.
-_ALSO_LISTED = (" If this medicine is also listed elsewhere on this page, your "
-                "records don't agree. Ask a pharmacist or doctor before you "
-                "take it or stop it.")
+#: sentence stay together, however far off the other entry is. "As one to
+#: take": two orders not to use a medicine do agree.
+_ALSO_LISTED = (" If this medicine is also listed on this page as one to "
+                "take, your records don't agree. Ask a pharmacist or doctor "
+                "before you take it or stop it.")
 #: What a page says of an order it does not list as current: a heading, a
 #: sentence, and one more for the person whose records they are. In the order
 #: they are shown. PAST and PAUSED have none.

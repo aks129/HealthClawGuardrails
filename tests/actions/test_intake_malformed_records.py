@@ -110,16 +110,24 @@ def test_a_medicine_with_an_unreadable_status_is_asked_about(
     assert ('name="med-1"' in html) is listed
 
 
-@pytest.mark.parametrize('status,marked', [
-    (['stopped'], True), ({'code': 'cancelled'}, True), (5, True),
-    (None, True), ('unknown', True), ('not-a-status', True),
-    ('active', False), ('on-hold', False)])
+@pytest.mark.parametrize('fields,marked', [
+    *(({'status': status}, True) for status in (
+        ['stopped'], {'code': 'cancelled'}, 5, None, 'unknown',
+        'not-a-status')),
+    *(({'intent': intent}, True) for intent in (
+        None, 'nonsense', 5, ['order'], {'code': 'order'})),
+    ({}, False), ({'status': 'on-hold'}, False),
+    *(({'intent': intent}, False) for intent in (
+        'original-order', 'reflex-order', 'filler-order', 'instance-order')),
+    ({'intent': 'plan', 'reportedBoolean': True}, False)])
 def test_populate_says_which_medicine_may_not_be_current(
-        app, client, tenant_id, tenant_headers, status, marked):
+        app, client, tenant_id, tenant_headers, fields, marked):
     """$populate asks nobody "Still taking?", and its answer reaches a model
     under "Current medications". MUTATION: leave the mark out -> red.
-    MUTATION: mark every medicine -> red."""
-    _seed(app, tenant_id, [PATIENT, dict(MED_A, status=status)])
+    MUTATION: mark every medicine -> red.
+    MUTATION: read the status alone -> red."""
+    _seed(app, tenant_id, [PATIENT, dict(
+        MED_A, **{'status': 'active', 'intent': 'order', **fields})])
     r = client.post(
         '/r6/fhir/Questionnaire/$populate', headers=tenant_headers,
         json={'resourceType': 'Parameters', 'parameter': [

@@ -41,8 +41,8 @@ NONE_FOUND = 'No medications found in your records.'
 DO_NOT = {'doNotPerform': True}
 PROPOSAL = {'intent': 'proposal'}
 PLAN = {'intent': 'plan'}
-ALSO_LISTED = (' If this medicine is also listed elsewhere on this page, your '
-               "records don't agree. Ask a pharmacist or doctor before "
+ALSO_LISTED = (' If this medicine is also listed on this page as one to take, '
+               "your records don't agree. Ask a pharmacist or doctor before "
                'you take it or stop it.')
 #: fields of the order -> (data-left-off, heading, a phrase of its sentence)
 LEFT_OFF = [

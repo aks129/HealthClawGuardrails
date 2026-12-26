@@ -151,6 +151,9 @@ def _condition_name(resource):
 #: Not a set: a stored status can be a value that a set cannot hold.
 #: An order with another status is listed with MEDICINE_STATUS_UNCLEAR.
 _ACTIVE_MEDICATION_STATUSES = ("active", "on-hold")
+#: The same for the intent. A plan is listed only when marked as reported.
+_LISTED_INTENTS = ("order", "original-order", "reflex-order", "filler-order",
+                   "instance-order", "plan")
 _EXCLUDED_VERIFICATION_STATUSES = {"entered-in-error", "refuted"}
 _ACTIVE_CONDITION_CLINICAL_STATUSES = {"active", "recurrence", "relapse"}
 _CONFIRMED_CONDITION_VERIFICATION_STATUSES = {"confirmed", "provisional", "differential"}
@@ -515,7 +518,8 @@ POPULATED_ROW_SOURCE_URL = (
 MEDICINES_LEFT_OFF_URL = (
     "http://healthclaw.io/fhir/StructureDefinition/medicines-left-off")
 
-#: On the row of a medicine whose status is not one that says it is current.
+#: On the row of a medicine whose status or intent does not say whether it is
+#: current: missing, malformed or not recognised.
 #: The review page asks the person about every row; $populate has nobody to
 #: ask, and the row stands under "Current medications".
 MEDICINE_STATUS_UNCLEAR_URL = (
@@ -532,7 +536,8 @@ def _row_with_source(row, resource_type, resource):
         "valueReference": {"reference": "%s/%s" % (resource_type, rid)},
     } for rid in rids if isinstance(rid, str) and rid]
     if resource_type == "MedicationRequest" \
-            and resource.get("status") not in _ACTIVE_MEDICATION_STATUSES:
+            and (resource.get("status") not in _ACTIVE_MEDICATION_STATUSES
+                 or resource.get("intent") not in _LISTED_INTENTS):
         markers.append({"url": MEDICINE_STATUS_UNCLEAR_URL,
                         "valueString": MEDICINE_STATUS_UNCLEAR})
     if markers:

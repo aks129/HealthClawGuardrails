@@ -17,7 +17,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   field reads as absent and the record is still listed. A medicine whose
   status cannot be read is listed too, so the person is asked about it, unless
   the order may be one not to use it, and `$populate` says on its row that it
-  may not be current. `$populate` reads stored patient references and
+  may not be current. It says the same when the intent is missing or not
+  recognised. `$populate` reads stored patient references and
   readings the same way, and a reading whose value is not of the type it
   claims gives no answer (#1373, #1300, #1307).
 - `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
