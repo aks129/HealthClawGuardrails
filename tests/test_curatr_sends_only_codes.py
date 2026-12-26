@@ -85,8 +85,10 @@ def test_lookup_code_itself_sends_no_free_text(sent, system, code):
     ICD10CM, "urn:oid:2.16.840.1.113883.6.90", ICD10, RXNORM, SNOMED, LOINC])
 def test_the_name_lookup_sends_no_free_text_either(
         sent, monkeypatch, system):
-    """`resolve` checks, and `_lookup_code` does again.
-    MUTATION: drop the check in both -> red."""
+    """`resolve` checks first, and the client it asks checks again.
+    MUTATION: drop the check in `resolve` -> red for ICD-10: text that
+    `_lookup_code` refuses then pauses the service for the code after it.
+    MUTATION: drop it in `_lookup_code` too -> red for LOINC as well."""
     monkeypatch.setenv(terminology_resolver.ENABLED_ENV, "true")
     terminology_resolver.reset_cache()
     try:
