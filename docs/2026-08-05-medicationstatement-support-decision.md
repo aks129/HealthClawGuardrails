@@ -128,6 +128,7 @@ orders in `medications` and never merged with them. The section is sent only
 when the caller asks (`?include=medication-statements`), so older clients see
 no change. R4 statuses and the R5/R6 shape (`recorded` with `adherence`,
 `medication.concept`) are both read. Stopped ones, and ones whose
-`effectivePeriod.end` has passed, are left out. The intake form,
+`effectivePeriod.end` has passed, are left out. One whose status is unknown
+or unreadable is listed and says so, as an order is. The intake form,
 `medication_names` and the greeting count are still on `MedicationRequest`
 only.
