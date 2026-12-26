@@ -2,7 +2,8 @@
 
 Converts FHIR R4 resource lists into a structured BriefResult. Each field
 carries a source citation (resourceType + id) so the UI can link back to the
-exact record that produced the claim.
+exact record that produced the claim. One row stands for several records and
+cites none: the count of conditions we cannot name (`count_unnamed`).
 
 Design rules (enforced by tests):
 1. Unknown is never absent. Empty input lists produce empty section lists,
@@ -12,6 +13,8 @@ Design rules (enforced by tests):
    when the screening review actually produced one.
 2. No inference. Every output field projects a literal value from the record.
    The engine never derives a clinical conclusion the record doesn't state.
+   Two rows state a plain fact about the records instead: that count, and
+   that a planned visit's date is before the `today` the caller passes.
 3. Read-only. The engine has no write path. It never modifies the input dicts.
 """
 
@@ -21,7 +24,7 @@ from dataclasses import dataclass, field
 
 from r6 import terminology
 from r6.labs.interpret import LOINC_RANGES
-from r6.safe_read import as_dict, codes, is_number
+from r6.safe_read import as_dict, as_list, codes, is_number
 from r6.voice import PATIENT, SAMPLE
 
 
@@ -30,7 +33,8 @@ class BriefField:
     label: str        # patient-facing label ("Hypertension")
     value: str        # patient-facing value ("Active since 2021-03")
     source_type: str  # FHIR resourceType ("Condition")
-    source_id: str    # FHIR resource.id — used to build the "View source" link
+    source_id: str    # FHIR resource.id for the "View source" link; "" when
+                      # the row stands for more than one record
 
 
 # The care-gaps section has three states, not two: gaps found, no gaps found,
@@ -644,6 +648,117 @@ def build_labs(observations: list[dict],
     return out
 
 
+#: The same measurement under more than one LOINC code, by one name each: a
+#: portal sends a height in inches and again in centimetres (#1364). FHIR's
+#: vital-signs profiles, with the measured and stated height and weight. This
+#: only groups; the names are in r6/terminology.py.
+_VITAL_KIND = {
+    "85354-9": "blood pressure", "55284-4": "blood pressure",
+    _SYSTOLIC: "systolic", _DIASTOLIC: "diastolic",
+    "8867-4": "heart rate", "9279-1": "breathing", "8310-5": "temperature",
+    "2708-6": "oxygen", "59408-5": "oxygen",
+    "8302-2": "height", "3137-7": "height", "8301-4": "height",
+    "29463-7": "weight", "3141-9": "weight", "3142-7": "weight",
+    "39156-5": "bmi", "9843-4": "head",
+}
+#: FHIR's observation categories that are neither a lab nor a vital sign.
+_OTHER_CATEGORIES = {"activity", "exam", "imaging", "procedure",
+                     "social-history", "survey", "therapy"}
+
+
+def _result_group(obs: dict) -> str:
+    """"lab", "vital" or "other", by category, then by code. One that says
+    nothing we know may be a lab, so it is listed as one."""
+    said = {code for concept in as_list(obs.get("category"))
+            for code in codes(concept)}
+    if "laboratory" in said:
+        return "lab"
+    if "vital-signs" in said or _VITAL_KIND.keys() & set(
+            codes(obs.get("code"))):
+        return "vital"
+    return "other" if said & _OTHER_CATEGORIES else "lab"
+
+
+def _vital_kind(obs: dict):
+    """What a vital sign measures. A code we do not know is its own kind;
+    readings with no code at all share one, so they cannot fill the list."""
+    said = codes(obs.get("code"))
+    return next((_VITAL_KIND[c] for c in said if c in _VITAL_KIND),
+                frozenset(said))
+
+
+def _latest_vitals(vitals: list[dict]) -> list[dict]:
+    """One reading of each vital sign: the last day's, and on that day one
+    whose number and name we can show, then the latest."""
+    def rank(obs: dict) -> tuple:
+        when = (obs.get("effectiveDateTime")
+                or as_dict(obs.get("effectivePeriod")).get("start")
+                or obs.get("issued"))
+        when = when if isinstance(when, str) else ""
+        return (when[:10], _obs_value(obs) != RESULT_ON_FILE,
+                _code_text(obs, terminology.lab_label) != UNLABELLED, when)
+
+    latest: dict = {}
+    for obs in vitals:
+        if not _obs_value(obs):
+            continue
+        kind = _vital_kind(obs)
+        if kind not in latest or rank(obs) > rank(latest[kind]):
+            latest[kind] = obs
+    return list(latest.values())
+
+
+def build_results(observations: list[dict],
+                  voice: str = PATIENT) -> list[BriefField]:
+    """The labs section: laboratory results, then the latest of each vital
+    sign, then anything else (a survey, smoking status) in the places the
+    labs left free. Listed together by date, a visit's vitals took every
+    place and no laboratory result was shown (#1364)."""
+    groups: dict[str, list[dict]] = {"lab": [], "vital": [], "other": []}
+    for obs in observations:
+        groups[_result_group(obs)].append(obs)
+    labs = build_labs(groups["lab"], voice)
+    free = max(0, _MAX_LABS - len(labs))
+    return (labs + build_labs(_latest_vitals(groups["vital"]), voice)
+            + build_labs(groups["other"], voice)[:free])
+
+
+def count_unnamed(problems: list[BriefField]) -> list[BriefField]:
+    """The problem list with the conditions we cannot name as one last row
+    that says how many. Row after row of the same sentence hid the ones with
+    a name (#1364). A row for several records cites none of them."""
+    unnamed = [f for f in problems if f.label == UNLABELLED]
+    if not unnamed:
+        return problems
+    one = len(unnamed) == 1
+    return [f for f in problems if f.label != UNLABELLED] + [BriefField(
+        label=f"{len(unnamed)} condition{'' if one else 's'} we can't name",
+        value=("On record, but the name isn't shown here." if one else
+               "On record, but the names aren't shown here."),
+        source_type="Condition",
+        source_id=unnamed[0].source_id if one else "")]
+
+
+#: A visit the record still calls planned, for a day that has passed. It may
+#: have taken place or been missed: the record says neither (#1364).
+PLANNED_DAY_PASSED = ("Planned. That date has passed, and this record doesn't "
+                      "say if the visit took place.")
+
+
+def _planned_day_passed(enc: dict, today: str) -> bool:
+    """Every day the record gives for a planned visit is before `today`, each
+    compared at its own precision: "2026" has not passed during 2026. The
+    planned dates are R5 names; a feed that sends them is read all the same."""
+    if enc.get("status") != "planned":
+        return False
+    period = as_dict(enc.get("period"))
+    days = [d[:10] for d in (
+        period.get("start"), period.get("end"),
+        enc.get("plannedStartDate"), enc.get("plannedEndDate"))
+        if _date_display(d)]
+    return bool(days) and all(d < today[:len(d)] for d in days)
+
+
 def build_lab_trends(trend_lines: list[dict]) -> list[BriefField]:
     """Trend sentences from r6/labs/trend.py, one field each.
 
@@ -740,8 +855,9 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
     return CareGapsSection(fields=out, status=CARE_GAPS_OK, reason="")
 
 
-def build_visits(encounters: list[dict]) -> list[BriefField]:
-    """Recent and upcoming encounters from Encounter resources."""
+def build_visits(encounters: list[dict], today: str = "") -> list[BriefField]:
+    """Recent and upcoming encounters from Encounter resources. `today` is
+    an ISO day; without it no planned visit is said to be past."""
 
     def _sort_key(enc: dict) -> str:
         period = enc.get("period", {})
@@ -754,7 +870,8 @@ def build_visits(encounters: list[dict]) -> list[BriefField]:
         status = enc.get("status", "")
         out.append(BriefField(
             label=label,
-            value=status.capitalize() if status else "Scheduled",
+            value=(PLANNED_DAY_PASSED if _planned_day_passed(enc, today)
+                   else status.capitalize() if status else "Scheduled"),
             source_type="Encounter",
             source_id=enc.get("id", ""),
         ))
@@ -773,6 +890,7 @@ def generate_brief(
     care_gap_result: dict,
     lab_trends: list[dict] | None = None,
     voice: str = PATIENT,
+    today: str = "",
 ) -> BriefResult:
     """Generate a structured appointment brief from FHIR resource lists.
 
@@ -784,12 +902,12 @@ def generate_brief(
     """
     gaps = build_care_gaps(care_gap_result)
     return BriefResult(
-        problems=build_problems(conditions),
+        problems=count_unnamed(build_problems(conditions)),
         medications=build_medications(medication_requests),
-        labs=build_labs(observations, voice),
+        labs=build_results(observations, voice),
         lab_trends=build_lab_trends(lab_trends or []),
         care_gaps=gaps.fields,
-        visits=build_visits(encounters),
+        visits=build_visits(encounters, today),
         care_gaps_status=gaps.status,
         care_gaps_reason=gaps.reason,
         care_gaps_cause=gaps.cause,
