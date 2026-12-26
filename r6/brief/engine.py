@@ -24,7 +24,8 @@ from dataclasses import dataclass, field
 
 from r6 import terminology
 from r6.labs.interpret import LOINC_RANGES
-from r6.medication_standing import LISTED, PAST, PAUSED, WORDS, standing
+from r6.medication_standing import (LISTED, PAST, PAUSED, WORDS, standing,
+                                    status_note)
 from r6.safe_read import as_dict, as_list, codes, codings, is_number
 from r6.voice import PATIENT, SAMPLE
 
@@ -124,9 +125,6 @@ MEDICINE_NOT_STATED = ("This record doesn't say if this is a current "
                        "medicine.")
 #: Added to either of those two for the person whose records they are.
 CHECK_WITH = " Check with a pharmacist or doctor."
-#: Added to an order that is set apart when its status is not "active".
-ORDER_ON_HOLD = " The record says the order is on hold."
-ORDER_MAY_HAVE_ENDED = " We can't tell if the order still applies."
 #: A result with a number in a unit the brief does not recognise. The
 #: number is not shown (R884-1: only an allowlisted unit is ever paired with
 #: one), but the row stays, so a clinician knows the test was done (#1038
@@ -617,10 +615,8 @@ def build_medications(medication_requests: list[dict],
             rows = current
         else:
             heading, value, tell = WORDS[why]
-            if status == "on-hold":
-                value += ORDER_ON_HOLD
-            elif status != "active":
-                value += ORDER_MAY_HAVE_ENDED
+            note = status_note(m)
+            value += " " + note if note else ""
             value += "" if voice == SAMPLE else tell
             if name == MEDICINE_UNNAMED:
                 name = "a medicine we can't name"

@@ -37,8 +37,8 @@ APART = [
     ({'doNotPerform': True, 'intent': 'plan', 'reportedBoolean': True},
      'Do not take: Penicillin', NOT_TO_USE),
     ({'doNotPerform': 'yes'}, "We can't tell: Penicillin",
-     "We couldn't read if this is an order to use the medicine or an order "
-     'not to use it. Check with a pharmacist or doctor.'),
+     "We couldn't read whether this is an order to use the medicine or an "
+     'order not to use it. Check with a pharmacist or doctor.'),
     ({'intent': 'proposal'}, 'Only planned: Penicillin',
      'This was suggested, not prescribed.' + TELL),
     ({'intent': 'option'}, 'Only planned: Penicillin',
