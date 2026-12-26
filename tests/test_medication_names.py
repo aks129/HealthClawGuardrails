@@ -90,6 +90,18 @@ def test_a_medication_that_gives_no_name_never_lends_its_text(
     assert _name(app, tenant_id, _order()) is None
 
 
+@pytest.mark.parametrize("contained,name", [
+    ([_medication()], "Lisinopril 10 mg"),
+    ([None, "x", _medication(id="m2"), _medication()], "Lisinopril 10 mg"),
+    ([_medication(status="entered-in-error")], None),
+    ([dict(_medication(), resourceType="Substance")], None),
+    ([_medication(id=None)], None), ({"a": 1}, None), (None, None)])
+def test_a_medication_inside_the_record_names_it(
+        app, tenant_id, contained, name):
+    order = _order("#m1", contained=contained)
+    assert _name(app, tenant_id, order) == name
+
+
 def test_a_name_on_the_record_itself_wins(app, tenant_id):
     _store(app, tenant_id, _medication())
     order = _order(medicationCodeableConcept={
@@ -97,7 +109,16 @@ def test_a_name_on_the_record_itself_wins(app, tenant_id):
     assert _name(app, tenant_id, order) == "Metformin"
 
 
+def test_an_absence_on_the_record_itself_is_not_replaced(app, tenant_id):
+    """The record says something about its medicine, so it is left alone."""
+    _store(app, tenant_id, _medication())
+    order = _order(medicationCodeableConcept={"coding": [
+        {"system": "http://snomed.info/sct", "code": "409137002"}]})
+    assert _name(app, tenant_id, order).startswith("Recorded entry:")
+
+
 def test_only_a_live_medication_in_the_same_tenant_is_read(app, tenant_id):
+    """MUTATION: drop the tenant_id filter, or the is_deleted one -> red."""
     _store(app, "another-tenant", _medication())
     assert _name(app, tenant_id, _order()) is None
     _store(app, tenant_id, _medication(), deleted=True)
@@ -114,6 +135,8 @@ def test_the_records_passed_in_are_not_changed(app, tenant_id):
 
 
 def test_a_reference_is_read_only_as_the_type_asked_for():
+    """MUTATION: drop the type check in safe_read.referenced_id -> red. It is
+    what keeps another record's id from being read as the patient's (#1312)."""
     assert referenced_id("Medication/m1", "Medication") == "m1"
     assert referenced_id("https://h/fhir/Medication/m1", "Patient") is None
     assert referenced_patient_id("Medication/m1") is None
@@ -141,6 +164,7 @@ def test_the_visit_brief_names_it(app, client, tenant_id, tenant_headers,
 @pytest.mark.parametrize("stored", [True, False])
 def test_the_intake_review_names_it(app, client, tenant_id, tenant_headers,
                                     auth_headers, stored):
+    """MUTATION: drop the call in review._gather_content -> red."""
     _store(app, tenant_id, _PATIENT, _order(),
            *([_medication()] if stored else []))
     proposed = client.post("/r6/actions/propose", headers=propose_headers(
