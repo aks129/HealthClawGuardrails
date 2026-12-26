@@ -68,12 +68,15 @@ def today_everywhere(now: datetime | None = None) -> str:
 
 
 def _field_to_dict(f: BriefField) -> dict:
-    return {
+    out = {
         "label": f.label,
         "value": f.value,
         "sourceType": f.source_type,
         "sourceId": f.source_id,
     }
+    if f.source_ids:
+        out["sourceIds"] = f.source_ids
+    return out
 
 
 def _brief_to_extension(result: BriefResult) -> list[dict]:

@@ -46,10 +46,12 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
+from r6.medication_standing import LISTED, PAST, PAUSED, standing, status_note
 from r6.safe_read import (as_dict, as_list, codes, codings, is_number,
                           string_field)
 from r6.sdc.expressions import build_context, evaluate
 from r6.terminology import canonical_system, is_encounter_concept
+from r6.condition_names import join_same_name
 
 #: Why attempted-but-unresolved leaves report, said ONCE PER RESPONSE. ONE
 #: sentence for both causes, because the server does not tell the two apart
@@ -148,7 +150,11 @@ def _condition_name(resource):
 
 
 #: Not a set: a stored status can be a value that a set cannot hold.
+#: An order with another status is listed with MEDICINE_STATUS_UNCLEAR.
 _ACTIVE_MEDICATION_STATUSES = ("active", "on-hold")
+#: The same for the intent. A plan is listed only when marked as reported.
+_LISTED_INTENTS = ("order", "original-order", "reflex-order", "filler-order",
+                   "instance-order", "plan")
 _EXCLUDED_VERIFICATION_STATUSES = {"entered-in-error", "refuted"}
 _ACTIVE_CONDITION_CLINICAL_STATUSES = {"active", "recurrence", "relapse"}
 _CONFIRMED_CONDITION_VERIFICATION_STATUSES = {"confirmed", "provisional", "differential"}
@@ -159,16 +165,23 @@ def _status_codes(resource, field):
 
 
 def _medication_request_included(resource):
-    """A status we cannot read is listed, since leaving it off would say
-    nothing. The review asks "Still taking?" of each row; a caller of
-    $populate is told on the row (MEDICINE_STATUS_UNCLEAR_URL). Not listed
-    when the order may be one NOT to use the medicine. A missing status, and
-    `doNotPerform` on an order we can read, are #1300."""
-    status = resource.get("status")
-    if status is None or isinstance(status, str):
-        return status in _ACTIVE_MEDICATION_STATUSES
-    return resource.get("doNotPerform") is None \
-        or resource["doNotPerform"] is False
+    """An order on hold, or whose status is missing or unreadable, is listed
+    (r6/medication_standing.py), since leaving it off would say nothing. The
+    review asks "Still taking?" of each row; a caller of $populate is told on
+    the row (MEDICINE_STATUS_UNCLEAR_URL)."""
+    return standing(resource) in (LISTED, PAUSED)
+
+
+def medicines_left_off(content_resources, subject):
+    """[(standing, name or None, status note)] for each of the subject's orders that is
+    not a row of the medicine list, in the order given. The caller must say
+    so: a list with a hole in it looks complete (#1300)."""
+    subject_ref = _reference(subject)
+    return [(standing(r), _medication_name(r), status_note(r))
+            for r in content_resources or []
+            if r.get("resourceType") == "MedicationRequest"
+            and _references_subject(r, "subject", subject_ref)
+            and not _medication_request_included(r)]
 
 
 def _allergy_intolerance_included(resource):
@@ -206,8 +219,8 @@ def _condition_codes(resource):
     return frozenset(found) if says_what else None
 
 
-#: The records a count row stands for. Not a string, so no stored record can
-#: carry it.
+#: The records a row stands for, when there is more than one. Not a string,
+#: so no stored record can carry it.
 _STANDS_FOR = object()
 
 
@@ -215,17 +228,23 @@ def one_row_per_condition(resources):
     """`resources` with the Conditions a form should list once each (#1364).
 
     A portal files one problem again at every visit, so a form listed it up
-    to five times. Two entries are one condition only when ALL their codes
+    to five times. Such repeats are one condition only when ALL their codes
     match. On codes that is stricter than the brief (`_identity` in
     r6/brief/engine.py), which leaves out a coding it cannot read: a form
     goes to a clinic, so in doubt it lists both. On clinical status it is
     looser: an active entry and a recurrence are one row here and two in the
     brief, because the form shows only the name.
 
+    The one exception is a pair with the same name and statuses, one coded
+    only in ICD-10-CM and one only in SNOMED CT (r6/condition_names.py).
+
+    A row cites every record it stands for, so the person's answer covers
+    all of them.
+
     An entry coded only as an examination or a screening is not a condition
     and is left out. Those we cannot name become one last row that says how
-    many, so the person and the clinic know that they are on record; it
-    cites each of them. Conditions the form leaves out anyway, and other
+    many, so the person and the clinic know that they are on record.
+    Conditions the form leaves out anyway, and other
     resources, pass through.
 
     Conditions are taken by id. Which entry stands for a merge, and so its
@@ -236,7 +255,7 @@ def one_row_per_condition(resources):
     own, and must hold one patient's Conditions: entries are compared and
     counted without looking at whose they are.
     """
-    out, seen, unnamed = [], set(), []
+    out, rows, seen, unnamed = [], [], {}, []
     for resource in sorted(resources, key=lambda r: (
             str(r.get("id")) if r.get("resourceType") == "Condition" else "")):
         if resource.get("resourceType") != "Condition" \
@@ -244,16 +263,25 @@ def one_row_per_condition(resources):
             out.append(resource)
             continue
         coded = _condition_codes(resource)
-        if coded and (coded in seen
-                      or all(is_encounter_concept(*c) for c in coded)):
+        if coded and all(is_encounter_concept(*c) for c in coded):
             continue
-        seen.add(coded)
-        (out if _condition_name(resource) else unnamed).append(resource)
+        if coded in seen:
+            seen[coded].append(resource)
+            continue
+        records = [resource]
+        if coded:
+            seen[coded] = records
+        if _condition_name(resource):
+            rows.append((_condition_name(resource), records))
+        else:
+            unnamed.append(records)
+    out += [{**records[0], _STANDS_FOR: records} if len(records) > 1
+            else records[0] for _name, records in join_same_name(rows)]
     if unnamed:
         text = ("1 condition on record, name not shown" if len(unnamed) == 1
                 else f"{len(unnamed)} conditions on record, names not shown")
-        out.append({**unnamed[0], "code": {"text": text},
-                    _STANDS_FOR: unnamed})
+        out.append({**unnamed[0][0], "code": {"text": text},
+                    _STANDS_FOR: [r for records in unnamed for r in records]})
     return out
 
 
@@ -372,9 +400,25 @@ def _populate_item(item, subject, context, observations, issues,
             children.extend(_populate_item(
                 child, subject, context, observations, issues,
                 content_resources, warned, nested))
-        if not children:
+        # A medicine list that leaves an order off says so on its group. An
+        # order the record itself calls past is not a hole in the list.
+        # Only for a list that sits directly in a group, as on the intake
+        # form: a list anywhere else has no group of its own to mark.
+        left_off = any(
+            child.get("repeats")
+            and _list_group_resource_type(child) == "MedicationRequest"
+            for child in item.get("item", [])) and any(
+            why != PAST for why, *_ in medicines_left_off(
+                content_resources, subject))
+        if not children and not left_off:
             return []
-        return [{"linkId": link_id, "item": children}]
+        group = {"linkId": link_id}
+        if children:
+            group["item"] = children
+        if left_off:
+            group["extension"] = [{"url": MEDICINES_LEFT_OFF_URL,
+                                   "valueBoolean": True}]
+        return [group]
 
     answer_value, value_key, source = _resolve_answer(
         item, item_type, context, observations, issues, link_id, warned,
@@ -485,14 +529,20 @@ POPULATED_ROW_SOURCE_URL = (
     "http://healthclaw.io/fhir/StructureDefinition/populated-row-source")
 
 
-#: On the row of a medicine whose status is not one that says it is current.
+#: On the group that holds a medicine list: some orders on record are not in
+#: it. The page names them; the PDF prints one fixed sentence.
+MEDICINES_LEFT_OFF_URL = (
+    "http://healthclaw.io/fhir/StructureDefinition/medicines-left-off")
+
+#: On the row of a medicine whose status or intent does not say whether it is
+#: current: missing, malformed or not recognised.
 #: The review page asks the person about every row; $populate has nobody to
 #: ask, and the row stands under "Current medications".
 MEDICINE_STATUS_UNCLEAR_URL = (
     "http://healthclaw.io/fhir/StructureDefinition/medicine-status-unclear")
 MEDICINE_STATUS_UNCLEAR = (
-    "The record does not give a status we can read, so this may not be a "
-    "current medicine. Ask the person before you rely on it.")
+    "The record does not say whether this is a current medicine. Ask the "
+    "person before you rely on it.")
 
 
 def _row_with_source(row, resource_type, resource):
@@ -502,7 +552,8 @@ def _row_with_source(row, resource_type, resource):
         "valueReference": {"reference": "%s/%s" % (resource_type, rid)},
     } for rid in rids if isinstance(rid, str) and rid]
     if resource_type == "MedicationRequest" \
-            and resource.get("status") not in _ACTIVE_MEDICATION_STATUSES:
+            and (resource.get("status") not in _ACTIVE_MEDICATION_STATUSES
+                 or resource.get("intent") not in _LISTED_INTENTS):
         markers.append({"url": MEDICINE_STATUS_UNCLEAR_URL,
                         "valueString": MEDICINE_STATUS_UNCLEAR})
     if markers:

@@ -70,10 +70,8 @@ def test_no_shape_of_one_field_stops_the_form(record, field, redacted):
         qr, _ = populate_questionnaire(intake_questionnaire(), PATIENT, rows)
         found = [row for group in qr['item'] for row in group['item']
                  if row['linkId'].endswith('.item')]
-        # Whose it is and whether it is current are read, not guessed: 'x'
-        # is a status we can read, and it is not one of a current medicine.
-        left_off = field in ('subject', 'patient') or (
-            record is MED_A and field == 'status' and odd == 'x')
+        # Whose record it is is read, never guessed.
+        left_off = field in ('subject', 'patient')
         assert len(found) == (0 if left_off else 1), odd
         for row in found:
             for leaf in row['item']:
@@ -112,15 +110,24 @@ def test_a_medicine_with_an_unreadable_status_is_asked_about(
     assert ('name="med-1"' in html) is listed
 
 
-@pytest.mark.parametrize('status,marked', [
-    (['stopped'], True), ({'code': 'cancelled'}, True), (5, True),
-    ('active', False), ('on-hold', False)])
+@pytest.mark.parametrize('fields,marked', [
+    *(({'status': status}, True) for status in (
+        ['stopped'], {'code': 'cancelled'}, 5, None, 'unknown',
+        'not-a-status')),
+    *(({'intent': intent}, True) for intent in (
+        None, 'nonsense', 5, ['order'], {'code': 'order'})),
+    ({}, False), ({'status': 'on-hold'}, False),
+    *(({'intent': intent}, False) for intent in (
+        'original-order', 'reflex-order', 'filler-order', 'instance-order')),
+    ({'intent': 'plan', 'reportedBoolean': True}, False)])
 def test_populate_says_which_medicine_may_not_be_current(
-        app, client, tenant_id, tenant_headers, status, marked):
+        app, client, tenant_id, tenant_headers, fields, marked):
     """$populate asks nobody "Still taking?", and its answer reaches a model
     under "Current medications". MUTATION: leave the mark out -> red.
-    MUTATION: mark every medicine -> red."""
-    _seed(app, tenant_id, [PATIENT, dict(MED_A, status=status)])
+    MUTATION: mark every medicine -> red.
+    MUTATION: read the status alone -> red."""
+    _seed(app, tenant_id, [PATIENT, dict(
+        MED_A, **{'status': 'active', 'intent': 'order', **fields})])
     r = client.post(
         '/r6/fhir/Questionnaire/$populate', headers=tenant_headers,
         json={'resourceType': 'Parameters', 'parameter': [
