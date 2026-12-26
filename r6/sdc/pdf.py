@@ -110,8 +110,14 @@ def _label_for(item, q_index):
 def _is_group(item):
     # QR groups (including repeating-group instances) carry a nested `item[]`;
     # leaves carry only `answer[]` (or nothing, if unanswered). This mirrors
-    # the shape r6/sdc/populate.py produces.
-    return item.get("item") is not None
+    # the shape r6/sdc/populate.py produces. A medicine group with no row left
+    # in it carries only the mark that orders were left off.
+    return item.get("item") is not None or _left_medicines_off(item)
+
+
+def _left_medicines_off(item):
+    return any(ext.get("url") == MEDICINES_LEFT_OFF_URL
+               for ext in item.get("extension") or [])
 
 
 def _render_items(items, q_index, styles, level):
@@ -143,8 +149,7 @@ def _render_item(item, q_index, styles, level, occurrence):
         heading_style = _heading_style(styles, level)
         elems = [Spacer(1, 0.12 * inch), Paragraph(_html.escape(label), heading_style)]
         elems.extend(_render_items(item.get("item") or [], q_index, styles, level + 1))
-        if any(ext.get("url") == MEDICINES_LEFT_OFF_URL
-               for ext in item.get("extension") or []):
+        if _left_medicines_off(item):
             elems.append(Paragraph(_html.escape(MEDICINES_LEFT_OFF),
                                    styles["Normal"]))
         return elems

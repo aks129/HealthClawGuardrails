@@ -648,17 +648,18 @@ def _is_absence_entry(row, absence_refs):
 
 def _left_off_view(resources, patient, sample):
     """What the page says of the orders that are not on the form (#1300): a
-    note per standing, with each name once, and how many records when there
-    are several; and whether any order is past, which names no medicine."""
+    note per standing, with each name once (and what its status leaves in
+    doubt), and how many records when there are several; and whether any order is past, which names no medicine."""
     names = {}
-    for why, name in medicines_left_off(resources, patient):
+    for why, name, note in medicines_left_off(resources, patient):
         counts = names.setdefault(why, {})
-        name = name or "A medicine we can't name"
-        counts[name] = counts.get(name, 0) + 1
+        key = (name or "A medicine we can't name", note)
+        counts[key] = counts.get(key, 0) + 1
     notes = [{'why': why, 'heading': heading,
               'says': says if sample else says + tell,
-              'names': [name if n == 1 else '%s (%d records)' % (name, n)
-                        for name, n in names[why].items()]}
+              'names': [name + (' (%d records)' % n if n > 1 else '')
+                        + (': ' + note if note else '')
+                        for (name, note), n in names[why].items()]}
              for why, (heading, says, tell) in WORDS.items() if why in names]
     return {'left_off_notes': notes, 'past_orders': PAST in names}
 

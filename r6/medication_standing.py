@@ -37,13 +37,18 @@ _CHECK = " Check with a pharmacist or doctor."
 WORDS = {
     DO_NOT_TAKE: ("Do not take", "There is an order on record not to use "
                   "this.", _CHECK),
-    UNREADABLE: ("We can't tell", "We couldn't read if this is an order to "
-                 "use the medicine or an order not to use it.", _CHECK),
+    UNREADABLE: ("We can't tell", "We couldn't read whether this is an order "
+                 "to use the medicine or an order not to use it.", _CHECK),
     ONLY_PLANNED: ("Only planned", "This was suggested, not prescribed.",
                    _TELL),
     NOT_CONFIRMED: ("Planned or reported", "This is not a prescription we "
                     "can confirm.", _TELL),
 }
+
+#: What a page adds about an order that is set apart when its status is not
+#: "active": the order may not apply now.
+ON_HOLD = "The record says the order is on hold."
+MAY_HAVE_ENDED = "We can't tell if the order still applies."
 
 #: "ended" is R6.
 _PAST_STATUSES = frozenset({"ended", "stopped", "completed", "cancelled",
@@ -61,6 +66,14 @@ def _is_reported(order):
     # A urn:uuid does not say what kind of record it names.
     return not requester.startswith("urn:") and any(
         referenced_id(requester, kind) for kind in _REPORTERS)
+
+
+def status_note(order):
+    """ON_HOLD, MAY_HAVE_ENDED, or "" for an order whose status is active."""
+    status = order.get("status")
+    if status == "active":
+        return ""
+    return ON_HOLD if status == "on-hold" else MAY_HAVE_ENDED
 
 
 def standing(order):

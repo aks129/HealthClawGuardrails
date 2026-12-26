@@ -46,7 +46,7 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
-from r6.medication_standing import LISTED, PAST, PAUSED, standing
+from r6.medication_standing import LISTED, PAST, PAUSED, standing, status_note
 from r6.safe_read import (as_dict, as_list, codes, codings, is_number,
                           string_field)
 from r6.sdc.expressions import build_context, evaluate
@@ -169,11 +169,11 @@ def _medication_request_included(resource):
 
 
 def medicines_left_off(content_resources, subject):
-    """[(standing, name or None)] for each of the subject's orders that is
+    """[(standing, name or None, status note)] for each of the subject's orders that is
     not a row of the medicine list, in the order given. The caller must say
     so: a list with a hole in it looks complete (#1300)."""
     subject_ref = _reference(subject)
-    return [(standing(r), _medication_name(r))
+    return [(standing(r), _medication_name(r), status_note(r))
             for r in content_resources or []
             if r.get("resourceType") == "MedicationRequest"
             and _references_subject(r, "subject", subject_ref)
@@ -383,11 +383,13 @@ def _populate_item(item, subject, context, observations, issues,
                 content_resources, warned, nested))
         # A medicine list that leaves an order off says so on its group. An
         # order the record itself calls past is not a hole in the list.
+        # Only for a list that sits directly in a group, as on the intake
+        # form: a list anywhere else has no group of its own to mark.
         left_off = any(
             child.get("repeats")
             and _list_group_resource_type(child) == "MedicationRequest"
             for child in item.get("item", [])) and any(
-            why != PAST for why, _ in medicines_left_off(
+            why != PAST for why, *_ in medicines_left_off(
                 content_resources, subject))
         if not children and not left_off:
             return []

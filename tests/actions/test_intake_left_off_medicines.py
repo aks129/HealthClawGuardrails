@@ -7,12 +7,19 @@ carry a planted marker that must not reach any of them.
 
 import json
 import re
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 
 from models import db
 from r6.actions.models import ProposedAction
+from r6.medication_standing import (
+    _PAST_STATUSES,
+    MAY_HAVE_ENDED,
+    ON_HOLD,
+    WORDS,
+)
 from r6.models import R6Resource
 from r6.sdc.intake import intake_questionnaire
 from r6.sdc.pdf import MEDICINES_LEFT_OFF, render_questionnaire_response_pdf
@@ -40,7 +47,7 @@ LEFT_OFF = [
     (dict(PLAN, reportedBoolean=True, **DO_NOT), 'do-not-take',
      'Do not take', 'not to use this. Check with a pharmacist or doctor.'),
     ({'doNotPerform': 'yes'}, 'unreadable', "We can't tell",
-     "We couldn't read if this is an order to use the medicine"),
+     "We couldn't read whether this is an order to use the medicine"),
     (PROPOSAL, 'only-planned', 'Only planned', 'suggested, not prescribed'),
     ({'intent': 'option'}, 'only-planned', 'Only planned',
      'suggested, not prescribed'),
@@ -99,7 +106,19 @@ def test_a_plan_with_no_mark_is_not_called_only_planned(page):
     """It can be a medicine the person takes (US Core).
     MUTATION: give it the proposal's words -> red."""
     _, html = page(_order(**PLAN))
-    assert 'Only planned' not in html and 'not taking' not in html
+    assert 'Only planned' not in html and list(_notes(html)) == [
+        'not-confirmed']
+
+
+@pytest.mark.parametrize('status,note', [
+    ('on-hold', ON_HOLD), (None, MAY_HAVE_ENDED),
+    (['stopped'], MAY_HAVE_ENDED)], ids=repr)
+def test_a_note_says_when_the_order_may_not_apply_now(page, status, note):
+    """MUTATION: leave the status out of the note -> red."""
+    _, html = page(_order(rid='a', **DO_NOT),
+                   _order(rid='b', status=status, **DO_NOT))
+    said = _notes(html)['do-not-take']
+    assert said.count(note) == 1 and said.count('isinopril') == 2
 
 
 @pytest.mark.parametrize('fields', [
@@ -127,13 +146,13 @@ def test_a_past_order_is_not_listed_and_the_page_says_so(page, status, extra):
     assert 'isinopril' not in html
 
 
-def test_none_found_is_said_only_when_nothing_was_left_off(page):
-    """MUTATION: say it beside a left-off order -> red."""
+def test_none_found_is_said_when_there_are_no_orders(page):
     _, html = page()
     assert NONE_FOUND in html and 'id="meds-left-off"' not in html
 
 
 def test_none_found_is_not_said_beside_an_order_not_to_use(page):
+    """MUTATION: say it beside a left-off order -> red."""
     _, html = page(_order(**DO_NOT))
     assert NONE_FOUND not in html and 'do-not-take' in _notes(html)
 
@@ -145,15 +164,6 @@ def test_an_unknown_code_is_not_named_from_the_source(page):
                    _order(code='999999999', rid='b', **DO_NOT))
     assert "A medicine we can't name (2 records)" in \
         _notes(html)['do-not-take']
-
-
-def test_another_persons_order_is_not_mentioned(page):
-    """MUTATION: read orders without looking at whose they are -> red on
-    test_populate_marks_the_list_only_for_this_patient."""
-    other = {'resourceType': 'Patient', 'id': 'someone-else'}
-    _, html = page(_order(subject={'reference': 'Patient/someone-else'},
-                          **DO_NOT))
-    assert _notes(html) == {} and other['id'] not in html
 
 
 def test_the_sample_notes_ask_nothing_of_the_reader(
@@ -172,7 +182,8 @@ def test_the_sample_notes_ask_nothing_of_the_reader(
     assert set(notes) == {'do-not-take', 'not-confirmed', 'only-planned',
                           'past'}
     assert not [n for n in notes.values()
-                if {'you', 'check', 'tell'} & set(n.lower().split())]
+                if {'you', 'check', 'tell'} & set(
+                    re.findall(r"[a-z']+", n.lower()))]
 
 
 def _pdf(app, client, tenant_id, auth_headers, action_id, answers):
@@ -261,13 +272,39 @@ def test_populate_marks_the_list_only_for_this_patient(
     assert 'extension' not in theirs
 
 
-def test_the_sentence_is_only_under_the_list_that_carries_the_mark():
-    """MUTATION: print it for any extension -> red."""
-    qr = {'item': [{'linkId': 'medications', 'item': [], 'extension': [
-        {'url': 'http://example.test/other'}]}]}
-    assert MEDICINES_LEFT_OFF not in ' '.join(pdf_text(
-        render_questionnaire_response_pdf(qr, intake_questionnaire())
-    ).split())
+@pytest.mark.parametrize('rows', [{}, {'item': []}], ids=repr)
+@pytest.mark.parametrize('url,printed', [
+    ('http://example.test/other', False), (MEDICINES_LEFT_OFF_URL, True)])
+def test_the_sentence_is_only_under_the_list_that_carries_the_mark(
+        rows, url, printed):
+    """MUTATION: print it for any extension -> red.
+    MUTATION: drop it when no row is left -> red."""
+    qr = {'item': [{'linkId': 'medications', 'extension': [{'url': url}],
+                    **rows}]}
+    text = ' '.join(pdf_text(render_questionnaire_response_pdf(
+        qr, intake_questionnaire())).split())
+    assert 'Current medications' in text
+    assert (MEDICINES_LEFT_OFF in text) is printed
+
+
+def test_the_fixed_sentences_name_every_kind_there_is():
+    """A new standing or past status must be put into words too.
+    MUTATION: add one of either and leave the sentence -> red."""
+    pdf = {'do-not-take': 'an order not to use the medicine',
+           'only-planned': 'a suggestion',
+           'not-confirmed': 'a plan or report we cannot confirm',
+           'unreadable': 'an order we could not read'}
+    assert set(pdf) == set(WORDS)
+    assert all(words in MEDICINES_LEFT_OFF for words in pdf.values())
+    page = {'ended': 'finished', 'completed': 'finished', 'stopped': 'stopped',
+            'cancelled': 'cancelled', 'draft': 'a draft',
+            'entered-in-error': 'entered in error'}
+    assert set(page) == _PAST_STATUSES
+    [sentence] = re.findall(
+        r'Orders marked as [^.]*\.',
+        (Path(__file__).parents[2] / 'templates/action_review.html')
+        .read_text(encoding='utf-8'))
+    assert all(words in sentence for words in page.values())
 
 
 def test_a_list_with_nothing_left_in_it_still_carries_the_mark():

@@ -11,12 +11,15 @@ import pytest
 from r6.medication_standing import (
     DO_NOT_TAKE,
     LISTED,
+    MAY_HAVE_ENDED,
     NOT_CONFIRMED,
+    ON_HOLD,
     ONLY_PLANNED,
     PAST,
     PAUSED,
     UNREADABLE,
     standing,
+    status_note,
 )
 
 PAST_STATUSES = ['ended', 'stopped', 'completed', 'cancelled',
@@ -118,3 +121,22 @@ def test_on_hold_is_paused_only_when_it_would_be_listed(fields, expected):
     """MUTATION: call one on hold listed -> red.
     MUTATION: read on-hold before the flag and the intent -> red."""
     assert standing(_order(**dict(fields, status='on-hold'))) == expected
+
+
+@pytest.mark.parametrize('status,note', [
+    ('active', ''), ('on-hold', ON_HOLD), ('unknown', MAY_HAVE_ENDED),
+    (None, MAY_HAVE_ENDED), (['stopped'], MAY_HAVE_ENDED),
+    ('nonsense', MAY_HAVE_ENDED)], ids=repr)
+def test_the_note_on_the_status(status, note):
+    """MUTATION: say nothing of one on hold, or of an unclear one -> red."""
+    assert status_note({'status': status}) == note
+
+
+@pytest.mark.parametrize('words', ['Do not take', 'proposal', 'stopped'])
+def test_the_text_of_an_order_decides_nothing(words):
+    """MUTATION: read the text for the flag -> red."""
+    concept = {'text': words, 'coding': [{'display': words}]}
+    assert standing(_order(
+        intent='order', medicationCodeableConcept=concept, statusReason=concept,
+        note=[{'text': words}], text={'div': words},
+        dosageInstruction=[{'text': words}])) == LISTED
