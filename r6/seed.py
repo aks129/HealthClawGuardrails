@@ -24,9 +24,9 @@ logger = logging.getLogger(__name__)
 # Built-in demo resources: Patient + Condition (ICD-9) + 3 Obs + MedRequest
 #
 # EVERY resource here carries a fixed `id`, and that is load-bearing rather
-# than tidy. Railway runs `seed-demo --tenant-id desktop-demo` before
-# every deploy. A resource without an id takes a generated UUID, so it was
-# inserted again on each of those deploys: production reached 19 Patients and
+# than tidy. The pre-deploy command recorded in docs/development.md runs
+# `seed-demo --tenant-id desktop-demo` on every deploy. A resource without an
+# id takes a generated UUID, so it was inserted again on each of those deploys: production reached 19 Patients and
 # 12 diabetes Conditions against a seed set of one and one. Adding a resource
 # here without an id silently restores that, for that resource alone.
 # tests/test_demo_tenant_stays_one_patient.py holds the line.

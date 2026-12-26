@@ -2,6 +2,8 @@
 #   cd services/shl-server && railway up --service shl-server
 # so the repo-root Dockerfile — which builds the Flask app — is not part of the
 # upload).
+# Railway stops reading this file on 2027-01-01. Set these values on the
+# service before then (#1400).
 
 [build]
 builder = "DOCKERFILE"

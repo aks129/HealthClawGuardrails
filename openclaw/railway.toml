@@ -1,5 +1,7 @@
 # Per-service Railway config for the openclaw Telegram bot.
 # Used when deploying via `cd openclaw && railway up --service openclaw-bot`.
+# Railway stops reading this file on 2027-01-01. Set these values on the
+# service before then (#1400).
 
 [build]
 builder = "DOCKERFILE"

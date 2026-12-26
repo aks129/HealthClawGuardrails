@@ -395,8 +395,8 @@ def test_deploy_configs_run_migrations_before_web_processes():
     )
     import tomllib
     pre = tomllib.loads(railway)["deploy"]["preDeployCommand"]
-    assert isinstance(pre, list) and len(pre) == 1, pre
-    assert "&&" in pre[0]
+    assert pre == ["flask --app main init-db && "
+                   "flask --app main seed-demo --tenant-id desktop-demo"]
     assert "SEED_DEMO_TENANT" not in railway
 
 
