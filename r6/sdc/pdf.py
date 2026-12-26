@@ -205,7 +205,9 @@ def _format_answer(item):
 
 def _blank(item):
     """Any medicine section, so that a new one does not print a dash, and
-    the name of an allergy. Not the no-known-allergies answer beside it."""
+    the name of an allergy. Not the no-known-allergies answer beside it.
+    A reaction we cannot name still prints a dash, which can read as "no
+    reaction" (#1408)."""
     link_id = str(item.get("linkId"))
     if link_id == "allergies.item.allergen":
         return ALLERGY_NAME_NOT_SHOWN

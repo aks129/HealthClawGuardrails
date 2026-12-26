@@ -124,7 +124,8 @@ def test_an_allergy_we_cannot_name_is_said_in_words(deliver):
     nka, row = group['item']
     assert nka['answer'] == [{'valueBoolean': False}]
     assert 'answer' not in json.dumps(row)
-    # As the PDF writes brackets, and the dash of the blank reaction.
+    # As the PDF writes brackets, and the dash. The dash for the reaction is
+    # a known gap (#1408); move this when it is fixed.
     assert section == (
         r'No known allergies \(patient confirmed\): No Allergy '
         r'Allergen: %s Reaction: \227' % ALLERGY_NAME_NOT_SHOWN)
@@ -179,6 +180,7 @@ def test_an_answer_that_is_there_is_printed():
     ('medications-other.item.name', NAME_NOT_SHOWN),
     ('medications-no-longer-taken.item.name', NAME_NOT_SHOWN),
     ('allergies.item.allergen', ALLERGY_NAME_NOT_SHOWN),
+    # A known gap (#1408); move this when it is fixed.
     ('allergies.item.reaction', '\u2014'),
     ('conditions.item.name', '\u2014'),
     ('allergies.no-known-allergies', '\u2014')])
