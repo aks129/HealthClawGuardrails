@@ -7,6 +7,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: a medicine the person answers "Not anymore" about is no longer
+  printed under "Current medications". The form lists it under "Medicines the
+  patient says they no longer take", and the page says so (#1382).
 - `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
   through `medicationReference` now goes, with the stored Medication's codes
   in `medicationCodeableConcept` and our label. Before, every such order was

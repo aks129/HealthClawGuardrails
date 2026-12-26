@@ -1036,9 +1036,16 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
     allergy_rows = [_fixed_row(row) for row in allergy_rows]
     condition_rows = [_fixed_row(row) for row in condition_rows]
     kept_meds = [row for row, decision in zip(med_rows, med_decisions)
-                 if decision != 'remove']
+                 if decision == 'yes']
     meds_group = {'linkId': 'medications', 'item': list(kept_meds)}
     items.append(meds_group)
+
+    # Never dropped, and never under "Current medications" (#1382).
+    no_longer_taken = [_no_longer_taken(row) for row, decision
+                       in zip(med_rows, med_decisions) if decision == 'no']
+    if no_longer_taken:
+        items.append({'linkId': 'medications-no-longer-taken',
+                      'item': no_longer_taken})
 
     kept_allergies = [row for row, decision in zip(allergy_rows,
                                                    allergy_decisions)
@@ -1073,6 +1080,14 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
         qr['subject'] = {'reference': 'Patient/%s' % subject['id']}
         qr['source'] = {'reference': 'Patient/%s' % subject['id']}
     return qr
+
+
+def _no_longer_taken(row):
+    """A medicine row under the ids of the "no longer take" section."""
+    def moved(item):
+        return dict(item, linkId=item['linkId'].replace(
+            'medications.', 'medications-no-longer-taken.', 1))
+    return dict(moved(row), item=[moved(child) for child in row['item']])
 
 
 def _source_marker(item):

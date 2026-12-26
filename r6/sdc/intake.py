@@ -208,6 +208,34 @@ INTAKE_QUESTIONNAIRE = {
             ],
         },
         {
+            # The rows the person answers "Not anymore" about (#1382). Only
+            # the review fills it. No `definition`: $populate would list the
+            # current orders here, and nothing should be extracted from it.
+            "linkId": "medications-no-longer-taken",
+            "type": "group",
+            "text": "Medicines the patient says they no longer take",
+            "item": [
+                {
+                    "linkId": "medications-no-longer-taken.item",
+                    "type": "group",
+                    "text": "Medicine",
+                    "repeats": True,
+                    "item": [
+                        {
+                            "linkId": "medications-no-longer-taken.item.name",
+                            "type": "string",
+                            "text": "Medicine name",
+                        },
+                        {
+                            "linkId": "medications-no-longer-taken.item.dose",
+                            "type": "string",
+                            "text": "Dose on record",
+                        },
+                    ],
+                },
+            ],
+        },
+        {
             "linkId": "allergies",
             "type": "group",
             "text": "Allergies",
