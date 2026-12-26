@@ -46,7 +46,7 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
-from r6.safe_read import as_dict, as_list
+from r6.safe_read import as_dict, as_list, codes, codings, string_field
 from r6.sdc.expressions import build_context, evaluate
 from r6.terminology import canonical_system, is_encounter_concept
 
@@ -109,13 +109,11 @@ _ANSWER_KEY_BY_TYPE = {
 
 def _codeable_concept_text(concept):
     """Best-effort human text for a CodeableConcept: .text, else first coding.display."""
-    if not concept:
-        return None
-    text = concept.get("text")
+    text = string_field(concept, "text")
     if text:
         return text
-    for coding in concept.get("coding", []):
-        display = coding.get("display")
+    for coding in codings(concept):
+        display = string_field(coding, "display")
         if display:
             return display
     return None
@@ -126,10 +124,8 @@ def _medication_name(resource):
 
 
 def _medication_dose(resource):
-    instructions = resource.get("dosageInstruction") or []
-    if not instructions:
-        return None
-    return instructions[0].get("text")
+    instructions = as_list(resource.get("dosageInstruction"))
+    return string_field(instructions[0], "text") or None if instructions else None
 
 
 def _allergy_allergen(resource):
@@ -137,8 +133,8 @@ def _allergy_allergen(resource):
 
 
 def _allergy_reaction(resource):
-    for reaction in resource.get("reaction") or []:
-        for manifestation in reaction.get("manifestation") or []:
+    for reaction in as_list(resource.get("reaction")):
+        for manifestation in as_list(as_dict(reaction).get("manifestation")):
             text = _codeable_concept_text(manifestation)
             if text:
                 return text
@@ -156,11 +152,19 @@ _CONFIRMED_CONDITION_VERIFICATION_STATUSES = {"confirmed", "provisional", "diffe
 
 
 def _status_codes(resource, field):
-    return {c.get("code") for c in (resource.get(field) or {}).get("coding", [])}
+    return set(codes(resource.get(field)))
 
 
 def _medication_request_included(resource):
-    return resource.get("status") in _ACTIVE_MEDICATION_STATUSES
+    """A status we cannot read is listed, since the review asks "Still
+    taking?" of each row and leaving it off would say nothing. Not when the
+    order may be one NOT to use the medicine. A missing status, and
+    `doNotPerform` on an order we can read, are #1300."""
+    status = resource.get("status")
+    if status is None or isinstance(status, str):
+        return status in _ACTIVE_MEDICATION_STATUSES
+    return resource.get("doNotPerform") is None \
+        or resource["doNotPerform"] is False
 
 
 def _allergy_intolerance_included(resource):
@@ -576,7 +580,7 @@ def _references_subject(resource, subject_field, subject_ref):
     """
     if not subject_ref:
         return True
-    ref = (resource.get(subject_field) or {}).get("reference")
+    ref = as_dict(resource.get(subject_field)).get("reference")
     return ref == subject_ref.get("reference")
 
 

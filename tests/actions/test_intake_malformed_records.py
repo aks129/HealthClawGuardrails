@@ -1,0 +1,108 @@
+"""One malformed record must not stop the intake form (#1373, #1300, #1307).
+
+Ingest stores a record whatever shape its fields have. Synthetic data only.
+"""
+
+import pytest
+
+from r6.redaction import apply_redaction
+from r6.sdc.intake import intake_questionnaire
+from r6.sdc.populate import one_row_per_condition, populate_questionnaire
+from tests.actions.test_review_flow import (
+    ABSENCE_LINE,
+    ALLERGY_A,
+    CONDITION_A,
+    MED_A,
+    MED_B,
+    PATIENT,
+    UNREADABLE_LINE,
+    _get,
+    _seed,
+    _staged_form_fill,
+)
+
+ODD = [5, 'x', True, [], {}, [5], [None], [[]], {'coding': 'x'},
+       {'coding': None}, {'coding': 5}, {'coding': [5]}, {'coding': [None]},
+       {'coding': {'code': 'x'}}, {'coding': [{'code': ['x']}]},
+       {'text': 5}, {'text': ['x']}, [{'text': 5}], [{'manifestation': 5}],
+       [{'manifestation': [5]}], [{'manifestation': [{'coding': 5}]}]]
+FIELDS = [(MED_A, 'status'), (MED_A, 'subject'),
+          (MED_A, 'medicationCodeableConcept'), (MED_A, 'dosageInstruction'),
+          (ALLERGY_A, 'patient'), (ALLERGY_A, 'code'),
+          (ALLERGY_A, 'clinicalStatus'), (ALLERGY_A, 'verificationStatus'),
+          (ALLERGY_A, 'reaction'), (CONDITION_A, 'subject'),
+          (CONDITION_A, 'code'), (CONDITION_A, 'clinicalStatus'),
+          (CONDITION_A, 'verificationStatus')]
+
+
+@pytest.fixture
+def page(app, client, tenant_id, tenant_headers, auth_headers):
+    """The review page for these records, as text."""
+    def _page(*records):
+        _seed(app, tenant_id, [PATIENT, *records])
+        action_id = _staged_form_fill(client, tenant_headers, auth_headers)
+        r = _get(client, auth_headers, action_id)
+        assert r.status_code == 200
+        return r.get_data(as_text=True)
+    return _page
+
+
+@pytest.mark.parametrize('redacted', [True, False])
+@pytest.mark.parametrize('record,field', FIELDS,
+                         ids=lambda v: v if isinstance(v, str)
+                         else v['resourceType'])
+def test_no_shape_of_one_field_stops_the_form(record, field, redacted):
+    """MUTATION: read any of these fields without r6/safe_read.py -> red.
+    A caller's own `content` on $populate is not redacted first, and what is
+    not text is never an answer."""
+    for odd in ODD:
+        rows = [dict(record, **{field: odd})]
+        if redacted:
+            rows = one_row_per_condition([apply_redaction(rows[0])])
+        qr, _ = populate_questionnaire(intake_questionnaire(), PATIENT, rows)
+        for group in qr['item']:
+            for row in group['item']:
+                for leaf in row.get('item', []):
+                    for answer in leaf.get('answer', []):
+                        assert isinstance(answer['valueString'], str), odd
+
+
+def test_the_page_opens_and_keeps_every_allergy(page):
+    """The page still lists the good records, and the ones it can only name
+    in part. MUTATION: skip an allergy whose code cannot be read -> red."""
+    html = page(dict(MED_A, dosageInstruction=5), MED_B,
+                dict(ALLERGY_A, code='x', reaction='x'),
+                dict(CONDITION_A, clinicalStatus=[5]))
+    assert 'name="med-1"' in html and 'name="allergy-0"' in html
+    assert 'name="condition-0"' in html and ABSENCE_LINE not in html
+
+
+@pytest.mark.parametrize('status,extra,listed', [
+    (['active'], {}, True), ({}, {}, True),
+    # An order not to use a medicine is never shown as one they take, and a
+    # flag we cannot read may be one.
+    (['active'], {'doNotPerform': True}, False),
+    (['active'], {'doNotPerform': 'yes'}, False),
+    ('stopped', {}, False)])
+def test_a_medicine_with_an_unreadable_status_is_asked_about(
+        page, status, extra, listed):
+    """Left off, it would be missing without a word.
+    MUTATION: read an unreadable status as not current -> red.
+    MUTATION: ignore doNotPerform there -> red."""
+    html = page(MED_B, dict(MED_A, status=status, **extra))
+    assert ('name="med-1"' in html) is listed
+
+
+@pytest.mark.parametrize('ref', [5, 'Patient/test-patient-1', ['x'],
+                                 {'reference': ['Patient/test-patient-1']}])
+def test_a_record_with_an_unreadable_patient_is_not_guessed_onto_this_one(
+        page, ref):
+    """MUTATION: treat an unreadable reference as a match -> red."""
+    html = page(MED_A, dict(ALLERGY_A, patient=ref))
+    assert 'name="med-0"' in html and 'name="allergy-0"' not in html
+    assert UNREADABLE_LINE in html and ABSENCE_LINE not in html
+    qr, _ = populate_questionnaire(intake_questionnaire(), PATIENT, [
+        dict(ALLERGY_A, patient=ref)])
+    [group] = [g for g in qr['item'] if g['linkId'] == 'allergies']
+    assert [i['linkId'] for i in group['item']] == [
+        'allergies.no-known-allergies']
