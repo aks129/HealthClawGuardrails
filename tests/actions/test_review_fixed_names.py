@@ -6,6 +6,7 @@ answers. Synthetic records only.
 """
 
 import json
+import re
 
 import pytest
 
@@ -74,9 +75,13 @@ def test_page_and_submit_use_the_same_names(app, client, auth_headers, live):
     assert "Psoriasis, unspecified" in page and "Live name" not in page
     # What has no name is still a row the person must act on.
     assert 'name="condition-1"' in page and 'name="allergy-0"' in page
+    # #1175 adds this field and refuses a submit without it. Until then the
+    # page has none and "" is ignored.
+    digest = re.search(r'name="draft_digest" value="([^"]*)"', page)
     r = client.post(url, json={
         "allergy-0": "confirm", "condition-0": "confirm",
-        "condition-1": "confirm"},
+        "condition-1": "confirm",
+        "draft_digest": digest.group(1) if digest else ""},
         headers=approval_headers(app, auth_headers, aid))
     assert r.status_code == 200, r.get_data(as_text=True)
     kept = R6Resource.query.filter_by(

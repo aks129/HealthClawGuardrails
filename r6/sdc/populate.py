@@ -46,7 +46,9 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
+from r6.safe_read import as_dict, as_list
 from r6.sdc.expressions import build_context, evaluate
+from r6.terminology import canonical_system, is_encounter_concept
 
 #: Why attempted-but-unresolved leaves report, said ONCE PER RESPONSE. ONE
 #: sentence for both causes, because the server does not tell the two apart
@@ -174,6 +176,77 @@ def _condition_included(resource):
     if verification and not (verification & _CONFIRMED_CONDITION_VERIFICATION_STATUSES):
         return False
     return True
+
+
+#: Code systems that say a code is missing, not what the condition is.
+_NO_CODE_SYSTEMS = ("/v3-NullFlavor", "/data-absent-reason")
+
+
+def _condition_codes(resource):
+    """Every (system, code) of a Condition as one set, or None when none of
+    them says what it is. One we cannot read stays in the set, so it usually
+    keeps two entries apart."""
+    codings, says_what = set(), False
+    for c in map(as_dict, as_list(as_dict(resource.get("code")).get("coding"))):
+        system, code = canonical_system(c.get("system")), c.get("code")
+        readable = isinstance(code, (str, int)) and not isinstance(code, bool)
+        code = "" if code is None else str(code).strip()
+        codings.add((system, code))
+        if readable and system and code \
+                and not system.endswith(_NO_CODE_SYSTEMS):
+            says_what = True
+    return frozenset(codings) if says_what else None
+
+
+#: The records a count row stands for. Not a string, so no stored record can
+#: carry it.
+_STANDS_FOR = object()
+
+
+def one_row_per_condition(resources):
+    """`resources` with the Conditions a form should list once each (#1364).
+
+    A portal files one problem again at every visit, so a form listed it up
+    to five times. Two entries are one condition only when ALL their codes
+    match. On codes that is stricter than the brief (`_identity` in
+    r6/brief/engine.py), which leaves out a coding it cannot read: a form
+    goes to a clinic, so in doubt it lists both. On clinical status it is
+    looser: an active entry and a recurrence are one row here and two in the
+    brief, because the form shows only the name.
+
+    An entry coded only as an examination or a screening is not a condition
+    and is left out. Those we cannot name become one last row that says how
+    many, so the person and the clinic know that they are on record; it
+    cites each of them. Conditions the form leaves out anyway, and other
+    resources, pass through.
+
+    Conditions are taken by id. Which entry stands for a merge, and so its
+    name, must not depend on the order of the read: the page and the submit
+    each read again.
+
+    `resources` must be redacted, since only then is a name the server's
+    own, and must hold one patient's Conditions: entries are compared and
+    counted without looking at whose they are.
+    """
+    out, seen, unnamed = [], set(), []
+    for resource in sorted(resources, key=lambda r: (
+            str(r.get("id")) if r.get("resourceType") == "Condition" else "")):
+        if resource.get("resourceType") != "Condition" \
+                or not _condition_included(resource):
+            out.append(resource)
+            continue
+        coded = _condition_codes(resource)
+        if coded and (coded in seen
+                      or all(is_encounter_concept(*c) for c in coded)):
+            continue
+        seen.add(coded)
+        (out if _condition_name(resource) else unnamed).append(resource)
+    if unnamed:
+        text = ("1 condition on record, name not shown" if len(unnamed) == 1
+                else f"{len(unnamed)} conditions on record, names not shown")
+        out.append({**unnamed[0], "code": {"text": text},
+                    _STANDS_FOR: unnamed})
+    return out
 
 
 # Per-resource-type: which element (definition path) resolves to which value,
@@ -349,8 +422,9 @@ def _populate_list_group(item, resource_type, subject, context, observations,
     repeating group, never a default answer for a sibling item (see module
     docstring's safety invariant).
 
-    ROW COUNT EQUALS RECORD COUNT, always. A repeat is emitted for every
-    matching resource even when not one of its leaves resolves — an
+    ROW COUNT EQUALS RECORD COUNT, always, for the records given; the intake
+    review merges Conditions first (`one_row_per_condition`). A repeat is
+    emitted for every matching resource even when not one of its leaves resolves — an
     unlabelled allergen is a row with no answer and an issue, never a
     dropped row. A patient with three allergies seeing two is a false
     negative on an allergy list, and an allergy section that renders empty
@@ -394,8 +468,9 @@ def _populate_list_group(item, resource_type, subject, context, observations,
 #: (_index_answers reads answers). The review page carries rows verbatim
 #: into the reviewed response, so it survives to whatever extracts it: a
 #: marked row IS a stored resource and is never written again as a new one;
-#: only an unsourced row is new. A row from a resource without an id
-#: carries no marker. The marker is caller-visible and forgeable, which is
+#: only an unsourced row is new. A row that counts several resources
+#: (one_row_per_condition) carries one marker for each. A row from a resource
+#: without an id carries no marker. The marker is caller-visible and forgeable, which is
 #: harmless while nothing writes from it (#679 commits nothing); a future
 #: PUT must check the reference exists, in this tenant, for this subject.
 POPULATED_ROW_SOURCE_URL = (
@@ -403,12 +478,13 @@ POPULATED_ROW_SOURCE_URL = (
 
 
 def _row_with_source(row, resource_type, resource):
-    rid = resource.get("id")
-    if isinstance(rid, str) and rid:
-        row["extension"] = [{
-            "url": POPULATED_ROW_SOURCE_URL,
-            "valueReference": {"reference": "%s/%s" % (resource_type, rid)},
-        }]
+    rids = [r.get("id") for r in resource.get(_STANDS_FOR, [resource])]
+    markers = [{
+        "url": POPULATED_ROW_SOURCE_URL,
+        "valueReference": {"reference": "%s/%s" % (resource_type, rid)},
+    } for rid in rids if isinstance(rid, str) and rid]
+    if markers:
+        row["extension"] = markers
     return row
 
 

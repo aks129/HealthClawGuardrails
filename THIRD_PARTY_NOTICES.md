@@ -38,6 +38,9 @@ most of the information on its websites is in the public domain. The World
 Health Organization owns and publishes ICD-10, from which ICD-10-CM is
 derived. The CDC does not endorse this product.
 
+A record coded in the WHO's ICD-10 gets the ICD-10-CM name for the same code.
+No WHO file is used.
+
 ## Not in the file
 
 SNOMED CT and LOINC, because of their licences.

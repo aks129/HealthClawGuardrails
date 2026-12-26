@@ -18,6 +18,10 @@ None of the three needs an account:
 A medicine is named by the rule in r6/rxnav.py: a brand by its generic, a
 pack by its ingredients, a brand name alone never. After a run, put the
 printed versions in THIRD_PARTY_NOTICES.md; a test compares them.
+
+Run it when ICD-10-CM changes (October, sometimes April), or sooner if new
+medicines lack names. Each run adds about 11 MB to the git history, so not
+for every monthly RxNorm release.
 """
 
 import collections
@@ -81,8 +85,12 @@ def rxnorm(path):
         step = ("contains" if tty in ("GPCK", "BPCK")
                 else "consists_of" if tty in ("SCD", "SBD")
                 else "has_ingredient")
-        return set().union(*(ingredients(c) for c in links[rxcui][step]
-                             if c in concepts and c != rxcui))
+        parts = [ingredients(c) for c in links[rxcui][step]
+                 if c in concepts and c != rxcui]
+        if step == "contains" and not all(parts):
+            sys.exit(f"pack {rxcui}: a part has no known ingredient, so its "
+                     "name would leave one out")
+        return set().union(*parts)
 
     names = {}
     for rxcui, (tty, name) in concepts.items():
@@ -104,6 +112,8 @@ def cvx(path):
     newest entry stands for one."""
     rows = [[p.strip() for p in line.split("|")] for line in
             pathlib.Path(path).read_text(encoding="utf-8-sig").splitlines()]
+    if not all(re.fullmatch(r"\d{4}/\d\d/\d\d", row[6]) for row in rows):
+        sys.exit("CVX: the dates are not YYYY/MM/DD, so the newest is unknown")
     newest = max(row[6] for row in rows).replace("/", "-")
     return f"list last changed {newest}", {
         row[0]: row[1] for row in rows if row[0] not in _NOT_A_VACCINE}
