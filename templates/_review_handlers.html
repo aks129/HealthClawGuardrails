@@ -401,8 +401,9 @@
                 a.rel = 'noopener';
                 a.textContent = 'Open your form (PDF)';
                 gateMsg.appendChild(a);
-                gateMsg.appendChild(document.createTextNode(
-                  ' to save it, print it or send it to your new doctor.'));
+                gateMsg.appendChild(document.createTextNode({% if voice == 'sample' %}
+                  ' to save it or print it. It is a made-up sample, so do not give it to a clinic.'));{% else %}
+                  ' to save it, print it or send it to your new doctor.'));{% endif %}
                 return;
               }
               gateMsg.textContent =

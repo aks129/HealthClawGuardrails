@@ -7,6 +7,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form PDF: a form made from the built-in sample records, or in a public
+  demo tenant, says "Made-up sample. Not a real person. Do not give this to a
+  clinic." at the top of every page. After approval, a sample review no longer
+  suggests sending the form to a doctor. The PDF's title is now "New patient
+  intake form", and its footer gives the review date in words, marked "(UTC)"
+  when the stored time is UTC. A missing or unreadable date is said to be not
+  available.
 - When the live service for code names fails or times out, the code is asked
   for again later. Before, the failure was kept as "no name" until the next
   restart. After a failure that service is paused for 60 seconds, and the code

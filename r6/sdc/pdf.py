@@ -11,12 +11,15 @@ most for `allergies.no-known-allergies` (see r6/sdc/intake.py module
 docstring): a blank there must never be mistaken for an affirmative "Yes".
 
 Every rendered form carries a provenance footer stating the form was
-populated automatically, whether/when the patient reviewed it, and that it
-is a draft — not a medical record.
+populated automatically, when the patient reviewed it, and that it is a
+draft — not a medical record. A form made from sample records also carries
+SAMPLE_LABEL at the top of every page.
 """
 
 import html as _html
 import io
+import re
+from datetime import datetime, timedelta
 
 from r6.sdc.populate import MEDICINES_LEFT_OFF_URL
 
@@ -28,18 +31,29 @@ MEDICINES_LEFT_OFF = (
     "confirm, or an order we could not read. Please ask the patient which "
     "medicines they take and which they were told not to take.")
 
+#: The form's name for the clinic that reads it. The Questionnaire's own
+#: title is our internal name, and its other readers keep it.
+FORM_TITLE = "New patient intake form"
+
+#: On every page of a form made from sample records.
+SAMPLE_LABEL = ("Made-up sample. Not a real person. "
+                "Do not give this to a clinic.")
+
 _BLANK = "—"  # em dash — unanswered marker
 
 
 def render_questionnaire_response_pdf(questionnaire_response, questionnaire=None, *,
-                                       reviewed_on=None, subject_label=None):
+                                       reviewed_on=None, subject_label=None,
+                                       made_up=False):
     """Render `questionnaire_response` (a QuestionnaireResponse dict) to PDF bytes.
 
     questionnaire: optional Questionnaire dict, used to fill in item labels
-        (and the document title) when the QuestionnaireResponse item itself
-        has no `text`.
-    reviewed_on: optional date/datetime string shown in the provenance footer.
+        when the QuestionnaireResponse item itself has no `text`.
+    reviewed_on: optional FHIR date/dateTime string, shown as a date in words
+        in the provenance footer.
     subject_label: optional patient display name for the title.
+    made_up: True when the records are a sample (r6/sample_records.py), which
+        prints SAMPLE_LABEL on every page.
     """
     from reportlab.lib.pagesizes import letter
     from reportlab.lib.units import inch
@@ -47,13 +61,13 @@ def render_questionnaire_response_pdf(questionnaire_response, questionnaire=None
     from reportlab.lib.styles import getSampleStyleSheet
 
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=letter, title="Intake Form")
+    doc = SimpleDocTemplate(buf, pagesize=letter, title=FORM_TITLE)
     styles = getSampleStyleSheet()
 
     q_index = _index_questionnaire_items(questionnaire) if questionnaire else {}
 
     elems = [
-        Paragraph(_html.escape(_title(questionnaire, subject_label)), styles["Title"]),
+        Paragraph(_html.escape(_title(subject_label)), styles["Title"]),
         Spacer(1, 0.2 * inch),
     ]
     elems.extend(_render_items(questionnaire_response.get("item") or [],
@@ -61,24 +75,68 @@ def render_questionnaire_response_pdf(questionnaire_response, questionnaire=None
     elems.append(Spacer(1, 0.3 * inch))
     elems.append(Paragraph(_html.escape(_footer_text(reviewed_on)), styles["Italic"]))
 
-    doc.build(elems)
+    if made_up:
+        doc.build(elems, onFirstPage=_draw_sample_label,
+                  onLaterPages=_draw_sample_label)
+    else:
+        doc.build(elems)
     return buf.getvalue()
 
 
-def _title(questionnaire, subject_label):
-    base = (questionnaire or {}).get("title") or "Intake Form"
+def _draw_sample_label(canvas, doc):
+    """SAMPLE_LABEL in a red box in the top margin, outside the text flow, so
+    no length of form can push it off a page."""
+    width, height = doc.pagesize
+    canvas.saveState()
+    canvas.setStrokeColorRGB(0.7, 0, 0)
+    canvas.setFillColorRGB(0.7, 0, 0)
+    canvas.setLineWidth(1.5)
+    canvas.rect(doc.leftMargin, height - 58, doc.width, 26)
+    canvas.setFont("Helvetica-Bold", 13)
+    canvas.drawCentredString(width / 2, height - 49.5, SAMPLE_LABEL)
+    canvas.restoreState()
+
+
+def _title(subject_label):
     if subject_label:
-        return f"{base} — {subject_label}"
-    return base
+        return f"{FORM_TITLE} — {subject_label}"
+    return FORM_TITLE
 
 
 def _footer_text(reviewed_on):
-    reviewed = reviewed_on or "(not yet reviewed)"
+    day = _date_in_words(reviewed_on)
+    reviewed = (f"Reviewed by patient on {day}. " if day else
+                "The date of the patient's review is not available. ")
     return (
         "Populated from the patient's health records by an automated system. "
-        f"Reviewed by patient on {reviewed}. "
+        f"{reviewed}"
         "This is a draft intake form, not a medical record."
     )
+
+
+#: A FHIR date, or a dateTime with its time zone. Checked before the parse,
+#: which also takes forms that are not FHIR ("20261226", "2026-W52-6").
+_FHIR_DAY = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2}))?")
+
+
+def _date_in_words(value):
+    """"December 26, 2026" for a FHIR date or dateTime, or None when the
+    value does not name a day.
+
+    The review is stamped in UTC, and we do not know the person's time zone:
+    an evening review in the United States is already the next day in UTC. So
+    a UTC time gives the UTC date and says "(UTC)", which is true everywhere.
+    A time with another offset gives the day it states."""
+    if not isinstance(value, str) or not _FHIR_DAY.fullmatch(value):
+        return None
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    words = f"{when:%B} {when.day}, {when.year}"
+    return f"{words} (UTC)" if when.utcoffset() == timedelta(0) else words
 
 
 def _index_questionnaire_items(questionnaire):

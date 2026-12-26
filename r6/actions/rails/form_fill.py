@@ -24,6 +24,8 @@ from r6.actions import errors
 from r6.actions.confirmations import reviewed_answers_digest
 from r6.actions.registry import ExecutionResult, register_executor
 from r6.models import R6Resource
+from r6.safe_read import referenced_patient_id
+from r6.sample_records import is_sample_patient
 
 
 class FormFillExecutor:
@@ -153,9 +155,14 @@ class FormFillExecutor:
             subject_ref = (reviewed_qr.get('subject') or {}).get('reference')
             subject_label = reviewed_subject_label(reviewed_qr)
             reviewed_on = reviewed_qr.get('authored')
+            # Whether the person is made up is the server's own record of
+            # them, so it is read now rather than taken from the answers.
+            made_up = is_sample_patient(action.tenant_id,
+                                        referenced_patient_id(subject_ref))
             pdf_bytes = render_questionnaire_response_pdf(
                 reviewed_qr, questionnaire=questionnaire,
-                reviewed_on=reviewed_on, subject_label=subject_label)
+                reviewed_on=reviewed_on, subject_label=subject_label,
+                made_up=made_up)
 
             # (6) Persist the PDF as a FHIR DocumentReference, and record its
             # id on the action, in ONE commit (#1173). The lock on a delivered
