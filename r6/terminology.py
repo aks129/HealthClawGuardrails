@@ -52,6 +52,8 @@ conditions, and high-frequency maintenance medications.
 from __future__ import annotations
 
 import collections
+import contextlib
+import contextvars
 import re
 
 from r6 import code_names as _code_names
@@ -421,6 +423,8 @@ _ABSENCE_TEXT: dict[tuple[str, str], str] = {
 
 # Codes seen that we had no label for. Read with unlabelled_codes(); this is how
 # the map grows from evidence instead of guesswork.
+# Under `fixed_names` this also counts codes the live service was not asked
+# for: the names that ship with the app lack them all the same.
 _MISSES: collections.Counter = collections.Counter()
 
 #: A SNOMED CT concept id: 6 to 18 digits, no leading zero.
@@ -457,12 +461,29 @@ def canonical_system(system: str | None) -> str:
     return _SYSTEM_ALIASES.get(system.strip(), system.strip())
 
 
+_FIXED_NAMES = contextvars.ContextVar("fixed_names", default=False)
+
+
+@contextlib.contextmanager
+def fixed_names():
+    """Name codes only from what ships with the app, for a page a person
+    approves: it is drafted again at the submit, and a live service can
+    answer one and not the other. Only inside the block: see
+    tests/actions/test_review_fixed_names.py."""
+    token = _FIXED_NAMES.set(True)
+    try:
+        yield
+    finally:
+        _FIXED_NAMES.reset(token)
+
+
 def lookup(system: str | None, code: str | None) -> str | None:
     """The server's label for a code, or None if we don't know it.
 
     Static table first, then the file shipped with the app, then the opt-in
-    runtime resolver. None is still a valid, useful answer: the caller says
-    "a record is here I could not read" rather than inventing a name.
+    runtime resolver, unless `fixed_names` is on. None is still a valid,
+    useful answer: the caller says "a record is here I could not read" rather
+    than inventing a name.
 
     The resolver is reached through the MODULE attribute, not a bound import,
     so a test can replace `r6.terminology_resolver.resolve` by path and have
@@ -485,7 +506,9 @@ def lookup(system: str | None, code: str | None) -> str | None:
         return label
 
     try:
-        label = _code_names.name_of(*key) or _resolver_mod.resolve(*key)
+        label = _code_names.name_of(*key)
+        if label is None and not _FIXED_NAMES.get():
+            label = _resolver_mod.resolve(*key)
     except Exception:  # noqa: BLE001 — a label is never worth failing a read
         label = None
     # An answer that reads as an absence or status statement is never a

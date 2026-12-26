@@ -69,7 +69,8 @@ from r6.safe_read import as_dict, patient_named
 from r6.sdc.intake import intake_questionnaire
 from r6.sdc.populate import (POPULATED_ROW_SOURCE_URL, one_row_per_condition,
                              populate_questionnaire)
-from r6.terminology import ABSENCE_CONCEPTS, absence_text, is_absence_coding
+from r6.terminology import (ABSENCE_CONCEPTS, absence_text, fixed_names,
+                            is_absence_coding)
 from r6 import voice as voices
 from r6.access import Scope, require_grant, require_open_tenant
 
@@ -497,7 +498,11 @@ def _gather_content(tenant_id, patient, subject_ref=None):
 def _draft_qr(action, tenant_id):
     """Populate the built-in intake from the tenant's FHIR -> draft QR.
     Deterministic: population order fixes the med/allergy/condition row indices
-    used by both the rendered page and the POST gate.
+    used by both the rendered page and the POST gate, and no live service is
+    asked for a name, so both name a record alike
+    (test_review_fixed_names.py::test_page_and_submit_use_the_same_names).
+    Two limits: a deploy between the two can change a shipped name, and a
+    record coded only in SNOMED CT mostly has no name here.
 
     Returns the content marker alongside the QR — an empty QR alone cannot say
     whether the record is empty or unread, and the page has to say which.
@@ -513,7 +518,8 @@ def _draft_qr(action, tenant_id):
     subject_ref = (action.payload.get('subject') or {}).get('reference') \
         if isinstance(action.payload.get('subject'), dict) else None
     patient = _load_patient(tenant_id, subject_ref)
-    content = _gather_content(tenant_id, patient, subject_ref)
+    with fixed_names():
+        content = _gather_content(tenant_id, patient, subject_ref)
     qr, _issues = populate_questionnaire(questionnaire, patient,
                                          one_row_per_condition(
                                              content.resources))
