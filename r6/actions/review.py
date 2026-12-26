@@ -511,7 +511,8 @@ def _draft_qr(action, tenant_id):
     Raises WhoseFormUnclear before anything is drafted.
 
     The submit drafts the rows again. A name found in between would differ
-    from the one the person saw, so names are settled first (#1364)."""
+    from the one the person saw, so names are settled first (#1364). That
+    narrows the gap; it does not close it when the service was down."""
     settle_names()
     questionnaire = intake_questionnaire()
     subject_ref = (action.payload.get('subject') or {}).get('reference') \

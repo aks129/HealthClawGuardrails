@@ -247,6 +247,7 @@ def test_what_is_not_shaped_like_a_code_is_never_sent(
 
 def test_a_full_queue_drops_the_code_and_does_not_block(app, service,
                                                         monkeypatch):
+    """MUTATION: note the code as waiting when the queue is full -> red."""
     monkeypatch.setattr(terminology_labels, "_QUEUE",
                         type(terminology_labels._QUEUE)(maxsize=1))
     terminology_labels.later((ICD10, "L40.9"))

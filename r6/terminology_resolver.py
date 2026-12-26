@@ -36,9 +36,10 @@ Three properties this must never lose
    resolved on a later request. A partially-labelled answer now beats a
    complete one after a timeout. The clock is read before each request, so
    the ceiling is the budget plus one timeout (about 5s). The intake
-   review is the one exception (``settle_names``): 4s plus one timeout, for
-   the page and again for the submit. Reading the stored names, at most
-   once in 30 seconds in a process, is outside these limits.
+   review is the one exception (``settle_names``): 4s plus one timeout,
+   about 9s in all, for the page and again for the submit. Reading the
+   stored names, at most once in 30 seconds in a process, is outside these
+   limits.
 
 3. **It cannot leak PHI.** Only ``(system, code)`` is sent. No tenant, no
    patient, no agent id, no free text. A code's meaning is a property of the
@@ -256,8 +257,7 @@ def resolve(system: str, code: str) -> str | None:
         return None
     except Exception:  # noqa: BLE001 — a label is never worth failing a read
         # The system only: a code slot can hold free text.
-        logger.debug("terminology lookup failed (system %s)",
-                     system, exc_info=True)
+        logger.debug("terminology lookup failed (system %s)", system)
         if in_request:
             _PAUSED_UNTIL[system] = time.monotonic() + PAUSE_SECONDS
             _labels_mod.later(key)
