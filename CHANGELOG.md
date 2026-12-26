@@ -7,6 +7,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Fasten imports: a failure event that arrives after an import has finished no
+  longer marks it failed. The late event is recorded in the audit trail, and a
+  failure that names no connection is now recorded under the account the
+  import belongs to (#1349).
 - Names for ICD-10-CM, RxNorm and CVX codes now ship with the app, in
   `r6/data/code_names.sqlite3`. They are used after our own wording and before
   the live lookup, which still answers for other codes when it is switched on.
