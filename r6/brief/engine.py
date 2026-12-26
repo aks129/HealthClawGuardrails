@@ -650,7 +650,8 @@ def build_labs(observations: list[dict],
 
 #: The same measurement under more than one LOINC code, by one name each: a
 #: portal sends a height in inches and again in centimetres (#1364). FHIR's
-#: vital-signs profiles, with the measured and stated height and weight.
+#: vital-signs profiles, with the measured and stated height and weight. This
+#: only groups; the names are in r6/terminology.py.
 _VITAL_KIND = {
     "85354-9": "blood pressure", "55284-4": "blood pressure",
     _SYSTOLIC: "systolic", _DIASTOLIC: "diastolic",
@@ -746,7 +747,8 @@ PLANNED_DAY_PASSED = ("Planned. That date has passed, and this record doesn't "
 
 def _planned_day_passed(enc: dict, today: str) -> bool:
     """Every day the record gives for a planned visit is before `today`, each
-    compared at its own precision: "2026" has not passed during 2026."""
+    compared at its own precision: "2026" has not passed during 2026. The
+    planned dates are R5 names; a feed that sends them is read all the same."""
     if enc.get("status") != "planned":
         return False
     period = as_dict(enc.get("period"))

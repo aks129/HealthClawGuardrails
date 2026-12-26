@@ -66,6 +66,23 @@ def test_a_vital_with_no_category_is_known_by_its_code():
     assert ids == ["lab-2345-7-2026-05-01T08:00:00Z", "v-8867-4"]
 
 
+def test_a_result_that_does_not_say_what_it_is_counts_as_a_lab():
+    """MUTATION: return "other" at the end of _result_group -> red."""
+    unsaid = _obs("unsaid", "2345-7", 95, "mg/dL", when="2026-04-01")
+    survey = _obs("survey", "2345-7", 1, "1", "survey")
+    assert [f.source_id for f in _results(
+        [_vital("8867-4", 70, "%"), survey, unsaid])] == [
+        "unsaid", "v-8867-4", "survey"]
+
+
+def test_of_one_days_readings_the_one_we_can_name_is_shown():
+    """MUTATION: drop the UNLABELLED test in rank -> red."""
+    [row] = _results([
+        _vital("8302-2", 70, "[in_i]", "named"),
+        _vital("3137-7", 70, "[in_i]", "unnamed", "2026-05-01T09:05:00Z")])
+    assert row.source_id == "named"
+
+
 def test_a_reading_the_lab_took_is_a_lab():
     rows = _results([_vital("2708-6", 97, "%", category="laboratory"),
                      _vital("59408-5", 98, "%")])
@@ -192,6 +209,21 @@ def test_one_condition_we_cannot_name_still_has_its_line():
 
 
 # --- the endpoint -------------------------------------------------------------
+
+def test_the_endpoint_waits_until_the_day_is_over_everywhere(
+        app, client, tenant_id, tenant_headers, monkeypatch):
+    """MUTATION: pass the UTC date in the route -> red."""
+    monkeypatch.setattr("r6.brief.routes.today_everywhere",
+                        lambda: "2020-01-02")
+    for day in ("2020-01-01", "2020-01-02"):
+        _store(app, dict(_visit(period={"start": day}), id=day), tenant_id)
+    body = client.get(_URL, headers=tenant_headers).get_json()
+    fields = [json.loads(f["valueString"]) for e in body["extension"]
+              if e["url"].endswith("section-visits")
+              for f in e["extension"] if f["url"] == "field"]
+    assert {f["sourceId"]: f["value"] for f in fields} == {
+        "2020-01-01": PLANNED_DAY_PASSED, "2020-01-02": "Planned"}
+
 
 def test_the_endpoint_shows_all_of_it(app, client, tenant_id, tenant_headers):
     """Through redaction, which must keep the categories the order needs:
