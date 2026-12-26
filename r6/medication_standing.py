@@ -1,7 +1,9 @@
-"""Does an order say that the person takes a medicine now? (#1300, #1379)
+"""Does an order say that the person takes a medicine now? (#1293, #1300,
+#1379)
 
 One rule, so that the pages which list current medicines agree. It reads the
-record's own flags and never its text.
+record's own flags and never its text. The one thing a page still decides is
+what to do with an order that is on hold (PAUSED).
 
 Why `intent: plan` is not simply "planned": US Core's Medication List page
 (https://hl7.org/fhir/us/core/medication-list.html) uses it for REPORTED
@@ -9,10 +11,13 @@ medicines, the over-the-counter and self-prescribed ones among them, and asks
 clients to read `intent=order,plan` for a list of active medicines.
 """
 
-from r6.safe_read import subject_reference
+from r6.safe_read import referenced_id, subject_reference
 
 #: May be listed as a current medicine.
 LISTED = "listed"
+#: On hold, and otherwise one that would be LISTED. The intake form lists it
+#: and asks the person; the visit brief leaves it off.
+PAUSED = "paused"
 #: Finished, called off, made in error, or a draft.
 PAST = "past"
 #: An order NOT to use the medicine.
@@ -25,15 +30,15 @@ ONLY_PLANNED = "only-planned"
 NOT_CONFIRMED = "not-confirmed"
 
 _TELL = " Tell the clinic if you take it."
+_CHECK = " Check with a pharmacist or doctor."
 #: What a page says of an order it does not list as current: a heading, a
 #: sentence, and one more for the person whose records they are. In the order
-#: they are shown. PAST has none: it names no medicine.
+#: they are shown. PAST and PAUSED have none.
 WORDS = {
     DO_NOT_TAKE: ("Do not take", "There is an order on record not to use "
-                  "this. Check with a pharmacist or doctor.", ""),
+                  "this.", _CHECK),
     UNREADABLE: ("We can't tell", "We couldn't read if this is an order to "
-                 "use the medicine or an order not to use it. Check with a "
-                 "pharmacist or doctor.", ""),
+                 "use the medicine or an order not to use it.", _CHECK),
     ONLY_PLANNED: ("Only planned", "This was suggested, not prescribed.",
                    _TELL),
     NOT_CONFIRMED: ("Planned or reported", "This is not a prescription we "
@@ -53,7 +58,9 @@ def _is_reported(order):
     if subject_reference(order, "reportedReference"):
         return True
     requester = subject_reference(order, "requester") or ""
-    return any(f"/{kind}/" in f"/{requester}" for kind in _REPORTERS)
+    # A urn:uuid does not say what kind of record it names.
+    return not requester.startswith("urn:") and any(
+        referenced_id(requester, kind) for kind in _REPORTERS)
 
 
 def standing(order):
@@ -77,4 +84,4 @@ def standing(order):
         return ONLY_PLANNED
     if intent == "plan" and not _is_reported(order):
         return NOT_CONFIRMED
-    return LISTED
+    return PAUSED if status == "on-hold" else LISTED

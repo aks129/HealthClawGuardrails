@@ -1,4 +1,5 @@
-"""When an order may be called a current medicine (#1300, #1379).
+"""When an order may be called a current medicine (#1293, #1300,
+#1379).
 
 The rule for `intent: plan` follows US Core's Medication List page
 (https://hl7.org/fhir/us/core/medication-list.html), which uses it for
@@ -13,6 +14,7 @@ from r6.medication_standing import (
     NOT_CONFIRMED,
     ONLY_PLANNED,
     PAST,
+    PAUSED,
     UNREADABLE,
     standing,
 )
@@ -23,6 +25,7 @@ REPORTED = [{'reportedBoolean': True}, {'reported': True},
             {'reportedReference': {'reference': 'Practitioner/p'}},
             {'requester': {'reference': 'Patient/p'}},
             {'requester': {'reference': 'https://x.test/fhir/Patient/p'}},
+            {'requester': {'reference': 'Patient/p/_history/2'}},
             {'requester': {'reference': 'RelatedPerson/r'}}]
 
 
@@ -58,7 +61,8 @@ def test_a_reported_plan_is_listed(mark):
     {'reportedReference': {}}, {'reportedReference': 'Patient/p'},
     {'requester': {'reference': 'Practitioner/p'}},
     {'requester': {'reference': 'urn:uuid:p'}}, {'requester': 'Patient/p'},
-    {'requester': {'reference': 'Practitioner/Patient'}}], ids=repr)
+    {'requester': {'reference': 'Practitioner/Patient'}},
+    {'requester': {'reference': 'Practitioner/Patient/_history/1'}}], ids=repr)
 def test_a_plan_with_no_such_mark_is_not_confirmed(mark):
     """MUTATION: list every plan -> red.
     MUTATION: take any requester as the person -> red."""
@@ -102,3 +106,15 @@ def test_an_unreadable_status_or_intent_stays_on_the_list(field, value):
     order = _order(intent='order')
     del order[field]
     assert standing(order) == LISTED
+
+
+@pytest.mark.parametrize('fields,expected', [
+    ({'intent': 'order'}, PAUSED), ({}, PAUSED),
+    ({'intent': 'plan', 'reportedBoolean': True}, PAUSED),
+    ({'intent': 'proposal'}, ONLY_PLANNED), ({'intent': 'plan'}, NOT_CONFIRMED),
+    ({'doNotPerform': 'x'}, UNREADABLE), ({'doNotPerform': True}, DO_NOT_TAKE)],
+    ids=repr)
+def test_on_hold_is_paused_only_when_it_would_be_listed(fields, expected):
+    """MUTATION: call one on hold listed -> red.
+    MUTATION: read on-hold before the flag and the intent -> red."""
+    assert standing(_order(**dict(fields, status='on-hold'))) == expected

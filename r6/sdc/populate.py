@@ -46,7 +46,7 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
-from r6.medication_standing import LISTED, PAST, standing
+from r6.medication_standing import LISTED, PAST, PAUSED, standing
 from r6.safe_read import (as_dict, as_list, codes, codings, is_number,
                           string_field)
 from r6.sdc.expressions import build_context, evaluate
@@ -161,11 +161,11 @@ def _status_codes(resource, field):
 
 
 def _medication_request_included(resource):
-    """An order whose status is missing or unreadable is listed
+    """An order on hold, or whose status is missing or unreadable, is listed
     (r6/medication_standing.py), since leaving it off would say nothing. The
     review asks "Still taking?" of each row; a caller of $populate is told on
     the row (MEDICINE_STATUS_UNCLEAR_URL)."""
-    return standing(resource) == LISTED
+    return standing(resource) in (LISTED, PAUSED)
 
 
 def medicines_left_off(content_resources, subject):
@@ -177,7 +177,7 @@ def medicines_left_off(content_resources, subject):
             for r in content_resources or []
             if r.get("resourceType") == "MedicationRequest"
             and _references_subject(r, "subject", subject_ref)
-            and standing(r) != LISTED]
+            and not _medication_request_included(r)]
 
 
 def _allergy_intolerance_included(resource):

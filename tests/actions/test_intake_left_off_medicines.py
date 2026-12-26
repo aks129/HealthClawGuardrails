@@ -36,9 +36,9 @@ PROPOSAL = {'intent': 'proposal'}
 PLAN = {'intent': 'plan'}
 #: fields of the order -> (data-left-off, heading, a phrase of its sentence)
 LEFT_OFF = [
-    (DO_NOT, 'do-not-take', 'Do not take', 'order on record not to use'),
+    (DO_NOT, 'do-not-take', 'Do not take', 'not to use this. Check with a pharmacist or doctor.'),
     (dict(PLAN, reportedBoolean=True, **DO_NOT), 'do-not-take',
-     'Do not take', 'order on record not to use'),
+     'Do not take', 'not to use this. Check with a pharmacist or doctor.'),
     ({'doNotPerform': 'yes'}, 'unreadable', "We can't tell",
      "We couldn't read if this is an order to use the medicine"),
     (PROPOSAL, 'only-planned', 'Only planned', 'suggested, not prescribed'),
@@ -104,11 +104,12 @@ def test_a_plan_with_no_mark_is_not_called_only_planned(page):
 
 @pytest.mark.parametrize('fields', [
     dict(PLAN, reportedBoolean=True), {'status': None}, {'status': 'unknown'},
-    {'status': ['active']}, {'intent': None}, {'intent': 'nonsense'}],
+    {'status': ['active']}, {'status': 'on-hold'}, {'intent': None}, {'intent': 'nonsense'}],
     ids=repr)
 def test_one_that_may_be_current_is_asked_about(page, fields):
     """An order with no status was left off in silence (#1300).
-    MUTATION: leave off a status we do not recognise -> red."""
+    MUTATION: leave off a status we do not recognise -> red.
+    MUTATION: leave off an order on hold -> red."""
     _, html = page(_order(**fields))
     assert len(_asked(html)) == 1 and _notes(html) == {}
 
@@ -155,7 +156,7 @@ def test_another_persons_order_is_not_mentioned(page):
     assert _notes(html) == {} and other['id'] not in html
 
 
-def test_the_sample_page_does_not_speak_to_the_reader(
+def test_the_sample_notes_ask_nothing_of_the_reader(
         app, client, tenant_id, tenant_headers, auth_headers, monkeypatch):
     """MUTATION: drop the sample wording -> red."""
     monkeypatch.setattr('r6.actions.review.internal_secret_presented',
@@ -170,7 +171,8 @@ def test_the_sample_page_does_not_speak_to_the_reader(
     notes = _notes(html)
     assert set(notes) == {'do-not-take', 'not-confirmed', 'only-planned',
                           'past'}
-    assert not [n for n in notes.values() if 'you' in n.lower().split()]
+    assert not [n for n in notes.values()
+                if {'you', 'check', 'tell'} & set(n.lower().split())]
 
 
 def _pdf(app, client, tenant_id, auth_headers, action_id, answers):
