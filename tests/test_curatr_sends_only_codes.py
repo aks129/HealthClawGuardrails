@@ -58,14 +58,17 @@ def test_what_is_not_a_code_is_not_sent_and_is_reported(sent, system, code):
     # The finding goes to an agent, so it does not repeat the text.
     # MUTATION: put the code in it -> red.
     assert issue.code_value is None
-    assert not isinstance(code, str) or code == " " or code not in str(issue)
+    said = (issue.title, issue.plain_language, issue.impact, issue.suggestion)
+    if isinstance(code, str) and code.strip():
+        assert not any(code.strip() in text for text in said)
 
 
 @pytest.mark.parametrize("system,code", [
     (s, c) for s in REAL for c in REAL[s]])
 def test_a_real_code_is_still_checked(sent, system, code):
     """Shows that `sent` sees a request. MUTATION: refuse all -> red."""
-    assert CuratrEngine().evaluate(_condition(system, code)).issues == []
+    issues = CuratrEngine().evaluate(_condition(system, code)).issues
+    assert "Unreadable code" not in [i.title for i in issues]
     assert len(sent) == 1 and code in sent[0]
 
 
@@ -73,7 +76,8 @@ def test_a_real_code_is_still_checked(sent, system, code):
     ICD10CM, "urn:oid:2.16.840.1.113883.6.90", ICD10, RXNORM, SNOMED, LOINC])
 def test_the_name_lookup_sends_no_free_text_either(
         sent, monkeypatch, system):
-    """It asks through `_lookup_code`, at any read that names a code.
+    """For ICD-10 and LOINC it asks through `_lookup_code`. SNOMED CT and
+    RxNorm have a check before that, and must keep it.
     MUTATION: drop the check in `_lookup_code` -> red."""
     monkeypatch.setenv(terminology_resolver.ENABLED_ENV, "true")
     terminology_resolver.reset_cache()

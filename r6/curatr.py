@@ -84,6 +84,7 @@ SUPPORTED_VALIDATION_SYSTEMS = {
 #: note, and what we look up leaves for a public service. A number that has
 #: the format of a code cannot be told from one. QA0 and QA1 came with
 #: ICD-10-CM 2027, the first categories whose second character is a letter.
+#: LOINC groups (LG) and answer lists (LL) name no single result: left out.
 _ICD10 = re.compile(r"(?:[A-Z][0-9][0-9A-Z]|QA[0-9])(?:\.?[0-9A-Z]{1,4})?",
                     re.I | re.A)
 CODE_SHAPES = {
@@ -621,15 +622,15 @@ class CuratrEngine:
                     severity="warning",
                     title="Unreadable code",
                     plain_language=(
-                        f"What is written here is not a {name} code, so it "
-                        "was not checked."
+                        "What is written here does not have the format of "
+                        f"{name}, so it was not checked."
                     ),
                     impact=(
                         "Other health systems cannot match this entry by "
                         "its code."
                     ),
                     suggestion=(
-                        f"Ask your provider for the correct {name} code."
+                        f"Ask your provider for the correct code in {name}."
                     ),
                     code_system=system,
                 ))
