@@ -14,6 +14,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   intake form", and its footer gives the review date in words, marked "(UTC)"
   when the stored time is UTC. A missing or unreadable date is said to be not
   available.
+- Care gaps: a diabetes entry marked as ruled out, or as entered in error, no
+  longer makes the A1c check apply, there or in the visit brief (#1308).
 - When the live service for code names fails or times out, the code is asked
   for again later. Before, the failure was kept as "no name" until the next
   restart. After a failure that service is paused for 60 seconds, and the code

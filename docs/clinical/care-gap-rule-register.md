@@ -86,7 +86,7 @@ being normal — which, per the row above, this rule does not check.
 | Cadence | Every 6 months |
 | Source | `ada` — "American Diabetes Association Standards of Care." Guideline year: **not encoded** |
 | What closes the gap | `Observation` with code `4548-4` or `17856-6` |
-| What is NOT read | The A1c result itself — any recorded A1c closes the gap regardless of value, so the rule reports *monitoring*, never control. `Condition.clinicalStatus` is also ignored: a resolved or refuted diabetes Condition still puts a patient in the population |
+| What is NOT read | The A1c result itself — any recorded A1c closes the gap regardless of value, so the rule reports *monitoring*, never control. `Condition.clinicalStatus` is also ignored: a resolved diabetes Condition still puts a patient in the population, which is a question for the reviewing clinician |
 | Related eCQM | CMS122 (related, not implemented) |
 | Status | released — **and the one rule flagged as unreviewed** |
 
@@ -95,6 +95,10 @@ being normal — which, per the row above, this rule does not check.
 - ICD-10 / ICD-9 by prefix: `E10`, `E11`, `E13`, `250`
 - SNOMED exactly (never by prefix): `73211009`, `44054006`, `46635009`,
   `190330002`, `422034002`
+
+A `Condition` whose `verificationStatus` is `refuted` or `entered-in-error` is
+not a diagnosis and is skipped (#1308). One with no `verificationStatus`, or one
+that cannot be read, still counts.
 
 **When no diagnosis is found**, the rule reports `not_applicable` with the note
 *"no diabetes diagnosis found in your connected records"*. Changed by council
