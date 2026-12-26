@@ -752,14 +752,15 @@ ALLERGIES_NONE_LISTED = ("None are listed in these records. That does not "
                          "mean there are none. Tell the clinic about any "
                          "allergy.")
 
-#: An allergy with no code, or one whose code we cannot name. The record may
-#: name it in words, which are upstream text and never shown. Not UNKNOWN:
-#: under "Allergies" that reads as "it is not known if there are any".
-ALLERGY_UNNAMED = "An allergy we can't name"
-#: After the status of such an allergy.
-ALLERGY_NAME_NOT_SHOWN = "The name isn't shown here."
+#: An allergy entry with no code, or with a code we cannot name. What it says
+#: in words is upstream text and never shown, and it may be that there are no
+#: allergies. So nothing on the row says that there is one. Not UNKNOWN: under
+#: "Allergies" that reads as "it is not known if there are any".
+ALLERGY_UNREADABLE = "An allergy entry we can't read"
+#: After the status of such an entry.
+ALLERGY_NOT_SHOWN = "We can't show what this entry says."
 #: Added to that for the person whose records they are.
-ALLERGY_TELL = " If you know what it is, tell the clinic."
+ALLERGY_TELL = " Tell the clinic about any allergy you have."
 
 #: clinicalStatus as (sort order, word). One with no status, or a status we
 #: do not know, sorts between the current allergies and the past ones.
@@ -776,7 +777,8 @@ def build_allergies(allergies: list[dict],
     status or cannot be named is still listed. Left out: an entry refuted or
     made in error, and one coded only as an absence ("no known allergy"),
     which is no allergy and is never repeated as a fact. One the record
-    calls unconfirmed says so beside its status.
+    calls unconfirmed says so beside its status. On an entry we cannot read,
+    the status is given as the record's word.
     """
     rows = []
     for a in allergies:
@@ -785,14 +787,16 @@ def build_allergies(allergies: list[dict],
             continue
         status = next(iter(codes(a.get("clinicalStatus"))), "")
         rank, word = _ALLERGY_STATUS.get(status, (1, "Status not listed"))
+        name = _concept_label(a.get("code"))
+        if not name and status in _ALLERGY_STATUS:
+            word = f"Marked {word.lower()} in the record"
         if "unconfirmed" in verification:
             word += ", not confirmed"
-        name = _concept_label(a.get("code"))
         if not name:
-            word += ". " + ALLERGY_NAME_NOT_SHOWN
+            word += ". " + ALLERGY_NOT_SHOWN
             word += "" if voice == SAMPLE else ALLERGY_TELL
         rows.append((rank, BriefField(
-            label=name or ALLERGY_UNNAMED,
+            label=name or ALLERGY_UNREADABLE,
             value=word,
             source_type="AllergyIntolerance",
             source_id=a.get("id", ""),

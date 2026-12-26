@@ -14,9 +14,9 @@ import json
 import pytest
 
 from r6.brief.engine import (
-    ALLERGY_NAME_NOT_SHOWN,
+    ALLERGY_NOT_SHOWN,
     ALLERGY_TELL,
-    ALLERGY_UNNAMED,
+    ALLERGY_UNREADABLE,
     ALLERGIES_NONE_LISTED,
     DATE_NOT_SHOWN,
     DOSE_NOT_LISTED,
@@ -120,12 +120,12 @@ def test_an_allergy_is_never_hidden_for_its_status_or_its_code():
          "code": "x", "clinicalStatus": {"coding": []},
          "verificationStatus": ["x"]},
     ])
-    unnamed = ". " + ALLERGY_NAME_NOT_SHOWN + ALLERGY_TELL
+    unread = ". " + ALLERGY_NOT_SHOWN + ALLERGY_TELL
     assert [(f.source_id, f.label, f.value) for f in fields] == [
-        ("odd", ALLERGY_UNNAMED, "Active" + unnamed),
+        ("odd", ALLERGY_UNREADABLE, "Marked active in the record" + unread),
         ("bare", "Allergy to penicillin", "Status not listed"),
-        ("nocode", ALLERGY_UNNAMED, "Status not listed" + unnamed),
-        ("junk", ALLERGY_UNNAMED, "Status not listed" + unnamed),
+        ("nocode", ALLERGY_UNREADABLE, "Status not listed" + unread),
+        ("junk", ALLERGY_UNREADABLE, "Status not listed" + unread),
         ("past", "Allergy to penicillin", "Resolved"),
     ]
 
@@ -141,35 +141,46 @@ def test_a_past_allergy_says_so_and_comes_after_a_current_one(clinical, word):
 
 
 @pytest.mark.parametrize("code", [
-    {"text": _CANARY}, {"coding": [
+    {"text": _CANARY}, {"text": "No known allergies"}, {"coding": [
         {"system": _SNOMED, "code": "999999999999", "display": _CANARY}]},
-    None], ids=["words only", "no name for the code", "nothing"])
-def test_an_allergy_we_cannot_name_says_so_and_what_to_do(code):
-    """Never the record's own words, and never "Unknown", which under
-    "Allergies" reads as "it is not known if there are any".
+    None], ids=["words only", "says there are none", "no name for the code",
+                "nothing"])
+def test_an_allergy_entry_we_cannot_read_says_so_and_what_to_do(code):
+    """Never the record's own words. An entry that says in words that there
+    are no allergies gets the same row, so the row must be true of it too:
+    it never says that there is an allergy, or that it has a name.
     MUTATION: name it from `text` or `display` -> red. MUTATION: keep the
     old names -> red. MUTATION: ask the sample person to tell -> red."""
     allergy = dict(_allergy("a1"), code=code)
     for voice, value in (
-            (PATIENT, "Active. The name isn't shown here. If you know what "
-                      "it is, tell the clinic."),
-            (SAMPLE, "Active. The name isn't shown here.")):
+            (PATIENT, "Marked active in the record. We can't show what this "
+                      "entry says. Tell the clinic about any allergy you "
+                      "have."),
+            (SAMPLE, "Marked active in the record. We can't show what this "
+                     "entry says.")):
         [field] = build_allergies([allergy], voice)
         assert (field.label, field.value) == (
-            "An allergy we can't name", value)
+            "An allergy entry we can't read", value)
 
 
-@pytest.mark.parametrize("clinical,value", [
-    ("active", "Active, not confirmed"),
-    ("inactive", "Inactive, not confirmed"),
-    ("resolved", "Resolved, not confirmed"),
-    (None, "Status not listed, not confirmed")])
-def test_an_unconfirmed_allergy_says_so_whatever_its_status(clinical, value):
-    """MUTATION: leave out "not confirmed" -> red."""
-    allergy = _allergy("a1", clinical=clinical, verification="unconfirmed")
-    assert [f.value for f in build_allergies([allergy])] == [value]
-    [unnamed] = build_allergies([dict(allergy, code=None)], SAMPLE)
-    assert unnamed.value == f"{value}. {ALLERGY_NAME_NOT_SHOWN}"
+@pytest.mark.parametrize("clinical,named,unread", [
+    ("active", "Active", "Marked active in the record"),
+    ("inactive", "Inactive", "Marked inactive in the record"),
+    ("resolved", "Resolved", "Marked resolved in the record"),
+    ("odd", "Status not listed", "Status not listed"),
+    (None, "Status not listed", "Status not listed")])
+@pytest.mark.parametrize("verification,said", [
+    ("confirmed", ""), ("unconfirmed", ", not confirmed")])
+def test_each_status_an_allergy_can_show(
+        clinical, named, unread, verification, said):
+    """Every status a person can see. An entry we cannot read says whose
+    word the status is; one with a name reads as before.
+    MUTATION: leave out "not confirmed" -> red. MUTATION: put "Marked" on a
+    named row, or leave it off the other -> red."""
+    allergy = _allergy("a1", clinical=clinical, verification=verification)
+    assert [f.value for f in build_allergies([allergy])] == [named + said]
+    [field] = build_allergies([dict(allergy, code=None)], SAMPLE)
+    assert field.value == f"{unread}{said}. {ALLERGY_NOT_SHOWN}"
 
 
 @pytest.mark.parametrize("verification", ["confirmed", "presumed", None])
@@ -521,9 +532,10 @@ def test_the_route_words_the_sections_for_the_sample_person(
     monkeypatch.setattr("r6.internal_auth.internal_secret_presented",
                         lambda: True)
     _store(app, tenant_id, _statement("m1", "unknown"),
-           dict(_allergy("a1"), code={"text": _CANARY}))
+           dict(_allergy("a1"), code={"text": "No known allergies"}))
     r = client.get(_URL, headers=tenant_headers, query_string={
         "include": _ALL, "voice": SAMPLE})
     said = r.get_data(as_text=True)
     assert MEDICINE_NOT_STATED in said and CHECK_WITH.strip() not in said
-    assert ALLERGY_NAME_NOT_SHOWN in said and ALLERGY_TELL not in said
+    assert ALLERGY_NOT_SHOWN in said and ALLERGY_TELL not in said
+    assert "no known" not in said.lower()
