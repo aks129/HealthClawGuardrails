@@ -14,8 +14,10 @@ from r6.actions.models import ProposedAction
 from r6.models import R6Resource
 from r6.sdc.extract import extract_resources
 from r6.sdc.intake import intake_questionnaire
+from r6.sdc.pdf import MEDICINES_LEFT_OFF
 from r6.sdc.populate import POPULATED_ROW_SOURCE_URL, populate_questionnaire
 from r6.stepup import generate_step_up_token
+from tests.actions.test_intake_left_off_medicines import DO_NOT, _order
 from tests.actions.test_review_flow import (
     MED_A,
     MED_B,
@@ -42,8 +44,8 @@ def review(app, client, tenant_id, tenant_headers, auth_headers, monkeypatch):
     stored answers by section, and the text of the PDF by section."""
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
 
-    def _review(first, second):
-        _seed(app, tenant_id, [PATIENT, MED_A, MED_B])
+    def _review(first, second, *more):
+        _seed(app, tenant_id, [PATIENT, MED_A, MED_B, *more])
         action_id = _staged_form_fill(client, tenant_headers, auth_headers)
         html = _get(client, auth_headers, action_id).get_data(as_text=True)
         r = _post(client, _person(client, auth_headers, action_id), action_id,
@@ -95,6 +97,17 @@ def test_not_anymore_is_listed_apart_and_not_as_current(review):
     stopped = _between(pdf, STOPPED, NEXT)
     assert 'isinopril' in stopped and 'etformin' not in stopped
     assert 'Dose' not in stopped
+
+
+def test_one_the_person_stopped_is_not_called_an_order_not_to_use(review):
+    """The sentence under the current list says what kind each missing order
+    is. A medicine answered "Not anymore" is missing too, is none of those
+    kinds, and is printed next (#1386).
+    MUTATION: say only that some medicines are not in the list -> red."""
+    _, _, pdf = review('yes', 'no', _order(**DO_NOT))
+    assert MEDICINES_LEFT_OFF in _between(pdf, CURRENT, STOPPED)
+    assert 'the patient was not asked about them' in MEDICINES_LEFT_OFF
+    assert 'isinopril' in _between(pdf, STOPPED, NEXT)
 
 
 def test_when_none_is_still_taken_the_current_list_names_none(review):

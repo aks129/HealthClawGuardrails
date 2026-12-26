@@ -9,7 +9,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 - Intake form: a medicine the person answers "Not anymore" about is no longer
   printed under "Current medications". The form lists it under "Medications
-  the patient says they no longer take", and the page says so (#1382).
+  the patient says they no longer take", and the page says so. The PDF's note
+  about orders left off the list now says the patient was not asked about
+  them, so it is not read as covering those medicines (#1382).
 - Intake form: an order not to use a medicine, a proposal, and a plan that is
   not marked as reported are no longer listed as current medicines. The review
   page names them apart, and the PDF tells the clinic that some orders are not
