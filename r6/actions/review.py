@@ -1118,8 +1118,9 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
 
 def _no_longer_taken(row):
     """A medicine row under the ids of the "no longer take" section, by name
-    only. Redaction removes the directions, and a blank dose beside a
-    medicine the person stopped would read as "none on record"."""
+    only. Redaction removes the directions, so the dose is always blank, and
+    asking the clinic about the dose of a medicine the person stopped adds
+    nothing."""
     return dict(row, linkId='medications-no-longer-taken.item', item=[
         dict(leaf, linkId='medications-no-longer-taken.item.name')
         for leaf in row['item'] if leaf['linkId'] == 'medications.item.name'])

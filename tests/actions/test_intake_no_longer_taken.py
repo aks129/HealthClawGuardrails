@@ -14,7 +14,7 @@ from r6.actions.models import ProposedAction
 from r6.models import R6Resource
 from r6.sdc.extract import extract_resources
 from r6.sdc.intake import intake_questionnaire
-from r6.sdc.pdf import MEDICINES_LEFT_OFF
+from r6.sdc.pdf import MEDICINES_LEFT_OFF, NONE_MARKED_CURRENT
 from r6.sdc.populate import POPULATED_ROW_SOURCE_URL, populate_questionnaire
 from r6.stepup import generate_step_up_token
 from tests.actions.test_intake_left_off_medicines import DO_NOT, _order
@@ -111,12 +111,14 @@ def test_one_the_person_stopped_is_not_called_an_order_not_to_use(review):
 
 
 def test_when_none_is_still_taken_the_current_list_names_none(review):
-    """And nobody is said to take no medicines: that is its own answer."""
+    """And nobody is said to take no medicines: that is its own answer.
+    MUTATION: print nothing under the empty current list -> red."""
     _, stored, pdf = review('no', 'no')
     assert stored['medications']['item'] == []
     assert len(stored['medications-no-longer-taken']['item']) == 2
     stopped = _between(pdf, STOPPED, NEXT)
     assert 'etformin' in stopped and 'isinopril' in stopped
+    assert NONE_MARKED_CURRENT in _between(pdf, CURRENT, STOPPED)
     assert 'no current medications' not in pdf
 
 
