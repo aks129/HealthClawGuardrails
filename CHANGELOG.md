@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- The visit brief and the intake review show one row for a condition sent
+  twice, once coded in ICD-10-CM and once in SNOMED CT, when the name and the
+  statuses are the same. Rows with different words stay apart. A row that
+  stands for several records cites all of them, so confirming or removing it
+  on the form covers each one (#1364).
 - Intake form: an order not to use a medicine, a proposal, and a plan that is
   not marked as reported are no longer listed as current medicines. The review
   page names them apart, and the PDF tells the clinic that some orders are not
