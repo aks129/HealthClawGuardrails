@@ -1,5 +1,6 @@
 """What the clinic's form says of a medicine it cannot name or give the dose
-of, and of an empty list (#1393). A bare dash reads as "none on record".
+of, of an empty list (#1393), and of an allergy it cannot name (#1403). A bare
+dash reads as "none on record".
 Synthetic data only.
 """
 
@@ -14,6 +15,7 @@ from r6.actions.confirmations import ACTION_APPROVAL_AUDIENCE
 from r6.actions.models import ProposedAction
 from r6.models import R6Resource
 from r6.sdc.pdf import (
+    ALLERGY_NAME_NOT_SHOWN,
     DOSE_NOT_SHOWN,
     MEDICINES_LEFT_OFF,
     NAME_NOT_SHOWN,
@@ -22,6 +24,7 @@ from r6.sdc.pdf import (
     render_questionnaire_response_pdf,
 )
 from r6.stepup import generate_step_up_token
+from r6.terminology import SNOMED
 from tests.actions.test_intake_left_off_medicines import DO_NOT, _order
 from tests.actions.test_review_flow import (
     MED_A,
@@ -45,21 +48,27 @@ UNNAMED = dict(
         {'doseQuantity': {'value': 77, 'unit': PLANTED}}]}],
     medicationCodeableConcept={'text': PLANTED, 'coding': [
         {'system': RXNORM, 'code': '0', 'display': PLANTED}]})
+UNNAMED_ALLERGY = {
+    'resourceType': 'AllergyIntolerance', 'id': 'allergy-unnamed',
+    'patient': {'reference': 'Patient/%s' % PATIENT['id']},
+    'code': {'text': PLANTED, 'coding': [
+        {'system': SNOMED, 'code': '987654321', 'display': PLANTED}]}}
 
 
 @pytest.fixture
 def deliver(app, client, tenant_id, tenant_headers, auth_headers, monkeypatch):
     """Answer for each medicine; return the page, the stored medicine group
-    and the text of the PDF's medicine section."""
+    and the text of the PDF's medicine section, or those of the allergies
+    when the answer for one is given."""
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
 
-    def _deliver(meds, *answers):
-        _seed(app, tenant_id, [PATIENT, *meds])
+    def _deliver(records, *answers, allergy=None):
+        _seed(app, tenant_id, [PATIENT, *records])
         action_id = _staged_form_fill(client, tenant_headers, auth_headers)
         html = _get(client, auth_headers, action_id).get_data(as_text=True)
         r = _post(client, _person(client, auth_headers, action_id), action_id,
                   {**{'med-%d' % i: a for i, a in enumerate(answers)},
-                   'nka': 'true'})
+                   **({'allergy-0': allergy} if allergy else {'nka': 'true'})})
         assert r.status_code == 200, r.get_data(as_text=True)
         r = client.post(
             '/r6/actions/%s/confirm' % action_id, json={}, headers={
@@ -77,9 +86,11 @@ def deliver(app, client, tenant_id, tenant_headers, auth_headers, monkeypatch):
         text = ' '.join(pdf_text(pdf.data).split())
         for shown in (html, json.dumps(stored), text):
             assert PLANTED not in shown
-        [group] = [g for g in stored['item'] if g['linkId'] == 'medications']
-        return html, group, re.search(
-            'Current medications(.*)Allergies', text).group(1).strip()
+        section, between = (
+            ('allergies', 'Allergies (.*) Populated from') if allergy
+            else ('medications', 'Current medications(.*)Allergies'))
+        [group] = [g for g in stored['item'] if g['linkId'] == section]
+        return html, group, re.search(between, text).group(1).strip()
     return _deliver
 
 
@@ -105,6 +116,20 @@ def test_a_medicine_we_cannot_name_is_said_in_words(deliver):
         NAME_NOT_SHOWN, DOSE_NOT_SHOWN))
 
 
+def test_an_allergy_we_cannot_name_is_said_in_words(deliver):
+    """It stays an allergy: the answer to "no known allergies" is "No".
+    MUTATION: print a dash for the name -> red."""
+    html, group, section = deliver([UNNAMED_ALLERGY], allergy='confirm')
+    assert 'Allergy (name not recognised)' in html
+    nka, row = group['item']
+    assert nka['answer'] == [{'valueBoolean': False}]
+    assert 'answer' not in json.dumps(row)
+    # As the PDF writes brackets, and the dash of the blank reaction.
+    assert section == (
+        r'No known allergies \(patient confirmed\): No Allergy '
+        r'Allergen: %s Reaction: \227' % ALLERGY_NAME_NOT_SHOWN)
+
+
 @pytest.mark.parametrize('meds,answers', [
     ([MED_A, MED_B], ('remove', 'remove')), ([], ())], ids=['removed', 'none'])
 def test_an_empty_list_does_not_say_the_patient_takes_none(
@@ -128,7 +153,7 @@ def test_a_list_with_a_medicine_in_it_does_not_say_it_is_empty(deliver):
     assert 'etformin' in section and NONE_MARKED_CURRENT not in section
 
 
-def test_a_dose_that_is_there_is_printed():
+def test_an_answer_that_is_there_is_printed():
     """MUTATION: print the words whatever the answer -> red."""
     text = ' '.join(pdf_text(render_questionnaire_response_pdf({'item': [
         {'linkId': 'medications', 'item': [
@@ -137,9 +162,14 @@ def test_a_dose_that_is_there_is_printed():
                  'answer': [{'valueString': 'Metformin'}]},
                 {'linkId': 'medications.item.dose',
                  'answer': [{'valueString': '500 mg'}]}]}]},
+        {'linkId': 'allergies', 'item': [
+            {'linkId': 'allergies.item', 'item': [
+                {'linkId': 'allergies.item.allergen',
+                 'answer': [{'valueString': 'Peanut'}]}]}]},
         {'linkId': 'conditions', 'item': []}]})).split())
-    assert 'Metformin' in text and '500 mg' in text
-    for words in (DOSE_NOT_SHOWN, NAME_NOT_SHOWN, NONE_MARKED_CURRENT):
+    assert 'Metformin' in text and '500 mg' in text and 'Peanut' in text
+    for words in (DOSE_NOT_SHOWN, NAME_NOT_SHOWN, NONE_MARKED_CURRENT,
+                  ALLERGY_NAME_NOT_SHOWN):
         assert words not in text
 
 
@@ -148,13 +178,16 @@ def test_a_dose_that_is_there_is_printed():
     ('medications.item.dose', DOSE_NOT_SHOWN),
     ('medications-other.item.name', NAME_NOT_SHOWN),
     ('medications-no-longer-taken.item.name', NAME_NOT_SHOWN),
+    ('allergies.item.allergen', ALLERGY_NAME_NOT_SHOWN),
+    ('allergies.item.reaction', '\u2014'),
     ('conditions.item.name', '\u2014'),
     ('allergies.no-known-allergies', '\u2014')])
 @pytest.mark.parametrize('answer', [{}, {'answer': []},
                                     {'answer': [{'valueQuantity': {}}]}],
                          ids=['none', 'empty', 'no-value'])
-def test_only_a_medicine_gets_the_words(link_id, words, answer):
+def test_only_these_get_the_words(link_id, words, answer):
     """MUTATION: match the first medicine section alone -> red.
+    MUTATION: give every blank under allergies the words -> red.
     MUTATION: give every blank the words -> red."""
     assert _format_answer(dict(answer, linkId=link_id)) == words
 
@@ -162,5 +195,6 @@ def test_only_a_medicine_gets_the_words(link_id, words, answer):
 def test_the_words_claim_nothing_about_the_patient():
     """They say what the form shows, and send the clinic to the patient.
     MUTATION: leave out whom to ask -> red."""
-    for words in (DOSE_NOT_SHOWN, NAME_NOT_SHOWN, NONE_MARKED_CURRENT):
+    for words in (DOSE_NOT_SHOWN, NAME_NOT_SHOWN, NONE_MARKED_CURRENT,
+                  ALLERGY_NAME_NOT_SHOWN):
         assert words.lower().endswith('ask the patient.')

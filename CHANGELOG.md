@@ -7,6 +7,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: the PDF no longer prints a dash for the name of an allergy we
+  cannot name, which read as "none on record". It says in words that there is
+  an allergy and to ask the patient (#1403).
 - Names for ICD-10-CM, RxNorm and CVX codes now ship with the app, in
   `r6/data/code_names.sqlite3`. They are used after our own wording and before
   the live lookup, which still answers for other codes when it is switched on.
