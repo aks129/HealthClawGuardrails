@@ -1,7 +1,7 @@
 """A medicine order that names its medicine by reference, through the check-in
 and ktc exports.
 
-Real portal feeds send MedicationRequest with a `medicationReference` to a
+Some portal feeds send MedicationRequest with a `medicationReference` to a
 stored Medication and no inline code. The export dropped the reference as
 dangling, so every such order stayed home. It now carries the Medication's
 codes. Synthetic data only.
@@ -72,6 +72,7 @@ def test_the_order_goes_with_the_medications_codes_and_our_label(
 
 
 def test_ktc_carries_it_too(app, client):
+    """MUTATION: drop the `if medicine:` swap in collect -> red."""
     f.seed(app, f.patient(), _order(), _medication())
     tok = client.post('/r6/fhir/internal/step-up-token', json={
         'tenant_id': f.TENANT, 'purpose': 'ktc', 'resource_types': TYPES},
@@ -80,24 +81,27 @@ def test_ktc_carries_it_too(app, client):
     resp = f.export(client, tok, TYPES, profile='ktc')
     [order] = f.resources(resp, 'MedicationRequest')
     assert order['medicationCodeableConcept']['coding'][0]['code'] == '314076'
+    assert 'medicationReference' not in order
+    assert f.CANARY_DISPLAY not in resp.get_data(as_text=True)
 
 
-@pytest.mark.parametrize('medication', [
-    None,
-    _medication(status='entered-in-error'),
-    _medication(modifierExtension=[{'url': 'https://ehr.example/not'}]),
-    _medication(code={'text': f.CANARY_DISPLAY}),
-    _medication(code='a string'),
-    _medication(code={'coding': [{'system': 'urn:oid:1.2.3',
-                                  'code': 'LOCAL-1'}]}),
+@pytest.mark.parametrize('medication, reason', [
+    (None, 'no-standard-code'),
+    (_medication(status='entered-in-error'), 'entered-in-error'),
+    (_medication(modifierExtension=[{'url': 'https://ehr.example/not'}]),
+     'unknown-modifier'),
+    (_medication(code={'text': f.CANARY_DISPLAY}), 'no-standard-code'),
+    (_medication(code='a string'), 'no-standard-code'),
+    (_medication(code={'coding': [{'system': 'urn:oid:1.2.3',
+                                   'code': 'LOCAL-1'}]}), 'no-standard-code'),
 ])
 def test_an_order_whose_medicine_cannot_be_read_stays_home(
-        app, client, medication):
-    """MUTATION: drop the status_hold check in _medicine_codes -> red."""
+        app, client, medication, reason):
+    """MUTATION: drop `or withdrawn` in collect -> red."""
     f.seed(app, f.patient(), _order(), *([medication] if medication else []))
     resp = _export(client)
     assert f.resources(resp, 'MedicationRequest') == []
-    assert _held(resp) == KEPT_HOME
+    assert _held(resp) == {'MedicationRequest': {reason: 1}}
     assert f.CANARY_DISPLAY not in resp.get_data(as_text=True)
 
 

@@ -257,25 +257,22 @@ def _medication_id(resource):
 
 
 def _medicine_codes(tenant, resources):
-    """{Medication id: its code, codings only} for the Medications that
-    `resources` name, fetched by id in this tenant, as a Coverage's payor is.
-    One that status_hold would keep home, or with nothing coded, is left out,
-    so the order that names it stays home too, held as `no-standard-code`
-    whatever the Medication's own trouble was: it left the order uncoded."""
+    """{Medication id: (its code, codings only or None; its status_hold
+    reason or None)} for the Medications that `resources` name, fetched by id
+    in this tenant, as a Coverage's payor is."""
     ids = {_medication_id(r) for r in resources} - {None}
     if not ids:
         return {}
-    codes = {}
+    medicines = {}
     for row in R6Resource.query.filter(
             R6Resource.tenant_id == tenant.id,
             R6Resource.is_deleted == False,  # noqa: E712
             R6Resource.resource_type == 'Medication',
             R6Resource.id.in_(sorted(ids))).all():
         medication = row.to_fhir_json()
-        code = access._codes_only(medication.get('code'))
-        if code and not _us_core_profiles.status_hold(medication):
-            codes[row.id] = code
-    return codes
+        medicines[row.id] = (access._codes_only(medication.get('code')),
+                             _us_core_profiles.status_hold(medication))
+    return medicines
 
 
 def has_live_patient(tenant, patient_id):
@@ -350,14 +347,15 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
             # versioned reference.
             if ref != own or not is_about_patient(stored, patient_id):
                 continue
-        medicine = medicines.get(_medication_id(stored))
+        medicine, withdrawn = medicines.get(_medication_id(stored),
+                                            (None, None))
         if medicine:
             del stored['medicationReference']
             stored['medicationCodeableConcept'] = medicine
         # A record its source withdrew, whose status we cannot read, or
         # that carries a modifier we would drop, is never sent, claimed or
-        # not.
-        reason = _us_core_profiles.status_hold(stored)
+        # not. Nor is an order for a Medication like that.
+        reason = _us_core_profiles.status_hold(stored) or withdrawn
         if reason:
             hold(row.resource_type, reason)
             continue
