@@ -244,10 +244,11 @@ def _payor_ids(resource):
 
 
 def _medication_id(resource):
-    """The id of the Medication a MedicationRequest names its medicine by,
-    or None: another type (a stray reference pulls no codes onto it), a
-    medicine already coded inline, or a reference that is not plainly
-    `Medication/<id>`."""
+    """What follows `Medication/` in the reference a MedicationRequest names
+    its medicine by, or None: another type (a stray reference pulls no codes
+    onto it), a medicine already coded inline, or no such reference. Not
+    checked to be an id: anything else (empty, or versioned) names a
+    Medication only if one is stored under exactly that id."""
     if (resource.get('resourceType') != 'MedicationRequest'
             or resource.get('medicationCodeableConcept')):
         return None

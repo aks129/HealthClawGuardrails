@@ -131,8 +131,37 @@ def test_a_stray_reference_on_another_type_pulls_no_medicine(app, client):
     assert '314076' not in resp.get_data(as_text=True)
 
 
+@pytest.mark.parametrize('broken, held', [
+    ({'medicationReference': 'Medication/med-1'}, KEPT_HOME),
+    ({'subject': f'Patient/{f.PT}'}, {}),
+])
+def test_a_misshapen_order_does_not_stop_the_others(
+        app, client, broken, held):
+    """MUTATION: drop the isinstance check on the reference, or on the
+    subject -> red."""
+    f.seed(app, f.patient(), _medication(), _order(),
+           {**_order(), 'id': 'rx-broken', **broken})
+    resp = _export(client)
+    [order] = f.resources(resp, 'MedicationRequest')
+    assert order['id'] != 'rx-broken'
+    assert _held(resp) == held
+
+
+def test_a_claimed_order_goes_with_a_code_outside_rxnorm(app, client):
+    """MUTATION: no swap -> red."""
+    f.seed(app, f.patient(),
+           _order(meta=f.claim('us-core-medicationrequest')),
+           _medication(code={'coding': [{'system': 'urn:oid:1.2.3',
+                                         'code': 'M-1'}]}))
+    [order] = f.resources(_export(client), 'MedicationRequest')
+    [coding] = order['medicationCodeableConcept']['coding']
+    assert (coding['system'], coding['code']) == ('urn:oid:1.2.3', 'M-1')
+
+
 def test_an_epic_shaped_pair_goes(app, client):
-    """Dotted ids, a requester outside the bundle, words beside the code."""
+    """Dotted ids, a requester outside the bundle, words beside the code.
+
+    MUTATION: no swap -> red."""
     f.seed(app, f.patient(), epic_medication_request(f.PT), epic_medication())
     resp = _export(client)
     [order] = f.resources(resp, 'MedicationRequest')
