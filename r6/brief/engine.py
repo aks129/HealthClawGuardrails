@@ -745,15 +745,16 @@ PLANNED_DAY_PASSED = ("Planned. That date has passed, and this record doesn't "
 
 
 def _planned_day_passed(enc: dict, today: str) -> bool:
-    """The last day the record gives for a planned visit is before `today`,
-    compared at the precision given: "2026" has not passed during 2026."""
+    """Every day the record gives for a planned visit is before `today`, each
+    compared at its own precision: "2026" has not passed during 2026."""
     if enc.get("status") != "planned":
         return False
-    days = [as_dict(enc.get(p)).get(k) for p in ("period", "actualPeriod")
-            for k in ("start", "end")]
-    days += [enc.get("plannedStartDate"), enc.get("plannedEndDate")]
-    last = max((d[:10] for d in days if _date_display(d)), default="")
-    return bool(last) and last < today[:len(last)]
+    period = as_dict(enc.get("period"))
+    days = [d[:10] for d in (
+        period.get("start"), period.get("end"),
+        enc.get("plannedStartDate"), enc.get("plannedEndDate"))
+        if _date_display(d)]
+    return bool(days) and all(d < today[:len(d)] for d in days)
 
 
 def build_lab_trends(trend_lines: list[dict]) -> list[BriefField]:

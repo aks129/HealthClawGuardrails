@@ -58,7 +58,7 @@ def _resources_for(tenant_id: str, resource_type: str) -> list[dict]:
     return [apply_redaction(r.to_fhir_json()) for r in rows]
 
 
-def _today_everywhere(now: datetime | None = None) -> str:
+def today_everywhere(now: datetime | None = None) -> str:
     """The latest ISO day that has begun in every time zone (UTC-12 is the
     last), so a visit is not called past while it is still that day where
     the person is."""
@@ -250,7 +250,7 @@ def register_brief_routes(blueprint, deps):
             care_gap_result=care_gap,
             lab_trends=_lab_trend_lines(tenant_id, voice),
             voice=voice,
-            today=_today_everywhere(),
+            today=today_everywhere(),
         )
 
         resource = {

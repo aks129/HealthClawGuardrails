@@ -90,6 +90,14 @@ def test_readings_with_no_code_share_one_line():
     assert len(_results(odd + [_vital("8302-2", 70, "[in_i]", "h")])) == 2
 
 
+def test_a_reading_with_no_value_never_hides_an_earlier_one():
+    """MUTATION: drop the _obs_value test in _latest_vitals -> red."""
+    empty = _vital("8302-2", 70, "[in_i]", "empty", when="2026-06-01")
+    del empty["valueQuantity"]
+    [row] = _results([_vital("8302-2", 70, "[in_i]", "shown"), empty])
+    assert row.source_id == "shown"
+
+
 def test_of_one_days_readings_the_one_we_can_show_is_kept():
     [row] = _results([
         _vital("8302-2", 70, "[in_i]", "shown"),
@@ -120,7 +128,6 @@ def _visit(status="planned", **when):
 @pytest.mark.parametrize("when", [
     {"period": {"start": "2026-05-31T10:00:00Z"}},
     {"period": {"start": "2026-05-30", "end": "2026-05-31"}},
-    {"actualPeriod": {"end": "2026-05-31"}},
     {"plannedStartDate": "2026-05-31"}, {"plannedEndDate": "2026-05-31"},
     {"period": {"start": "2025"}}])
 def test_a_planned_visit_whose_day_passed_says_so(when):
@@ -132,6 +139,7 @@ def test_a_planned_visit_whose_day_passed_says_so(when):
     {"period": {"start": "2026-06-01"}}, {"period": {"start": "2026-07-01"}},
     {"period": {"start": "2026-05-31", "end": "2026-06-02"}},
     {"period": {"start": "2026"}}, {"period": {"start": "soon"}}, {},
+    {"period": {"start": "2026-05-30", "end": "2026"}},
     {"meta": {"lastUpdated": "2020-01-01"}}])
 def test_one_still_to_come_or_with_no_day_stays_planned(when):
     [row] = build_visits([_visit(**when)], "2026-06-01")
@@ -152,10 +160,10 @@ def test_with_no_day_given_nothing_is_called_past():
 @pytest.mark.parametrize("hour,minute,day", [
     (11, 59, "2026-05-31"), (12, 0, "2026-06-01")])
 def test_a_day_is_over_only_when_it_is_over_everywhere(hour, minute, day):
-    """MUTATION: drop the 12 hours in _today_everywhere -> red."""
-    from r6.brief.routes import _today_everywhere
+    """MUTATION: drop the 12 hours in today_everywhere -> red."""
+    from r6.brief.routes import today_everywhere
     now = datetime(2026, 6, 1, hour, minute, tzinfo=timezone.utc)
-    assert _today_everywhere(now) == day
+    assert today_everywhere(now) == day
 
 
 # --- conditions we cannot name ------------------------------------------------
@@ -186,12 +194,17 @@ def test_one_condition_we_cannot_name_still_has_its_line():
 # --- the endpoint -------------------------------------------------------------
 
 def test_the_endpoint_shows_all_of_it(app, client, tenant_id, tenant_headers):
-    """Through redaction, which must keep the categories the order needs.
+    """Through redaction, which must keep the categories the order needs:
+    only its category makes the first oxygen reading a lab.
+    MUTATION: drop `category` in _resources_for -> red.
     MUTATION: do not pass today= in the route -> red."""
     for resource in [_vital("8867-4", 70 + n, "%", oid=f"v{n}",
                             when=f"2026-05-01T09:{n:02}:00Z")
                      for n in range(12)] + [
             _lab("2345-7", 95), _condition("a", "Q99.98"),
+            _vital("2708-6", 97, "%", "o2-lab", when="2026-04-02",
+                   category="laboratory"),
+            _vital("59408-5", 98, "%", "o2-vital", when="2026-04-01"),
             _visit(period={"start": "2020-01-01"})]:
         _store(app, resource, tenant_id)
     body = client.get(_URL, headers=tenant_headers).get_json()
@@ -199,7 +212,7 @@ def test_the_endpoint_shows_all_of_it(app, client, tenant_id, tenant_headers):
         json.loads(f["valueString"]) for f in e["extension"]
         if f["url"] == "field"] for e in body["extension"]}
     assert [r["sourceId"] for r in rows["labs"]] == [
-        "lab-2345-7-2026-05-01T08:00:00Z", "v11"]
+        "lab-2345-7-2026-05-01T08:00:00Z", "o2-lab", "v11", "o2-vital"]
     assert [r["value"] for r in rows["visits"]] == [PLANNED_DAY_PASSED]
     assert [r["label"] for r in rows["problems"]] == [
         "1 condition we can't name"]

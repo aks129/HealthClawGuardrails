@@ -20,7 +20,7 @@ import re
 
 import pytest
 
-from r6.brief.engine import DOSE_NOT_LISTED
+from r6.brief.engine import DOSE_NOT_LISTED, PLANNED_DAY_PASSED
 from r6.seed import seed_demo_data
 from tests.test_brief_routes import _URL, _store
 
@@ -115,6 +115,9 @@ def test_the_sample_voice_never_says_you(
     body = _get(client, tenant_headers, "?voice=sample")
     strings = _strings(body)
     assert strings, "the scenario produced no sentences to check"
+    if scenario == "real-chart":
+        assert PLANNED_DAY_PASSED in strings
+        assert "1 condition we can't name" in strings
     leaks = [s for s in strings if SECOND_PERSON.search(s)]
     assert leaks == []
 
