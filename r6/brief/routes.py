@@ -10,13 +10,14 @@ raw FHIR shape.
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from flask import request, jsonify
 
 from r6.access import TenantSource, tenant_from_request
 from r6.models import R6Resource
 from r6.audit import record_audit_event
+from r6.medication_names import with_medication_names
 from r6.redaction import apply_redaction
 from r6 import voice as voices
 from r6.brief.engine import (
@@ -58,13 +59,24 @@ def _resources_for(tenant_id: str, resource_type: str) -> list[dict]:
     return [apply_redaction(r.to_fhir_json()) for r in rows]
 
 
+def today_everywhere(now: datetime | None = None) -> str:
+    """The latest ISO day that has begun in every time zone (UTC-12 is the
+    last), so a visit is not called past while it is still that day where
+    the person is."""
+    now = now or datetime.now(timezone.utc)
+    return (now - timedelta(hours=12)).date().isoformat()
+
+
 def _field_to_dict(f: BriefField) -> dict:
-    return {
+    out = {
         "label": f.label,
         "value": f.value,
         "sourceType": f.source_type,
         "sourceId": f.source_id,
     }
+    if f.source_ids:
+        out["sourceIds"] = f.source_ids
+    return out
 
 
 #: Sections sent only when `?include=` names them (comma-separated), with
@@ -248,7 +260,8 @@ def register_brief_routes(blueprint, deps):
             voice = voices.PATIENT
 
         conditions = _resources_for(tenant_id, "Condition")
-        medication_requests = _resources_for(tenant_id, "MedicationRequest")
+        medication_requests = with_medication_names(
+            _resources_for(tenant_id, "MedicationRequest"), tenant_id)
         observations = _resources_for(tenant_id, "Observation")
         encounters = _resources_for(tenant_id, "Encounter")
 
@@ -259,6 +272,9 @@ def register_brief_routes(blueprint, deps):
             name.replace("-", "_"): _resources_for(
                 tenant_id, OPTIONAL_SECTIONS[name])
             for name in included}
+        if "medication_statements" in optional:
+            optional["medication_statements"] = with_medication_names(
+                optional["medication_statements"], tenant_id)
 
         result = generate_brief(
             conditions=conditions,
@@ -268,6 +284,7 @@ def register_brief_routes(blueprint, deps):
             care_gap_result=care_gap,
             lab_trends=_lab_trend_lines(tenant_id, voice),
             voice=voice,
+            today=today_everywhere(),
             **optional,
         )
 

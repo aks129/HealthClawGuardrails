@@ -120,18 +120,20 @@ export interface OAuthGrant {
 const INTROSPECTION_CACHE = new Map<string, { grant: OAuthGrant; expiresAtMs: number }>();
 // A deliberate limit, not an oversight: a "yes" is served from here without
 // asking again, so a grant the engine has stopped honouring (consent revoked,
-// or the tenant closed) keeps reading through this server for up to this
-// long. Nothing invalidates the entry early; that is tracked as #1183.
+// the tenant closed, or its imported records have no Patient, #1335) keeps
+// reading through this server for up to this long. Nothing invalidates the
+// entry early; that is tracked as #1183.
 // revoked-consent-window.test.ts pins the bound and its five-minute ceiling.
 export const INTROSPECTION_CACHE_TTL_MS = 5 * 60 * 1000;
 // A "no" is remembered too (#675), under the same key, so a client looping on
 // a stale token or a scanner walking the endpoint costs one authorization-
 // server round trip per window, not one per request. Thirty seconds: well
 // under the shortest token lifetime (the access token's OAUTH_TOKEN_TTL,
-// 3600s by default), so a token that becomes valid — nothing does today, a
-// token cannot go from inactive back to active, but the cache does not rely
-// on that — is refused for at most this long. Only an answer counts: a
-// server that could not be asked is a 401 now and a fresh question next time.
+// 3600s by default), so a token that becomes valid is refused for at most
+// this long. One does: a tenant whose imported records had no Patient gets
+// one, and its tokens go from inactive back to active (#1335). Only an answer
+// counts: a server that could not be asked is a 401 now and a fresh question
+// next time.
 const INTROSPECTION_NEGATIVE_CACHE = new Map<string, number>();
 const INTROSPECTION_NEGATIVE_TTL_MS = 30 * 1000;
 const TENANT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -201,8 +203,9 @@ class IntrospectionThrottled {
 }
 
 // Cached under the token's SHA-256 only, for at most five minutes and never
-// past the token's own expiry, so a revoked consent or a closed tenant stops
-// being served within the window (and is still served until it ends, #1183),
+// past the token's own expiry, so a revoked consent, a closed tenant or one
+// whose imported records have no Patient (#1335) stops being served within
+// the window (and is still served until it ends, #1183),
 // and the token value itself is never held (§9.7).
 async function resolveOAuthGrant(
   token: string

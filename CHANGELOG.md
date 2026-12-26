@@ -7,6 +7,113 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: the PDF no longer prints a dash for a medicine's dose or for a
+  medicine we cannot name, which read as "none on record". It says in words
+  that we could not show it and to ask the patient, and so does an empty list
+  of current medicines (#1393).
+- Care gaps: a diabetes entry marked as ruled out, or as entered in error, no
+  longer makes the A1c check apply, there or in the visit brief (#1308).
+- When the live service for code names fails or times out, the code is asked
+  for again later. Before, the failure was kept as "no name" until the next
+  restart. After a failure that service is paused for 60 seconds, and the code
+  that failed for 10 minutes. A failed lookup no longer writes the code to the
+  debug log (#1364, #1373).
+- The visit brief and the intake review show one row for a condition sent
+  twice, once coded in ICD-10-CM and once in SNOMED CT, when the name and the
+  statuses are the same. Rows with different words stay apart. A row that
+  stands for several records cites all of them, so confirming or removing it
+  on the form covers each one (#1364).
+- Intake form: an order not to use a medicine, a proposal, and a plan that is
+  not marked as reported are no longer listed as current medicines. The review
+  page names them apart, and the PDF tells the clinic that some orders are not
+  in the list. An order with no status is listed for the person to answer. The
+  page also says when past orders are not shown. A medicine that is listed and
+  also has an order not to use it shows in both places (#1300, #1379).
+- One record with a malformed field no longer stops the intake form. The
+  field reads as absent and the record is still listed. A medicine whose
+  status cannot be read is listed too, so the person is asked about it, unless
+  the order may be one not to use it, and `$populate` says on its row that it
+  may not be current. It says the same when the intent is missing or not
+  recognised. `$populate` reads stored patient references and
+  readings the same way, and a reading whose value is not of the type it
+  claims gives no answer (#1373, #1300, #1307).
+- Visit brief: an order not to use a medicine reads "Order not to use: ...", a
+  proposal "Only planned: ...", and a plan that is not marked as reported
+  "Planned or reported: ...". None reads as a current medicine. Each says
+  when the order is on hold or may no longer apply. A medicine with one order
+  to use it and one not to has a row for each. An order whose status is missing or malformed keeps its row and
+  says so, and no malformed field of an order stops the brief (#1293, #1379).
+- A code goes to a public code service only when it has the format of its code
+  system. Before, the Curatr quality scan sent whatever stood in the code
+  slot, and the name lookup did so for ICD-10 and LOINC. The scan reports such
+  an entry as "Unreadable code", without repeating the text (#1380).
+- `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
+  through `medicationReference` now goes, with the stored Medication's codes
+  in `medicationCodeableConcept` and our label. Before, every such order was
+  kept home. An order is still kept home, and counted in `X-Records-Held`,
+  when its Medication is not on file, is not coded, was marked entered in
+  error, has a status we cannot read or carries a modifier, or is coded only
+  outside RxNorm (unless the order arrived with its own profile claim).
+- Intake form: once a form is being made or is finished, its PDF and the
+  answers the person approved cannot be rewritten. A PUT on either answers 403,
+  `Bundle/$ingest-context` answers 400, a file upload reports the entry as
+  `locked_record`, and other imports count it as refused. The name in the PDF title comes from the approved answers, so a
+  later rename does not change it (#1171).
+- Imports: a Patient that would replace a stored one under the same id is
+  refused when it came from a different recorded source, or when its details
+  do not show the same person (#1321). None of that import is stored, except
+  that a portal import which meets the clash only while storing, for example
+  because another import stored that Patient in the meantime, keeps what it had
+  already committed and says so in its message and audit entry (`kept=N`). A
+  bundle to `/internal/seed` is checked only before it is stored, so a clash
+  that arises after that is not caught: its records are stored under the other
+  person's Patient, and the answer is 201 (#1330).
+  A file upload, a connected app's bundle, a caller's own bundle to
+  `/internal/seed` and `Bundle/$ingest-context` answer 409
+  (`patient_id_in_use` on the first three); a connected app that has
+  already had its 200 is not told, but the person is. A portal import ends as
+  `failed` with that reason. A portal export is now downloaded whole, into a temporary
+  file, before any of it is stored, so a download that breaks off keeps
+  nothing. An export over 10 GB is refused with a plain message and the job
+  ends as `failed` (`export_too_large`). With less than that free in the
+  temporary folder, an import with files is refused before it downloads
+  (`no_room_for_export`), and the person is told to try again later.
+- Portal imports: one that fails partway keeps only the batches it had already
+  committed, and ends as `failed` also after a database error. Before, the open
+  batch was saved with the failure, or the job stayed unfinished.
+- Portal imports: records lost because another entry in their batch failed
+  are no longer counted as ingested in the job, its audit entry and the
+  message to the person.
+- Intake form: only the built-in intake form is used, for the questions and
+  for the printed labels. Proposing any other Questionnaire answers 422
+  `payload_invalid`. An approved form holding anything the intake form does
+  not have ends in `needs_review`, and no form is made (#1169, #1170).
+- Intake form: a record goes on the form only when it names that patient and
+  nobody else, the rule `$share-bundle` uses. Records that name the patient
+  by an absolute or versioned reference are now listed. When an allergy,
+  medicine or condition cannot be tied to a live patient, the review page
+  says it could not read the records; before, it could say no allergies were
+  found.
+- `$share-bundle` shares one live patient's own records, or nothing (#1312).
+  `intake` and `deidentified` answer 400 when `patient_id` is missing and the
+  account holds several patient records, when there is no such live patient,
+  and when `patient_id` is not text. Before, one bundle could hold several
+  people's records. A record that names no patient, or a second one, is now
+  left out of every profile.
+- `$share-bundle` (`intake`, `deidentified`) says when it left records out
+  because they could not be shown to be this patient's: a `may-be-incomplete`
+  tag on the Bundle, and a count in the audit entry, beside how many other
+  patient records the account holds. `checkin` answers 422 for a patient
+  with no live record, and the token is not spent.
+- A patient id may be as long as the store holds (255 characters) wherever a
+  record is matched to its patient. Labs, care gaps and quality skipped the
+  records of a patient whose id was over 128, without saying so.
+- Intake form: when an account holds more than one patient record and the
+  request does not name one, no form is drafted. The review page and the
+  submit both say why and what to do next. Before, the form was filled from
+  whichever record the database returned first, which could be another
+  person's. A form approved before the second record arrived is not shown
+  again, and can still be declined (#1309).
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line
   (`DELEGATED_CALLS_SERVICE_NAME`, `DELEGATED_CALLS_SERVICE_CALLBACK`)
@@ -39,6 +146,16 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   test (HTEST) records only. Runbook: docs/runbooks/pharmacy-shl-handoff.md.
 - Engine: the ktc export's `deliver: link` answer and the `shl_links` store
   (migration `0012_shl_links`), served at `/shl/<link_id>`.
+- OAuth: an app approved earlier can no longer read a tenant whose imported
+  records have no Patient, since nothing there says whose they are (#1335).
+  Its reads answer 401 with one audit row, and introspection answers
+  inactive. An app connected through the MCP server can go on reading for up
+  to five minutes, because that server remembers a "yes" (#1183). The
+  approval is kept: reads and introspection work again once a Patient is
+  stored. A first import that has not stored its Patient yet waits too. Public
+  tenants, tenants no import wrote to, and the account holder's own
+  credentials are unchanged. Records from `Bundle/$ingest-context`, such as
+  the wearables sync, are not counted as an import yet (#1340).
 
 ## [2.1.0] — 2026-10 — The check-in release
 

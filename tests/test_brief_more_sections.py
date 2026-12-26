@@ -19,6 +19,9 @@ from r6.brief.engine import (
     DOSE_NOT_LISTED,
     MEDICINE_UNNAMED,
     UNKNOWN,
+    CHECK_WITH,
+    MEDICINE_NOT_STATED,
+    MEDICINE_UNCLEAR,
     UNLABELLED,
     build_allergies,
     build_immunizations,
@@ -28,6 +31,7 @@ from r6.brief.engine import (
 )
 from r6.caregaps.report import _NOT_EVALUATED_NOTES
 from r6.models import AuditEventRecord, R6Resource, db
+from r6.voice import PATIENT, SAMPLE
 
 pytestmark = pytest.mark.extension
 
@@ -154,19 +158,39 @@ def test_a_shot_that_was_not_given_is_not_listed(status):
 # --- medicines ----------------------------------------------------------------
 
 @pytest.mark.parametrize("status", [
-    "stopped", "completed", "on-hold", "not-taken", "entered-in-error", ""])
+    "stopped", "completed", "on-hold", "not-taken", "entered-in-error"])
 def test_stopped_medicines_are_left_out(status):
     assert build_medication_statements(
         [_statement("m1", status)], "2026-06-01") == []
-    order = dict(_statement("m2", status), resourceType="MedicationRequest")
-    assert build_medications([order]) == []
+
+
+@pytest.mark.parametrize("status,says", [
+    ("unknown", MEDICINE_NOT_STATED), (None, MEDICINE_UNCLEAR),
+    ("", MEDICINE_UNCLEAR), ("nonsense", MEDICINE_UNCLEAR),
+    (["stopped"], MEDICINE_UNCLEAR), ({"code": "active"}, MEDICINE_UNCLEAR),
+    (5, MEDICINE_UNCLEAR)], ids=repr)
+def test_a_status_that_does_not_tell_reads_as_it_does_on_an_order(
+        status, says):
+    """One page lists both, so it says one thing for one status.
+    MUTATION: drop the row -> red. MUTATION: say how to take it -> red."""
+    order = dict(_statement("o1", status), resourceType="MedicationRequest")
+    for voice, value in ((PATIENT, says + CHECK_WITH), (SAMPLE, says)):
+        for fields in (
+                build_medication_statements(
+                    [_statement("m1", status)], "2026-06-01", voice),
+                build_medications([order], voice)):
+            assert [(f.label, f.value) for f in fields] == [
+                ("Penicillin", value)]
 
 
 @pytest.mark.parametrize("end,listed", [
     ("2025-01-01", False), ("2026-05-31T10:00:00Z", False), ("2025", False),
     ("2026-06-01", True), ("2026", True), ("2027-01-01", True),
-    (None, True), (["x"], True)])
+    (None, True), (["x"], True),
+    ("01/05/2025", True)])
 def test_a_reported_medicine_that_has_ended_is_left_out(end, listed):
+    """An end that is not a FHIR date does not say the medicine has ended.
+    MUTATION: compare an end we cannot read -> red."""
     fields = build_medication_statements(
         [_statement("m1", effectivePeriod={"start": "2020", "end": end})],
         "2026-06-01")
@@ -175,7 +199,7 @@ def test_a_reported_medicine_that_has_ended_is_left_out(end, listed):
 
 def test_a_reported_medicine_is_named_by_code_and_says_it_was_reported():
     fields = build_medication_statements(
-        [_statement("m1"), _statement("m2", "unknown", code="0")],
+        [_statement("m1"), _statement("m2", "intended", code="0")],
         "2026-06-01")
     assert [(f.label, f.value, f.source_type, f.source_id)
             for f in fields] == [
@@ -343,3 +367,92 @@ def test_asked_for_with_no_records_the_allergy_list_is_never_empty(
         ALLERGIES_NONE_LISTED]
     assert sections["immunizations"] == []
     assert sections["medication-statements"] == []
+
+
+# --- where these meet the rules for orders (#1293) and odd records (#1297) -----
+
+_ODD = [5, "x", True, None, [], ["x"], {}, {"coding": 5}, {"coding": "x"},
+        {"coding": True}, {"coding": [5]}, {"coding": None},
+        {"coding": {"code": "x"}}, {"coding": [{"code": ["x"]}]},
+        {"coding": [{"system": 5, "code": {"x": 1}}]}]
+
+
+def _odd_records(odd):
+    """Each record with one field that is not what FHIR says it is."""
+    for name, good, fields in (
+            ("a", _allergy, ("code", "clinicalStatus", "verificationStatus")),
+            ("s", _shot, ("vaccineCode", "occurrenceDateTime")),
+            ("m", _statement, ("status", "medicationCodeableConcept",
+                               "effectivePeriod", "medication",
+                               "medicationReference", "adherence"))):
+        for i, name_of in enumerate(fields):
+            yield dict(good(f"{name}{i}"), **{name_of: odd})
+
+
+@pytest.mark.parametrize("odd", _ODD, ids=repr)
+def test_an_odd_record_keeps_its_row_and_never_takes_the_page_down(
+        app, client, tenant_id, tenant_headers, odd):
+    """Through the engine as it is, then through the route.
+    MUTATION: read a coding list without r6/safe_read.py -> red."""
+    records = list(_odd_records(odd))
+    kinds = {"AllergyIntolerance": ("allergies", build_allergies),
+             "Immunization": ("immunizations", build_immunizations),
+             "MedicationStatement": (
+                 "medication-statements",
+                 lambda rows: build_medication_statements(
+                     rows, "2026-06-01"))}
+    _store(app, tenant_id, _allergy("good"), *records)
+    r, sections = _get(client, tenant_headers)
+    assert _CANARY not in r.get_data(as_text=True)
+    assert "good" in {f["sourceId"] for f in sections["allergies"]}
+    for kind, (section, build) in kinds.items():
+        mine = [r for r in records if r["resourceType"] == kind]
+        ids = {r["id"] for r in mine}
+        assert {f.source_id for f in build(mine)} == ids
+        assert ids <= {f["sourceId"] for f in sections[section]}
+
+
+def test_a_medicine_both_ordered_and_reported_is_on_both_lists(
+        app, client, tenant_id, tenant_headers):
+    """An order not to use it does not remove the report, nor the report the
+    order: which is right is not ours to say. The order's own sentence tells
+    the person what to do when both are on the page."""
+    order = dict(_statement("o1"), resourceType="MedicationRequest")
+    _store(app, tenant_id, _statement("m1"), order,
+           dict(order, id="o2", doNotPerform=True),
+           dict(order, id="o3", status="on-hold"))
+    _, sections = _get(client, tenant_headers)
+    assert [(f["sourceId"], f["label"]) for f in sections["medications"]] == [
+        ("o1", "Penicillin"), ("o2", "Order not to use: Penicillin")]
+    assert "listed on this page as one to take" in (
+        sections["medications"][1]["value"])
+    assert [(f["sourceId"], f["label"], f["value"])
+            for f in sections["medication-statements"]] == [
+        ("m1", "Penicillin", f"Listed as taken. {DOSE_NOT_LISTED}")]
+
+
+def test_a_reported_medicine_is_named_by_the_medication_it_points_at(
+        app, client, tenant_id, tenant_headers):
+    """As an order is (#1364). MUTATION: do not follow it -> red."""
+    pointer = _statement("m1", medicationReference={
+        "reference": "Medication/med1", "display": _CANARY})
+    del pointer["medicationCodeableConcept"]
+    _store(app, tenant_id, pointer, {
+        "resourceType": "Medication", "id": "med1",
+        "code": _statement("x")["medicationCodeableConcept"]})
+    r, sections = _get(client, tenant_headers)
+    assert [f["label"] for f in sections["medication-statements"]] == [
+        "Penicillin"]
+    assert _CANARY not in r.get_data(as_text=True)
+
+
+def test_the_route_words_a_reported_medicine_for_the_sample_person(
+        app, client, tenant_id, tenant_headers, monkeypatch):
+    """MUTATION: leave the voice out -> red."""
+    monkeypatch.setattr("r6.internal_auth.internal_secret_presented",
+                        lambda: True)
+    _store(app, tenant_id, _statement("m1", "unknown"))
+    r = client.get(_URL, headers=tenant_headers, query_string={
+        "include": "medication-statements", "voice": SAMPLE})
+    said = r.get_data(as_text=True)
+    assert MEDICINE_NOT_STATED in said and CHECK_WITH.strip() not in said

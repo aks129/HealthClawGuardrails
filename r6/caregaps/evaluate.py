@@ -237,8 +237,21 @@ def _counts(resource, resource_type):
     return True
 
 
+#: A Condition that says the person does not have it, or that it was filed by
+#: mistake.
+#: The visit brief shows its problem list beside these rules, so
+#: r6/brief/engine.py must leave out the same entries
+#: (test_the_visit_briefs_two_sections_agree).
+_NOT_A_DIAGNOSIS = frozenset({"refuted", "entered-in-error"})
+
+
 def _has_diabetes(conditions):
+    """Whether a Condition on file says the person has diabetes. One with no
+    `verificationStatus`, or one we cannot read, still counts: many feeds send
+    none (#1308)."""
     for c in conditions or []:
+        if _NOT_A_DIAGNOSIS.intersection(codes(c.get("verificationStatus"))):
+            continue
         for code in _codes_of(c):
             if code in _DIABETES_SNOMED:
                 return True

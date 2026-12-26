@@ -14,7 +14,7 @@ Two routes on the actions blueprint:
        affirming it (#390). See IntakeContent.
 
   POST /r6/actions/<id>/review  — the SERVER-SIDE SAFETY GATE. It RE-POPULATES
-       the questionnaire from the tenant's FHIR (never trusting the client
+       the built-in intake from the tenant's FHIR (never trusting the client
        about how many rows exist), then requires: every med row acted on, every
        allergy row acted on, AND (the NKA box affirmed OR >=1 allergy
        confirmed; a recorded "no known allergy" entry is not one, FHI-58). A crafted POST that skips the allergy attestation is
@@ -62,10 +62,15 @@ from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 from r6.audit import add_audit_event, record_audit_event
 from r6.internal_auth import internal_secret_presented
 from r6.actions.vocabulary import MEDICINE_UNNAMED
+from r6.medication_names import with_medication_names
+from r6.medication_standing import PAST, WORDS
 from r6.models import R6Resource
 from r6.redaction import apply_redaction
+from r6.safe_read import as_dict, patient_named
 from r6.sdc.intake import intake_questionnaire
-from r6.sdc.populate import POPULATED_ROW_SOURCE_URL, populate_questionnaire
+from r6.sdc.populate import (MEDICINES_LEFT_OFF_URL, POPULATED_ROW_SOURCE_URL,
+                             medicines_left_off, one_row_per_condition,
+                             populate_questionnaire)
 from r6.terminology import ABSENCE_CONCEPTS, absence_text, is_absence_coding
 from r6 import voice as voices
 from r6.access import Scope, require_grant, require_open_tenant
@@ -102,7 +107,7 @@ CONTENT_REASON_NO_PATIENT = 'no patient record has reached this account yet'
 CONTENT_REASON_UNKNOWN_SUBJECT = (
     'the form names a patient record this account does not hold')
 CONTENT_REASON_UNANCHORED = (
-    'part of the record refers to a patient we could not identify')
+    'part of the record could not be matched to this patient')
 
 
 @dataclass
@@ -128,14 +133,14 @@ _URN_UUID_PREFIX = 'urn:uuid:'
 
 
 def _referenced_patient_id(reference):
-    """The Patient id a subject/patient reference points at, or None.
+    """The Patient id a form request's subject points at, or None. (Whose a
+    stored record is, is `patient_named` in r6/safe_read.py.)
 
     Two shapes resolve. The relative `Patient/<id>` form, and the
     `urn:uuid:<id>` form a transaction Bundle uses for entries that reference
     each other by fullUrl — which is how bundles arrive, and which the literal
     string compare this replaced could never match (#390). Anything else (an
-    absolute URL, another resource type) resolves to None: the caller then
-    treats the record as unread rather than guessing whose it is.
+    absolute URL, another resource type) resolves to None.
     """
     if not isinstance(reference, str):
         return None
@@ -372,26 +377,39 @@ def _call_card(action):
     }
 
 
-def _resolve_questionnaire(action, tenant_id):
-    """Resolve the action's questionnaire. A stored Questionnaire wins; the
-    canonical intake form is the built-in fallback for 'healthclaw-intake'.
+#: Said on the review page and in the submit's answer (#1309).
+WHOSE_FORM_UNCLEAR = ("More than one patient record is connected here, so we "
+                      "can't tell whose form this is. We have not made a form "
+                      "and nothing was sent.")
+WHOSE_FORM_NEXT_STEP = (
+    "For this visit, fill in the clinic's own form. If one of the records "
+    "belongs to someone else, disconnect the records, connect only the right "
+    "person's, and ask for the form again. You can decline this request.")
+#: The same, for a form the person approved before the second record arrived.
+#: One was made, and it can still be sent.
+APPROVED_FORM_NOT_SHOWN = (
+    "You have already approved this form. More than one patient record is "
+    "connected here now, so we can't show it again.")
+APPROVED_FORM_NEXT_STEP = (
+    "It keeps the answers you approved, and it may still be sent. If you "
+    "don't want that, you can decline this request.")
 
-    Every query in this module reads live rows only (is_deleted=False): a
-    tombstoned Questionnaire, Patient or clinical row must not drive a draft
-    a person is asked to approve — the sdc/routes.py shape, ruling D10."""
-    qref = (action.payload.get('questionnaire') or '').strip()
-    ident = qref.split('/')[-1].split('|')[0]
-    row = R6Resource.query.filter_by(
-        resource_type='Questionnaire', id=ident, tenant_id=tenant_id,
-        is_deleted=False).first()
-    if row is not None:
-        return row.to_fhir_json()
-    if ident == 'healthclaw-intake' or not ident:
-        return intake_questionnaire()
-    return intake_questionnaire()
+
+class WhoseFormUnclear(Exception):
+    """The account holds more than one Patient and the request names none."""
 
 
 def _load_patient(tenant_id, subject_ref=None):
+    """The Patient the form is about, or None when there is none.
+
+    A request that names no one gets the account's only Patient. With more
+    than one, raises WhoseFormUnclear: the first row was as likely the wrong
+    person's (#1309). One person with records from two sources has two rows
+    and is refused as well, until such rows can be matched (#1295).
+
+    Every query in this module reads live rows only (is_deleted=False): a
+    tombstoned Patient or clinical row must not drive a draft a person is
+    asked to approve — the sdc/routes.py shape, ruling D10."""
     if subject_ref:
         # `urn:uuid:<id>` first (a Bundle's own fullUrl reference), then the
         # last path segment, which covers `Patient/<id>` and an absolute URL.
@@ -401,10 +419,13 @@ def _load_patient(tenant_id, subject_ref=None):
             resource_type='Patient', id=ident, tenant_id=tenant_id,
             is_deleted=False).first()
         return row.to_fhir_json() if row else None
-    row = R6Resource.query.filter_by(
+    # Two rows are enough to know.
+    rows = R6Resource.query.filter_by(
         resource_type='Patient', tenant_id=tenant_id,
-        is_deleted=False).first()
-    return row.to_fhir_json() if row else None
+        is_deleted=False).limit(2).all()
+    if len(rows) > 1:
+        raise WhoseFormUnclear
+    return rows[0].to_fhir_json() if rows else None
 
 
 def _gather_content(tenant_id, patient, subject_ref=None):
@@ -427,6 +448,8 @@ def _gather_content(tenant_id, patient, subject_ref=None):
     # after proving nothing read it. Nothing reads it here either: the
     # list reaches the engine and nowhere else.
     content = []
+    live = {pid for (pid,) in db.session.query(R6Resource.id).filter_by(
+        resource_type='Patient', tenant_id=tenant_id, is_deleted=False)}
     unanchored = False
     for resource_type, subject_field in _CONTENT_TYPES:
         for row in R6Resource.query.filter_by(
@@ -439,25 +462,34 @@ def _gather_content(tenant_id, patient, subject_ref=None):
             # a coded row with neither (a SNOMED-only allergy) had no name at
             # all. Now a name comes only from r6/terminology.py, keyed by
             # code; the reviewed QR carries it into the PDF.
-            resource = apply_redaction(row.to_fhir_json())
-            reference = (resource.get(subject_field) or {}).get('reference')
-            if _referenced_patient_id(reference) == patient_id:
-                # Canonicalize a resolved urn onto the relative form so the
-                # populate engine, which matches `Patient/<id>` alone, sees
-                # it. to_fhir_json() hands back a fresh dict each call, so
-                # this rewrites the copy the page renders — never the store.
-                resource[subject_field] = dict(resource[subject_field],
-                                               reference=ref)
+            stored = row.to_fhir_json()
+            resource = apply_redaction(stored)
+            named = patient_named(stored)
+            if named == patient_id:
+                # This patient and nobody else, the rule $share-bundle uses
+                # (#1312). Canonicalize the reference onto the relative form
+                # so the populate engine, which matches `Patient/<id>` alone,
+                # sees it. to_fhir_json() hands back a fresh dict each call,
+                # so this rewrites the copy the page renders, never the store.
+                resource[subject_field] = dict(
+                    as_dict(resource.get(subject_field)), reference=ref)
                 content.append(resource)
-            elif isinstance(reference, str) \
-                    and reference.startswith(_URN_UUID_PREFIX):
-                # A Bundle entry whose fullUrl reference names no id we hold:
-                # the ingester minted a fresh id for a patient that arrived
-                # without one, so this record can no longer be tied to
-                # anybody. We are holding clinical data we cannot read, which
-                # is the one thing the page must not report as "none found".
+            elif resource_type != 'Observation' and named not in live:
+                # Not an Observation: the form lists none, so a reading we
+                # cannot tie to anyone hides nothing from it. A wearable
+                # files its readings under a patient id we never store until
+                # a patient is chosen (r6/wearables/poller.py).
+                #
+                # It names no one, two people, somebody in a shape we cannot
+                # read, or a patient who is deleted or was never stored. That
+                # includes a Bundle entry whose fullUrl reference names no id
+                # we hold, because the ingester minted a fresh id for a
+                # patient that arrived without one. We are holding clinical
+                # data we cannot tie to anybody, which is the one thing the
+                # page must not report as "none found".
                 unanchored = True
 
+    content = with_medication_names(content, tenant_id)
     if unanchored:
         return IntakeContent(resources=content,
                              reason=CONTENT_REASON_UNANCHORED)
@@ -465,19 +497,28 @@ def _gather_content(tenant_id, patient, subject_ref=None):
 
 
 def _draft_qr(action, tenant_id):
-    """Populate the action's questionnaire from the tenant's FHIR -> draft QR.
+    """Populate the built-in intake from the tenant's FHIR -> draft QR.
     Deterministic: population order fixes the med/allergy/condition row indices
     used by both the rendered page and the POST gate.
 
     Returns the content marker alongside the QR — an empty QR alone cannot say
-    whether the record is empty or unread, and the page has to say which."""
-    questionnaire = _resolve_questionnaire(action, tenant_id)
+    whether the record is empty or unread, and the page has to say which.
+
+    Always the built-in intake, whatever the payload names (#1170). A stored
+    Questionnaire is whatever the tenant's write token put there, so
+    preferring one let the proposing agent choose the questions, including
+    items this page does not list. Propose refuses any other name; this also
+    covers an action staged before it did.
+
+    Raises WhoseFormUnclear before anything is drafted."""
+    questionnaire = intake_questionnaire()
     subject_ref = (action.payload.get('subject') or {}).get('reference') \
         if isinstance(action.payload.get('subject'), dict) else None
     patient = _load_patient(tenant_id, subject_ref)
     content = _gather_content(tenant_id, patient, subject_ref)
     qr, _issues = populate_questionnaire(questionnaire, patient,
-                                         content.resources)
+                                         one_row_per_condition(
+                                             content.resources))
     return questionnaire, patient, qr, content
 
 
@@ -521,25 +562,38 @@ def _shown(value):
     return value
 
 
+#: The demographics the page shows and the reviewed response carries, in
+#: order. One list for both, so what is stored is what was shown (#1170).
+DEMOGRAPHIC_LABELS = {
+    'demographics.given-name': 'First name',
+    'demographics.family-name': 'Last name',
+    'demographics.birth-date': 'Date of birth',
+    'demographics.gender': 'Gender',
+    'demographics.phone': 'Phone',
+    'demographics.address-line': 'Street address',
+    'demographics.address-city': 'City',
+    'demographics.address-state': 'State',
+    'demographics.address-postal-code': 'Postal code',
+}
+
+#: The leaves a medication, allergy or condition row may carry.
+ROW_LEAVES = {
+    'medications.item': ('medications.item.name', 'medications.item.dose'),
+    'allergies.item': ('allergies.item.allergen', 'allergies.item.reaction'),
+    'conditions.item': ('conditions.item.name',),
+}
+
+
 def _demographics(draft_qr):
     """Ordered (label, value) pairs from the populated demographics group,
     as the page shows them."""
-    labels = {
-        'demographics.given-name': 'First name',
-        'demographics.family-name': 'Last name',
-        'demographics.birth-date': 'Date of birth',
-        'demographics.gender': 'Gender',
-        'demographics.phone': 'Phone',
-        'demographics.address-line': 'Street address',
-        'demographics.address-city': 'City',
-        'demographics.address-state': 'State',
-        'demographics.address-postal-code': 'Postal code',
-    }
     out = []
     for group in draft_qr.get('item', []):
         if group.get('linkId') != 'demographics':
             continue
         for child in group.get('item', []):
+            if child.get('linkId') not in DEMOGRAPHIC_LABELS:
+                continue
             value = None
             for ans in child.get('answer', []):
                 for key in ('valueString', 'valueDate', 'valueBoolean'):
@@ -549,8 +603,8 @@ def _demographics(draft_qr):
                     value = ans['valueCoding'].get('display') \
                         or ans['valueCoding'].get('code')
             if value is not None:
-                out.append((labels.get(child.get('linkId'),
-                                       child.get('linkId')), _shown(value)))
+                out.append((DEMOGRAPHIC_LABELS[child['linkId']],
+                            _shown(value)))
     return out
 
 
@@ -590,6 +644,24 @@ def _is_absence_entry(row, absence_refs):
             ref = (ext.get('valueReference') or {}).get('reference')
             return ref in absence_refs
     return _leaf_value(row, 'allergies.item.allergen') in _ABSENCE_ENTRY_TEXTS
+
+
+def _left_off_view(resources, patient, sample):
+    """What the page says of the orders that are not on the form (#1300): a
+    note per standing, with each name once (and what its status leaves in
+    doubt), and how many records when there are several; and whether any order is past, which names no medicine."""
+    names = {}
+    for why, name, note in medicines_left_off(resources, patient):
+        counts = names.setdefault(why, {})
+        key = (name or "A medicine we can't name", note)
+        counts[key] = counts.get(key, 0) + 1
+    notes = [{'why': why, 'heading': heading,
+              'says': says if sample else says + tell,
+              'names': [name + (' (%d records)' % n if n > 1 else '')
+                        + (': ' + note if note else '')
+                        for (name, note), n in names[why].items()]}
+             for why, (heading, says, tell) in WORDS.items() if why in names]
+    return {'left_off_notes': notes, 'past_orders': PAST in names}
 
 
 def _view_rows(draft_qr, absence_refs=frozenset()):
@@ -654,19 +726,40 @@ def review_form(action_id):
         voice = voices.parse(request.args.get('voice'))
         if voice != voices.PATIENT and not internal_secret_presented():
             voice = voices.PATIENT
-        _questionnaire, _patient, draft_qr, content = _draft_qr(action, tenant_id)
-        demographics = _demographics(draft_qr)
-        meds, allergies, conditions = _view_rows(
-            draft_qr, _absence_only_refs(content.resources))
-        # The reasons are fixed strings from this module, never record text,
-        # so the detail stays PHI-free. Without this, the state that renders
-        # the unreadable notice is invisible in production.
-        detail = ('review page rendered' if content.resolved else
-                  'review page rendered; record unreadable: %s' % content.reason)
-        template, context = 'action_review.html', dict(
-            action_id=action_id, demographics=demographics,
-            meds=meds, allergies=allergies, conditions=conditions,
-            record_readable=content.resolved, record_reason=content.reason)
+        try:
+            _questionnaire, patient, draft_qr, content = _draft_qr(
+                action, tenant_id)
+        except WhoseFormUnclear:
+            # Approved before the second record arrived: a form was made, so
+            # the page must not say otherwise.
+            approved = has_confirmation(action_id)
+            detail = ('review page rendered; form %s: more than one patient '
+                      'record' % ('already approved, not shown' if approved
+                                  else 'not drafted'))
+            template, context = 'action_review_blocked.html', dict(
+                action_id=action_id,
+                blocked_heading=("We can't show this form" if approved
+                                 else "We can't make this form"),
+                blocked_reason=(APPROVED_FORM_NOT_SHOWN if approved
+                                else WHOSE_FORM_UNCLEAR),
+                blocked_next_step=(APPROVED_FORM_NEXT_STEP if approved
+                                   else WHOSE_FORM_NEXT_STEP))
+        else:
+            demographics = _demographics(draft_qr)
+            meds, allergies, conditions = _view_rows(
+                draft_qr, _absence_only_refs(content.resources))
+            # The reasons are fixed strings from this module, never record
+            # text, so the detail stays PHI-free. Without this, the state
+            # that renders the unreadable notice is invisible in production.
+            detail = ('review page rendered' if content.resolved else
+                      'review page rendered; record unreadable: %s'
+                      % content.reason)
+            template, context = 'action_review.html', dict(
+                action_id=action_id, demographics=demographics,
+                meds=meds, allergies=allergies, conditions=conditions,
+                record_readable=content.resolved, record_reason=content.reason,
+                **_left_off_view(content.resources, patient,
+                                 voice == voices.SAMPLE))
         if voice == voices.SAMPLE:
             context.update(voice=voice, sample_banner=voices.SAMPLE_BANNER)
     else:
@@ -752,7 +845,17 @@ def review_submit(action_id):
 
     # RE-POPULATE from FHIR: the server, not the client, decides which rows
     # exist and must be acted on. This is what makes the gate un-craftable.
-    _questionnaire, patient, draft_qr, content = _draft_qr(action, tenant_id)
+    try:
+        _questionnaire, patient, draft_qr, content = _draft_qr(
+            action, tenant_id)
+    except WhoseFormUnclear:
+        _audit_review(action, tenant_id,
+                      'review submit refused; form not drafted: more than '
+                      'one patient record')
+        db.session.commit()
+        # Not 409: the page reads that as "already approved".
+        return _error(422, '%s %s' % (WHOSE_FORM_UNCLEAR,
+                                      WHOSE_FORM_NEXT_STEP))
     med_rows = _section_repeats(draft_qr, 'medications', 'medications.item')
     allergy_rows = _section_repeats(draft_qr, 'allergies', 'allergies.item')
     condition_rows = _section_repeats(draft_qr, 'conditions',
@@ -932,20 +1035,38 @@ def _reviewed(response):
 def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
                        allergy_rows, allergy_decisions, nka_affirmed,
                        condition_rows, condition_decisions):
-    """Assemble the completed QuestionnaireResponse: demographics carried
-    through, only kept meds/allergies/conditions included, and the NKA boolean
-    set ONLY from the explicit attestation."""
+    """Assemble the completed QuestionnaireResponse: the shown demographics,
+    only kept meds/allergies/conditions included, and the NKA boolean set
+    ONLY from the explicit attestation.
+
+    Built item by item from fixed ids (#1170), never by copying a draft
+    group: a group copied whole carried any leaf the draft held, including
+    one the page never listed, into the answers the person approved. Each
+    item keeps its linkId, its answer and the "from your records" marker,
+    and no text — the PDF prefers an item's own text over the label."""
     from r6.actions.models import _utcnow
 
     items = []
     for group in draft_qr.get('item', []):
         if group.get('linkId') == 'demographics':
-            items.append(group)
+            items.append({'linkId': 'demographics', 'item': [
+                _fixed_item(child) for child in group.get('item', [])
+                if child.get('linkId') in DEMOGRAPHIC_LABELS]})
+            break
 
+    med_rows = [_fixed_row(row) for row in med_rows]
+    allergy_rows = [_fixed_row(row) for row in allergy_rows]
+    condition_rows = [_fixed_row(row) for row in condition_rows]
     kept_meds = [row for row, decision in zip(med_rows, med_decisions)
                  if decision != 'remove']
     meds_group = {'linkId': 'medications', 'item': list(kept_meds)}
     items.append(meds_group)
+    left_off = [ext for group in draft_qr.get('item', [])
+                if group.get('linkId') == 'medications'
+                for ext in group.get('extension') or []
+                if ext.get('url') == MEDICINES_LEFT_OFF_URL]
+    if left_off:
+        meds_group['extension'] = left_off
 
     kept_allergies = [row for row, decision in zip(allergy_rows,
                                                    allergy_decisions)
@@ -980,3 +1101,36 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
         qr['subject'] = {'reference': 'Patient/%s' % subject['id']}
         qr['source'] = {'reference': 'Patient/%s' % subject['id']}
     return qr
+
+
+def _source_marker(item):
+    """The populate step's "from your records" extension, and nothing else
+    an item carried."""
+    return [ext for ext in item.get('extension') or []
+            if isinstance(ext, dict)
+            and ext.get('url') == POPULATED_ROW_SOURCE_URL]
+
+
+def _fixed_item(item):
+    """One leaf as the reviewed response carries it: linkId, answer and the
+    source marker."""
+    out = {'linkId': item['linkId']}
+    if item.get('answer'):
+        out['answer'] = item['answer']
+    marker = _source_marker(item)
+    if marker:
+        out['extension'] = marker
+    return out
+
+
+def _fixed_row(row):
+    """One medication, allergy or condition row, holding only the leaves
+    ROW_LEAVES names for it."""
+    leaves = ROW_LEAVES.get(row.get('linkId'), ())
+    out = {'linkId': row.get('linkId'),
+           'item': [_fixed_item(child) for child in row.get('item', [])
+                    if child.get('linkId') in leaves]}
+    marker = _source_marker(row)
+    if marker:
+        out['extension'] = marker
+    return out

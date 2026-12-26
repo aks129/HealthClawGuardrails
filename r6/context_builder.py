@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from models import db
 from r6.audit import add_audit_event
 from r6.models import R6Resource, ContextEnvelope, ContextItem
+from r6.reused_patient_id import refuse_reused_id
 from r6.safe_read import subject_reference
 
 logger = logging.getLogger(__name__)
@@ -120,6 +121,12 @@ class ContextBuilder:
                 ).first()
 
                 if existing:
+                    if resource_type == 'Patient':
+                        # Raises: the whole bundle is refused (#1321). This
+                        # route records no channel, so only details compare.
+                        refuse_reused_id(existing, resource, None)
+                    # Raises RecordLocked for an approved form's records
+                    # (#1171); the route answers 400 and audits it.
                     existing.update_resource(resource_json)
                     # A re-ingest of a tombstoned (tenant, type, id) revives
                     # it, as r6/fasten/ingester.py does (#509 defect 2), and
