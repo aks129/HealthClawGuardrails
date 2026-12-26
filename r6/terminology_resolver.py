@@ -65,7 +65,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import threading
 import time
 
@@ -93,17 +92,6 @@ RESOLVABLE_SYSTEMS = frozenset({
     "http://snomed.info/sct",
     "http://loinc.org",
 })
-
-# The shape of a code in each system; r6/rxnav.py has the one for RxNorm.
-# LOINC groups (LG) and answer lists (LL) name no single result: left out.
-_ICD10 = re.compile(r"[A-Z][0-9][0-9A-Z](?:\.?[0-9A-Z]{1,4})?", re.I | re.A)
-SNOMED_CODE = re.compile(r"[1-9][0-9]{5,17}")
-_SHAPES = {
-    "http://hl7.org/fhir/sid/icd-10-cm": _ICD10,
-    "http://hl7.org/fhir/sid/icd-10": _ICD10,
-    "http://snomed.info/sct": SNOMED_CODE,
-    "http://loinc.org": re.compile(r"(?:L[AP])?[0-9]{1,7}-[0-9]"),
-}
 
 # Which service r6/curatr.py and r6/rxnav.py ask for each system.
 _SERVICES = {
@@ -220,8 +208,7 @@ def resolve(system: str, code: str) -> str | None:
         return None
     # What is not shaped like a code is never sent, never spends the budget
     # and is never kept: free text arrives in code slots.
-    if not (_rxnav_mod.is_rxcui(code) if system == _RXNORM
-            else _SHAPES[system].fullmatch(code)):
+    if not _curatr_mod.fits_system(system, code):
         return None
 
     key = (system, code)

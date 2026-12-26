@@ -79,7 +79,7 @@ def test_the_pause_is_for_every_system_the_service_answers(
 def test_every_system_has_a_shape_and_a_service():
     """MUTATION: add a system to RESOLVABLE_SYSTEMS alone -> red."""
     assert resolver.RESOLVABLE_SYSTEMS == set(resolver._SERVICES)
-    assert resolver.RESOLVABLE_SYSTEMS == {*resolver._SHAPES, RXNORM}
+    assert resolver.RESOLVABLE_SYSTEMS == set(curatr.CODE_SHAPES)
 
 
 def test_the_services_are_the_ones_curatr_asks(monkeypatch):
@@ -91,8 +91,10 @@ def test_the_services_are_the_ones_curatr_asks(monkeypatch):
         monkeypatch.setattr(curatr.CuratrEngine, name,
                             lambda *a, _name=name: _name)
     engine = curatr.CuratrEngine()
+    codes = {SNOMED: "444814009", LOINC: "4548-4", RXNORM: "860975"}
     for system, service in resolver._SERVICES.items():
-        assert engine._lookup_code(system, "x") == methods[service], system
+        assert engine._lookup_code(
+            system, codes.get(system, "I10")) == methods[service], system
 
 
 def test_a_pause_that_ended_is_forgotten(ask, monkeypatch):
@@ -134,7 +136,8 @@ def test_our_own_limit_does_not_pause_the_service(app, monkeypatch):
 @pytest.mark.parametrize("system,code", [
     (ICD10, FREE_TEXT), (ICD10, "L40.9 psoriasis"), (ICD10, "L40.9\n"),
     (SNOMED, FREE_TEXT), (SNOMED, "0716186003"), (LOINC, FREE_TEXT),
-    (LOINC, "4548"), (RXNORM, FREE_TEXT), (RXNORM, "123456789")])
+    (LOINC, "4548"), (LOINC, "LG41762-2"), (RXNORM, FREE_TEXT),
+    (RXNORM, "123456789")])
 def test_what_is_not_shaped_like_a_code_is_never_sent(ask, system, code):
     """MUTATION: drop the shape check in resolve -> red."""
     calls = ask({"valid": True, "display": "A name"})
@@ -144,27 +147,28 @@ def test_what_is_not_shaped_like_a_code_is_never_sent(ask, system, code):
 
 @pytest.mark.parametrize("system,code", [
     (ICD10, "I10"), (ICD10, "C4A.0"), (ICD10, "S25.00XA"), (ICD10, "E1165"),
-    (ICD10, "l40.9"), (SNOMED, "444814009"), (LOINC, "4548-4"),
-    (LOINC, "LA6576-8"), (LOINC, "LP7839-6")])
+    (ICD10, "l40.9"), (ICD10, "QA0.0151"), (SNOMED, "444814009"),
+    (LOINC, "4548-4"), (LOINC, "LA6576-8"), (LOINC, "LP7839-6")])
 def test_real_codes_are_still_sent(ask, system, code):
     """MUTATION: match ICD-10 in capitals only -> red."""
     ask({"valid": True, "display": "A name"})
     assert resolver.resolve(system, code) == "A name"
 
 
-@pytest.mark.parametrize("system", [ICD10, SNOMED, RXNORM])
-def test_a_failed_lookup_logs_no_code(monkeypatch, caplog, system):
+@pytest.mark.parametrize("system,code", [
+    (ICD10, "L40.9"), (SNOMED, "444814009"), (RXNORM, "860975")])
+def test_a_failed_lookup_logs_no_code(monkeypatch, caplog, system, code):
     """The error text can hold the URL. MUTATION: log the code or the error
     in r6/curatr.py -> red."""
     engine = curatr.CuratrEngine()
 
     def _get(url, **_kw):
-        raise ConnectionError(f"{url} {FREE_TEXT}")
+        raise ConnectionError(f"{url} {code}")
     monkeypatch.setattr(engine, "_session", type(
         "S", (), {"get": staticmethod(_get)}))
     with caplog.at_level("DEBUG"):
-        assert engine._lookup_code(system, FREE_TEXT) is None
-    assert "ConnectionError" in caplog.text and "Example" not in caplog.text
+        assert engine._lookup_code(system, code) is None
+    assert "ConnectionError" in caplog.text and code not in caplog.text
 
 
 def test_the_resolver_logs_no_code_and_no_traceback(ask, caplog):

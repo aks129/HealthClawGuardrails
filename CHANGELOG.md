@@ -10,9 +10,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - When the live service for code names times out, the code is asked for again
   later. Before, the failure was kept as "no name" until the next restart.
   After a failure that service is paused for 60 seconds, and the code that
-  failed for 10 minutes. The name lookup no longer sends what is not shaped
-  like a code; the Curatr quality scan still does (#1380). A failed lookup no
-  longer writes the code to the debug log (#1364, #1373).
+  failed for 10 minutes. A failed lookup no longer writes the code to the
+  debug log (#1364, #1373).
+- A code goes to a public code service only when it has the format of its code
+  system. Before, the Curatr quality scan sent whatever stood in the code
+  slot, and the name lookup did so for ICD-10 and LOINC. The scan reports such
+  an entry as "Unreadable code", without repeating the text (#1380).
 - `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
   through `medicationReference` now goes, with the stored Medication's codes
   in `medicationCodeableConcept` and our label. Before, every such order was
