@@ -256,7 +256,7 @@ jobs:
                 const text = [lead, '', '```', body, '```', '', `Run: ${run}`,
                   ...(testing ? [
                     `Sent: ${new Date().toISOString()}`, '',
-                    'The next normal run closes this issue.',
+                    'A later normal run closes this issue.',
                   ] : [
                     `Last checked: ${new Date().toISOString()}`, '',
                     'This issue closes automatically when the check passes again.',
