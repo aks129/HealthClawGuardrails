@@ -30,7 +30,15 @@ def resolver(monkeypatch):
 
     Only the lookup is replaced: validate_upstream_url still runs, and still
     checks every address it is given. A host missing from `answers` does not
-    resolve. `asked` lists what was looked up."""
+    resolve. `asked` lists what was looked up.
+
+    A refused host falls back to the configured upstream, so the shell's own
+    upstream settings are cleared (#1339). Opening a connection fails the
+    test, even where the code under test would swallow the error."""
+    for name in ('FHIR_UPSTREAM_URL', 'MEDPLUM_BASE_URL',
+                 'FHIR_UPSTREAM_ALLOWED_HOSTS'):
+        monkeypatch.delenv(name, raising=False)
+    reset_proxy()
     fake = SimpleNamespace(asked=[], answers={
         'hapi.fhir.org': ['8.8.8.8'], 'r4.smarthealthit.org': ['8.8.8.8']})
 
@@ -41,7 +49,16 @@ def resolver(monkeypatch):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, port))
                 for ip in fake.answers[host]]
     monkeypatch.setattr('r6.fhir_proxy.socket.getaddrinfo', getaddrinfo)
-    return fake
+
+    opened = []
+
+    def connect(_self, address):
+        opened.append(address)
+        raise OSError('no network in these tests')
+    monkeypatch.setattr(socket.socket, 'connect', connect)
+    yield fake
+    reset_proxy()
+    assert opened == [], 'a test tried to open a network connection'
 
 
 class TestMakeSharpProxy:
