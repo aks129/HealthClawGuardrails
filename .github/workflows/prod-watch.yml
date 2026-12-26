@@ -13,13 +13,20 @@ on:
   schedule:
     - cron: "17 */6 * * *"   # every 6h, off the hour to dodge runner crowds
   workflow_dispatch:
+    inputs:
+      test_alert:
+        description: "Send a test alert. Production is not checked."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   issues: write
 
 concurrency:
-  group: prod-watch
+  # A test alert gets its own group. GitHub keeps one pending run per group, so
+  # in the shared one a test could cancel a scheduled run that is waiting.
+  group: prod-watch${{ inputs.test_alert && '-test' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -48,8 +55,18 @@ jobs:
 
       - name: Check production
         id: watch
+        env:
+          TEST_ALERT: ${{ inputs.test_alert }}   # empty on a scheduled run
         run: |
           set +e
+          # A test alert proves that the alert reaches somebody. It says
+          # nothing about production, so it checks nothing. It still ends red:
+          # a green run here would hide a red one from the last real check.
+          if [ "$TEST_ALERT" = "true" ]; then
+            echo "TEST ALERT. Production was not checked." > result.txt
+            echo "exit=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # Accepted builds: the tip, plus everything merged to main in the
           # last 24h. A deploy still rolling out matches an hours-old commit
           # and passes; a months-old build matches nothing.
@@ -91,6 +108,7 @@ jobs:
         uses: actions/github-script@v9
         env:
           EXIT: ${{ steps.watch.outputs.exit }}
+          TEST_ALERT: ${{ inputs.test_alert }}
         with:
           script: |
             const fs = require('fs');
@@ -108,7 +126,11 @@ jobs:
             try { status = JSON.parse(fs.readFileSync('status.json', 'utf8')); }
             catch (e) { status = null; }   // the run died before writing it
 
-            const hardFailing = exit === '1';
+            // A test alert has an issue of its own and touches no other. In
+            // the outage issue it would replace the text of a real failure
+            // that is open, and a real failure after it would only edit it.
+            const testing = process.env.TEST_ALERT === 'true';
+            const hardFailing = !testing && exit === '1';
             // Closing needs a positive observation, not the absence of one.
             // `!hardFailing` is true for every exit code that is not 1 — a
             // runner OOM (137), a `uv` usage error (2), an unset step output —
@@ -199,6 +221,8 @@ jobs:
             const MARK = (fp) => `<!-- prod-watch-fingerprint: ${fp} -->`;
             const FP_RE = /<!-- prod-watch-fingerprint: (.*?) -->/;
 
+            const TEST_TITLE =
+              'TEST ALERT - prod-watch: production checks failing';
             const alarms = [
               ['prod-watch: production checks failing', hardFailing, allPassed,
                'Scheduled production check failed.', outageFp],
@@ -214,6 +238,11 @@ jobs:
                'deployment problem, and the outage alarm stays open until a ' +
                'complete run observes production passing.',
                incompleteFp],
+              // Any normal run closes it, whatever that run found: it speaks
+              // for delivery, not for production.
+              [TEST_TITLE, testing, !testing,
+               'This is a test alert. It says nothing about production.',
+               unknown],
             ];
             for (const [title, firing, resolved, lead, fingerprint] of alarms) {
               const { data: found } = await github.rest.search.issuesAndPullRequests({
@@ -223,10 +252,15 @@ jobs:
               const open = found.items.filter(i => i.title === title);
               if (firing) {
                 const text = [lead, '', '```', body, '```', '', `Run: ${run}`,
-                  `Last checked: ${new Date().toISOString()}`, '',
-                  'This issue closes automatically when the check passes again.',
-                  'It is edited in place each run and only comments when what',
-                  'is failing changes.', '', MARK(fingerprint)].join('\n');
+                  ...(testing ? [
+                    `Sent: ${new Date().toISOString()}`, '',
+                    'The next normal run closes this issue.',
+                  ] : [
+                    `Last checked: ${new Date().toISOString()}`, '',
+                    'This issue closes automatically when the check passes again.',
+                    'It is edited in place each run and only comments when what',
+                    'is failing changes.',
+                  ]), '', MARK(fingerprint)].join('\n');
                 if (!open.length) {
                   await github.rest.issues.create({ ...context.repo, title, body: text });
                   continue;
@@ -241,7 +275,9 @@ jobs:
                 if (previous !== fingerprint) {
                   await github.rest.issues.createComment({
                     ...context.repo, issue_number: issue.number,
-                    body: [`What is failing has changed.`, '', '```', body, '```',
+                    body: [testing ? 'Another test alert.'
+                                   : 'What is failing has changed.',
+                           '', '```', body, '```',
                            '', `Run: ${run}`].join('\n') });
                 }
               } else if (resolved) {
@@ -252,7 +288,10 @@ jobs:
                 for (const issue of open) {
                   await github.rest.issues.createComment({
                     ...context.repo, issue_number: issue.number,
-                    body: `This check is passing again. Closing.\n\nRun: ${run}` });
+                    body: (title === TEST_TITLE
+                      ? 'The test alert is over. Closing.'
+                      : 'This check is passing again. Closing.')
+                      + `\n\nRun: ${run}` });
                   await github.rest.issues.update({
                     ...context.repo, issue_number: issue.number, state: 'closed' });
                 }

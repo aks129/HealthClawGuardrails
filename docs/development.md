@@ -222,6 +222,13 @@ Flask/DB), report builders, and a `register_*_routes` function wired in
   CareAgents suite against real Postgres (`CARE_TEST_DATABASE_URL` in the
   `postgres-tests` lane), so schema incompatibilities surface before deploy.
 
+- **To test that prod-watch alerts reach you,** send a test alert:
+  `gh workflow run prod-watch.yml -f test_alert=true`. It does not check
+  production. It opens an issue titled "TEST ALERT - prod-watch: production
+  checks failing", ends red like a real failure, and leaves the other alert
+  issues alone. The next normal run closes the issue; start one with
+  `gh workflow run prod-watch.yml`.
+
 - Release process: [RELEASING.md](../RELEASING.md). Drift guards
   (`tests/test_site_version_sync.py`, `tests/test_gemini_extension.py`) fail
   the suite if versions/tool counts diverge between `pyproject.toml`, the
