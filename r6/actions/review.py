@@ -1014,8 +1014,10 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
                        allergy_rows, allergy_decisions, nka_affirmed,
                        condition_rows, condition_decisions):
     """Assemble the completed QuestionnaireResponse: the shown demographics,
-    only kept meds/allergies/conditions included, and the NKA boolean set
-    ONLY from the explicit attestation.
+    only kept allergies/conditions included, and the NKA boolean set ONLY
+    from the explicit attestation. A medicine answered "yes" is under
+    `medications`, "no" under `medications-no-longer-taken`, and "remove" is
+    left out.
 
     Built item by item from fixed ids (#1170), never by copying a draft
     group: a group copied whole carried any leaf the draft held, including
@@ -1040,7 +1042,9 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
     meds_group = {'linkId': 'medications', 'item': list(kept_meds)}
     items.append(meds_group)
 
-    # Never dropped, and never under "Current medications" (#1382).
+    # Not under "Current medications", and not left out (#1382). Held by
+    # tests/actions/test_intake_no_longer_taken.py::
+    # test_not_anymore_is_listed_apart_and_not_as_current.
     no_longer_taken = [_no_longer_taken(row) for row, decision
                        in zip(med_rows, med_decisions) if decision == 'no']
     if no_longer_taken:

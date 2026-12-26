@@ -213,8 +213,9 @@ INTAKE_QUESTIONNAIRE = {
             ],
         },
         {
-            # The rows the person answers "Not anymore" about (#1382). No
-            # `definition`: nothing should be extracted from it.
+            # The rows the person answers "Not anymore" about (#1382). They
+            # carry no `definition` and no `code`, so $extract has nothing to
+            # read from them (test_nothing_is_extracted_from_it).
             "linkId": "medications-no-longer-taken",
             "type": "group",
             "extension": [{"url": ANSWERED_IN_REVIEW_URL,

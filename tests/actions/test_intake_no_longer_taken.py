@@ -12,6 +12,7 @@ from models import db
 from r6.actions.confirmations import ACTION_APPROVAL_AUDIENCE
 from r6.actions.models import ProposedAction
 from r6.models import R6Resource
+from r6.sdc.extract import extract_resources
 from r6.sdc.intake import intake_questionnaire
 from r6.sdc.populate import POPULATED_ROW_SOURCE_URL, populate_questionnaire
 from r6.stepup import generate_step_up_token
@@ -109,9 +110,24 @@ def test_when_none_is_still_taken_the_current_list_names_none(review):
 def test_the_other_answers_put_nothing_there(review, second):
     """MUTATION: read "Remove" as "Not anymore" -> red."""
     _, stored, pdf = review('yes', second)
+    assert 'etformin' in pdf
     assert 'medications-no-longer-taken' not in stored and STOPPED not in pdf
     assert ('isinopril' in pdf) is (second == 'yes')
     assert ('isinopril' in json.dumps(stored)) is (second == 'yes')
+
+
+def test_nothing_is_extracted_from_it(review):
+    """MUTATION: give the name a `definition` the engine reads -> red."""
+    _, stored, _ = review('yes', 'no')
+    section = stored['medications-no-longer-taken']
+    assert 'isinopril' in json.dumps(section)
+    bundle = extract_resources(
+        {'resourceType': 'QuestionnaireResponse', 'status': 'completed',
+         'subject': {'reference': 'Patient/%s' % PATIENT['id']},
+         'item': [stored['demographics'], section]}, intake_questionnaire())
+    assert [e['resource']['resourceType'] for e in bundle['entry']] == [
+        'Patient']
+    assert 'isinopril' not in json.dumps(bundle)
 
 
 def test_the_page_says_what_each_answer_does(review):
