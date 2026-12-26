@@ -232,3 +232,16 @@ def test_the_words_claim_nothing_about_the_patient():
     for words in (ANSWER_NOT_SHOWN, NAME_NOT_SHOWN, NONE_MARKED_CURRENT,
                   ALLERGY_NAME_NOT_SHOWN):
         assert words.lower().endswith('ask the patient.')
+
+
+def test_a_recorded_entry_keeps_a_reaction_we_can_name():
+    """Only a blank reaction on a recorded "no known allergy" entry becomes a
+    dash. MUTATION: dash every reaction on a recorded entry -> red."""
+    text = ' '.join(pdf_text(render_questionnaire_response_pdf({'item': [
+        {'linkId': 'allergies', 'item': [
+            {'linkId': 'allergies.item', 'item': [
+                {'linkId': 'allergies.item.allergen', 'answer': [
+                    {'valueString': absence_text(SNOMED, '716186003')}]},
+                {'linkId': 'allergies.item.reaction', 'answer': [
+                    {'valueString': 'Eruption'}]}]}]}]})).split())
+    assert 'Eruption' in text
