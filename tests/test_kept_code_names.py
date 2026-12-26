@@ -111,6 +111,8 @@ def test_a_failed_lookup_is_not_kept_as_no_name(app, service):
 
     service.down = False
     terminology_labels.drain()
+    # MUTATION: do not lift the pause in resolve_waiting -> red.
+    assert terminology_resolver._PAUSED_UNTIL == {}
     assert _load_page(app) == len(CODES)
 
 
@@ -200,6 +202,43 @@ def test_a_store_that_fails_says_so_once(app, service, monkeypatch, caplog):
         "code name not stored (TypeError)"]
 
 
+def test_a_code_another_worker_stored_first_is_no_failure(
+        app, service, monkeypatch, caplog):
+    """MUTATION: drop the IntegrityError branch in _finish -> red."""
+    from sqlalchemy.exc import IntegrityError
+
+    def _taken(*_a):
+        raise IntegrityError("", {}, Exception())
+
+    monkeypatch.setattr(terminology_labels, "_save", _taken)
+    terminology_labels.later((ICD10, "L40.9"), "Name")
+    with caplog.at_level("WARNING"):
+        terminology_labels.drain()
+    assert caplog.records == []
+
+
+def test_a_fault_of_ours_in_the_thread_is_not_taken_for_an_outage(
+        app, service, monkeypatch, caplog):
+    """MUTATION: drop the _say in resolve_waiting -> red."""
+    monkeypatch.setattr(service, "_lookup_code", None)
+    terminology_labels.later((ICD10, "L40.9"))
+    with caplog.at_level("WARNING"):
+        terminology_labels.drain()
+    assert [r.getMessage() for r in caplog.records] == [
+        "code name lookup failed (TypeError)"]
+
+
+@pytest.mark.parametrize("system,code", [
+    (ICD10, _CANARY), (terminology.LOINC, _CANARY), (terminology.LOINC, "718"),
+    (terminology.SNOMED, "12"), (terminology.RXNORM, "x")])
+def test_what_is_not_shaped_like_a_code_is_never_sent(
+        app, service, system, code):
+    """MUTATION: drop the well_formed check in resolve -> red."""
+    with app.test_request_context("/"):
+        assert terminology_resolver.resolve(system, code) is None
+    assert service.calls == [] and terminology_resolver._PAUSED_UNTIL == {}
+
+
 def test_a_full_queue_drops_the_code_and_does_not_block(app, service,
                                                         monkeypatch):
     monkeypatch.setattr(terminology_labels, "_QUEUE",
@@ -218,7 +257,19 @@ def test_only_an_app_we_made_for_real_use_starts_the_thread(service):
     bare Flask app in some other test would reach the network."""
     with flask.Flask(__name__).test_request_context("/"):
         terminology_labels.later((ICD10, "L40.9"))
+    assert not terminology_labels._QUEUE.empty()
     assert _threads() == []
+
+
+@pytest.mark.parametrize("testing", [True, False])
+def test_create_app_turns_the_thread_on_for_real_use(tmp_path, testing):
+    """MUTATION: drop the setting in create_app -> red. Without it no name
+    is ever kept, and nothing says so."""
+    from main import create_app
+    app = create_app({"TESTING": testing, "LEGACY_BOOT_ON_CREATE": False,
+                      "SQLALCHEMY_DATABASE_URI":
+                      f"sqlite:///{tmp_path / 'flag.db'}"})
+    assert app.config["KEEP_CODE_NAMES_THREAD"] is not testing
 
 
 def test_the_thread_names_and_stores_a_waiting_code(app, service):
@@ -324,6 +375,26 @@ def test_the_first_review_page_after_a_deploy_names_every_row(
     assert [c for c in CODES if f"Name of {c}" not in page] == []
 
 
+def test_the_review_page_stops_asking_when_its_time_is_up(app, service,
+                                                          monkeypatch):
+    """MUTATION: raise SETTLE_BUDGET_SECONDS -> red."""
+    now = [1000.0]
+    monkeypatch.setattr(terminology_resolver.time, "monotonic",
+                        lambda: now[0])
+    real = service._lookup_code
+
+    def _slow(system, code):
+        now[0] += 1.5
+        return real(system, code)
+
+    monkeypatch.setattr(service, "_lookup_code", _slow)
+    with app.test_request_context("/"):
+        terminology_resolver.settle_names()
+        for code in CODES:
+            terminology.lookup(ICD10, code)
+    assert len(service.calls) == 3   # begun at 0, 1.5 and 3 of 4 seconds
+
+
 def test_records_the_form_does_not_list_never_use_up_the_time(
         app, service, client, auth_headers, monkeypatch):
     """MUTATION: read Observation first in _CONTENT_TYPES -> red."""
@@ -341,8 +412,9 @@ def test_records_the_form_does_not_list_never_use_up_the_time(
 def test_a_name_found_after_the_page_was_shown_does_not_lose_the_answers(
         app, service, client, auth_headers):
     """The service is down when the page is shown and back when the person
-    submits. The row they answered for is the same record; the form carries
-    the name found since."""
+    submits. The row they answered for is the same record. Whether the form
+    may carry a name they did not see is the owner's to decide (#1367), so
+    it is not asserted here."""
     from r6.models import R6Resource
     service.down = True
     url, action_id = _staged_review(client, auth_headers, ["L40.9"])
@@ -357,4 +429,4 @@ def test_a_name_found_after_the_page_was_shown_does_not_lose_the_answers(
     assert answer.status_code == 200, answer.get_data(as_text=True)
     stored = R6Resource.query.filter_by(
         resource_type="QuestionnaireResponse").one().resource_json
-    assert "Name of L40.9" in stored and "Condition/c0" in stored
+    assert "Condition/c0" in stored

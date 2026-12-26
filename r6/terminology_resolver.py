@@ -37,7 +37,8 @@ Three properties this must never lose
    complete one after a timeout. The clock is read before each request, so
    the ceiling is the budget plus one timeout (5s at most). The intake
    review is the one exception (``settle_names``): 4s plus one timeout, for
-   the page and again for the submit.
+   the page and again for the submit. Reading the stored names, at most
+   once in 30 seconds in a process, is outside these limits.
 
 3. **It cannot leak PHI.** Only ``(system, code)`` is sent. No tenant, no
    patient, no agent id, no free text. A code's meaning is a property of the
@@ -224,9 +225,10 @@ def resolve(system: str, code: str) -> str | None:
         return None
     if system not in RESOLVABLE_SYSTEMS:
         return None
-    # An RxNorm code that is not shaped like one is never sent, never spends
-    # the budget and is never kept: free text arrives in code slots.
-    if system == _RXNORM and not _rxnav_mod.is_rxcui(code):
+    # A code that is not shaped like one is never sent, never spends the
+    # budget and is never kept: free text arrives in code slots, and a
+    # service that refuses one would look like an outage.
+    if not _labels_mod.well_formed(system, code):
         return None
 
     key = (system, code)
@@ -279,7 +281,10 @@ def resolve_waiting(system: str, code: str) -> str | None:
             return None
         try:
             label = _ask(system, code)
-        except Exception:  # noqa: BLE001 — as in resolve
+        except (_NoAnswer, _rxnav_mod.Unavailable):
+            continue
+        except Exception as exc:  # noqa: BLE001 — as in resolve
+            _labels_mod._say("code name lookup failed", exc)
             continue
         _PAUSED_UNTIL.pop(system, None)
         _remember((system, code), label)

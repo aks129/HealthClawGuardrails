@@ -22,6 +22,7 @@ import threading
 
 from flask import current_app
 from sqlalchemy import delete, insert, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import StaticPool
 
 from models import db
@@ -47,7 +48,7 @@ class TerminologyLabel(db.Model):
 
 
 #: The shape of a code in each system. Free text arrives in code slots, so
-#: only a well-formed code is ever queued or stored.
+#: only a well-formed code is ever sent, queued or stored.
 _ICD10 = re.compile(r"[A-Z][0-9][0-9A-Z](?:\.?[0-9A-Z]{1,4})?")
 _SHAPES = {
     "http://hl7.org/fhir/sid/icd-10-cm": _ICD10,
@@ -62,16 +63,17 @@ _QUEUE: queue.Queue = queue.Queue(maxsize=5000)
 _WAITING: set[tuple[str, str]] = set()
 _LOCK = threading.Lock()
 _thread: threading.Thread | None = None
-_said: set[str] = set()
+_said: set[tuple[str, type]] = set()
 
 
 def _say(what: str, exc: Exception) -> None:
-    """Log a failure of the store, loudly the first time in a process:
+    """Log a failure, loudly the first time each kind happens in a process:
     without the store, names are lost at every deploy and nothing else shows
     it. The error's type only; its text can hold the code."""
-    logger.log(logging.DEBUG if what in _said else logging.WARNING,
+    kind = (what, type(exc))
+    logger.log(logging.DEBUG if kind in _said else logging.WARNING,
                "%s (%s)", what, type(exc).__name__)
-    _said.add(what)
+    _said.add(kind)
 
 
 def _engine():
@@ -111,12 +113,17 @@ def _save(key: tuple[str, str], label: str) -> None:
             system=system, code=code, label=label, rules=LABEL_RULES))
 
 
+def well_formed(system: str, code: str) -> bool:
+    """Whether this is shaped like a code of this system."""
+    shape = _SHAPES.get(system)
+    return shape is not None and shape.fullmatch(code) is not None
+
+
 def later(key: tuple[str, str], label: str | None = None) -> None:
     """Have the thread store `label` for this code, or find one first when
     none is given. Never blocks: a full queue drops the code, and the next
     read that wants it asks again."""
-    shape = _SHAPES.get(key[0])
-    if shape is None or not shape.fullmatch(key[1]):
+    if not well_formed(*key):
         return
     with _LOCK:
         if label is None and key in _WAITING:
@@ -143,6 +150,7 @@ def _start() -> None:
                 target=_run, args=(current_app._get_current_object(),),
                 name='terminology-labels', daemon=True)
             _thread.start()
+            logger.info("the thread that keeps code names has started")
 
 
 def _run(app) -> None:
@@ -161,6 +169,8 @@ def _finish(key: tuple[str, str], label: str | None) -> None:
             label = terminology_resolver.resolve_waiting(*key)
         if label:
             _save(key, label)
+    except IntegrityError:
+        pass    # another worker stored the same code at the same moment
     except Exception as exc:  # noqa: BLE001 — the thread outlives one code
         _say("code name not stored", exc)
     finally:
