@@ -66,7 +66,9 @@ Green all the way down means the demo is ready to present.
 - **Link 404s:** the DocumentReference is tenant-scoped — make sure the browser
   link's `t=` matches the demo tenant. Re-run from beat 6.
 - **422 on the honest submit too:** you left a medication row un-actioned. Every
-  med and allergy row must have a decision; that's intentional.
+  med and allergy row must have a decision; that's intentional. If the message
+  says to reload, the page no longer matches the records or was opened before an
+  upgrade: reload it and review again.
 - **`provider_not_configured`:** `PUBLIC_BASE_URL` isn't set on the server. Set
   it and restart. (Or lean in: "this is the rail refusing to run half-configured.")
 - **No allergy to confirm:** the seed didn't include one. Re-seed, or fall back

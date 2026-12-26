@@ -15,9 +15,13 @@ Two routes on the actions blueprint:
 
   POST /r6/actions/<id>/review  — the SERVER-SIDE SAFETY GATE. It RE-POPULATES
        the built-in intake from the tenant's FHIR (never trusting the client
-       about how many rows exist), then requires: every med row acted on, every
-       allergy row acted on, AND (the NKA box affirmed OR >=1 allergy
-       confirmed; a recorded "no known allergy" entry is not one, FHI-58). A crafted POST that skips the allergy attestation is
+       about how many rows exist). Before any row is read, the submit's
+       `draft_digest` must match the digest of that re-populated draft
+       (#1174); a missing or different one answers 422 and records no review.
+       Then it requires: every med row acted on, every allergy row acted on,
+       AND (the NKA box affirmed OR >=1 allergy confirmed; a recorded "no
+       known allergy" entry is not one, FHI-58). A crafted POST that skips
+       the allergy attestation is
        rejected 422 — silence about allergies is never consent, and NKA is
        never inferred from the absence of allergy data. On success it builds
        the reviewed QuestionnaireResponse (status completed, author = reviewing
@@ -39,9 +43,9 @@ POST does record the person's answers and a confirmation, so it takes the
 action-approval credential instead (#1116): the one only the approve surface
 can mint, bound to this action and its payload as it stands. It is validated
 multi-use (not nonce-consumed) so a 422 can be corrected and re-submitted
-with the same credential; the load-bearing gate after it is the per-item +
-allergy-attestation check. The answers are bound by content, not only by id
-(#1163): see reviewed_answers_digest.
+with the same credential; the load-bearing gates after it are the page-digest
+check (#1174), then the per-item + allergy-attestation check. The answers are
+bound by content, not only by id (#1163): see reviewed_answers_digest.
 """
 import json
 import logging
@@ -54,6 +58,7 @@ from models import db
 from r6.actions.confirmations import (ACTION_APPROVAL_AUDIENCE,
                                       approval_operation, has_confirmation,
                                       issue_confirmation,
+                                      review_draft_digest,
                                       reviewed_answers_digest)
 from r6.actions.models import PayloadSealed, ProposedAction
 from r6.actions.playbooks.render import allows_keypad
@@ -68,6 +73,7 @@ from r6.safe_read import as_dict, patient_named
 from r6.sdc.intake import intake_questionnaire
 from r6.sdc.populate import POPULATED_ROW_SOURCE_URL, populate_questionnaire
 from r6.terminology import ABSENCE_CONCEPTS, absence_text, is_absence_coding
+from r6 import constant_time
 from r6 import voice as voices
 from r6.access import Scope, require_grant, require_open_tenant
 
@@ -448,9 +454,12 @@ def _gather_content(tenant_id, patient, subject_ref=None):
         resource_type='Patient', tenant_id=tenant_id, is_deleted=False)}
     unanchored = False
     for resource_type, subject_field in _CONTENT_TYPES:
+        # A fixed order: the row numbers and the page digest depend on it, and
+        # Postgres may move a rewritten row otherwise (#1354).
         for row in R6Resource.query.filter_by(
                 resource_type=resource_type, tenant_id=tenant_id,
-                is_deleted=False).all():
+                is_deleted=False).order_by(R6Resource.created_at,
+                                           R6Resource.id):
             # Redacted, then labelled by code, BEFORE population — the same
             # profile $populate uses (r6/sdc/routes.py:_redacted_for_populate).
             # This page used to read the stored JSON raw, so a row's name was
@@ -732,6 +741,8 @@ def review_form(action_id):
                       % content.reason)
             template, context = 'action_review.html', dict(
                 action_id=action_id, demographics=demographics,
+                draft_digest=_draft_digest(
+                    action_id, _patient, draft_qr, content),
                 meds=meds, allergies=allergies, conditions=conditions,
                 record_readable=content.resolved, record_reason=content.reason)
         if voice == voices.SAMPLE:
@@ -835,6 +846,33 @@ def review_submit(action_id):
     condition_rows = _section_repeats(draft_qr, 'conditions',
                                       'conditions.item')
     submitted = _submitted(action_id)
+
+    # (0) The draft must be the one the page showed (#1174). It is
+    # re-populated above from live records, so a write between the page and
+    # this submit (a renamed Patient, a swapped allergy) would otherwise be
+    # what the person signs. The page carries the digest of the draft it
+    # rendered; any difference, or none sent, records nothing. None sent may
+    # be a page opened before pages carried one, or a hand-built submit, so
+    # that answer says nothing about the records.
+    # Before the row checks: a row that arrived since is not on the person's
+    # screen, so "row 1 was not acted on" would leave them nothing to do.
+    if not submitted.get('draft_digest'):
+        _audit_review(action, tenant_id,
+                      'review submit refused; no page digest sent', 'failure')
+        db.session.commit()
+        return _error(422, 'This page is out of date, so nothing was '
+                           'recorded. Reload the page and review it again.')
+    if not constant_time.equal(submitted['draft_digest'],
+                               _draft_digest(action_id, patient, draft_qr,
+                                             content)):
+        # Says what was compared, not why it differs: a deploy, a new key or
+        # a made-up digest differs too, with no record changed.
+        _audit_review(action, tenant_id, 'review submit refused; page digest '
+                      'does not match the current draft', 'failure')
+        db.session.commit()
+        return _error(422, 'This page no longer matches your records, so '
+                           'nothing was recorded. Reload the page and review '
+                           'it again.')
 
     # (1) Every medication row must be acted on with a valid decision.
     med_decisions = []
@@ -982,14 +1020,14 @@ def _approve_submit(action, tenant_id):
                                'next_step': _APPROVE_NEXT_STEP})
 
 
-def _audit_review(action, tenant_id, detail):
+def _audit_review(action, tenant_id, detail, outcome='success'):
     """The one audit row for a review POST, either kind. Added before the
     commit, so on the form-fill branch the consent record and its audit land
     together or not at all."""
     add_audit_event(
         'update', resource_type='ProposedAction', resource_id=action.id,
         agent_id=request.headers.get('X-Agent-Id'), tenant_id=tenant_id,
-        detail=detail,
+        detail=detail, outcome=outcome,
     )
 
 
@@ -1020,13 +1058,7 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
     and no text — the PDF prefers an item's own text over the label."""
     from r6.actions.models import _utcnow
 
-    items = []
-    for group in draft_qr.get('item', []):
-        if group.get('linkId') == 'demographics':
-            items.append({'linkId': 'demographics', 'item': [
-                _fixed_item(child) for child in group.get('item', [])
-                if child.get('linkId') in DEMOGRAPHIC_LABELS]})
-            break
+    items = _fixed_demographics(draft_qr)
 
     med_rows = [_fixed_row(row) for row in med_rows]
     allergy_rows = [_fixed_row(row) for row in allergy_rows]
@@ -1089,6 +1121,39 @@ def _fixed_item(item):
     if marker:
         out['extension'] = marker
     return out
+
+
+def _fixed_demographics(draft_qr):
+    """The demographics group as the reviewed response carries it, holding
+    only the fixed ids; empty when the draft has none. The page digest covers
+    the same list."""
+    for group in draft_qr.get('item', []):
+        if group.get('linkId') == 'demographics':
+            return [{'linkId': 'demographics', 'item': [
+                _fixed_item(child) for child in group.get('item', [])
+                if child.get('linkId') in DEMOGRAPHIC_LABELS]}]
+    return []
+
+
+def _draft_digest(action_id, patient, draft_qr, content):
+    """Keyed digest of the draft as the page renders it (#1174): whose record
+    it is, the fixed demographics, every row in order with the fixed leaves
+    the response would carry, each allergy's absence flag, and whether the
+    record was read. The GET puts it on the page; the POST refuses a submit
+    whose re-populated draft gives another."""
+    absence_refs = _absence_only_refs(content.resources)
+    return review_draft_digest(action_id, {
+        'patient': (patient or {}).get('id'),
+        'record': [content.status, content.reason],
+        'demographics': _fixed_demographics(draft_qr),
+        'medications': [_fixed_row(row) for row in _section_repeats(
+            draft_qr, 'medications', 'medications.item')],
+        'allergies': [[_fixed_row(row), _is_absence_entry(row, absence_refs)]
+                      for row in _section_repeats(draft_qr, 'allergies',
+                                                  'allergies.item')],
+        'conditions': [_fixed_row(row) for row in _section_repeats(
+            draft_qr, 'conditions', 'conditions.item')],
+    })
 
 
 def _fixed_row(row):

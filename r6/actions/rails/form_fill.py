@@ -265,8 +265,8 @@ def reviewed_subject_label(reviewed_qr):
 
     Taken when the review is submitted and bound by the answers digest
     (#1171), so no write after the submit changes whose form it says it is.
-    The submit re-populates from the live Patient, so a rename between the
-    page being shown and the submit is not caught here (#1174). It is never
+    The submit re-populates from the live Patient; review.py refuses it when
+    that differs from the page the person saw (#1174). The name is never
     copied into the payload, which the status and confirm responses return.
     None when neither answer is present — the renderer treats a missing
     label as "no name". The populate step reads the structured name only,

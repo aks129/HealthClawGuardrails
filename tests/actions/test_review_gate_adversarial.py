@@ -45,6 +45,7 @@ def test_fake_extra_allergy_confirm_cannot_bypass_nka_gate(
                                   action_id), action_id, body)
 
     assert r.status_code == 422, r.get_data(as_text=True)
+    assert 'never assumed' in r.get_json()['error']
     assert _no_confirmation(app, action_id), 'a rejected review must issue NO confirmation'
     status, reviewed_qr_id = _action(app, action_id)
     assert status == 'awaiting_confirmation', 'rejected review must not advance the action'
@@ -66,4 +67,5 @@ def test_removing_real_allergy_without_nka_is_rejected(
               {'allergy-0': 'remove'})
 
     assert r.status_code == 422, r.get_data(as_text=True)
+    assert 'never assumed' in r.get_json()['error']
     assert _no_confirmation(app, action_id)

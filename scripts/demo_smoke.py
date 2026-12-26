@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 
 import requests
@@ -88,6 +89,12 @@ def main() -> int:
     r = s.get(f"{actions}/{aid}/review", headers=h, timeout=args.timeout)
     if r.status_code != 200:
         _fail(f"review page {r.status_code}")
+    # The digest of the draft this page shows. The browser's form sends it
+    # back; without it the review is refused (#1174).
+    m = re.search(r'name="draft_digest" value="([0-9a-f]{64})"', r.text)
+    if not m:
+        _fail("review page carries no draft digest")
+    shown = {"draft_digest": m.group(1)}
     _ok("review page rendered")
 
     # The person's credential, minted with the internal secret and bound to
@@ -113,17 +120,20 @@ def main() -> int:
     # 5. THE SAFETY BEAT: a submit that attests nothing about allergies (no
     #    confirmed allergy, no explicit "no known allergies") must be rejected
     #    server-side. Silence is never consent; NKA is never inferred.
-    over = {f"med-{i}": "yes" for i in range(10)}
+    over = dict(shown, **{f"med-{i}": "yes" for i in range(10)})
     over.update({f"allergy-{i}": "remove" for i in range(10)})  # no nka key
     r = s.post(f"{actions}/{aid}/review", json=over, headers=review_headers,
                timeout=args.timeout)
     if r.status_code != 422:
         _fail(f"allergy-attestation gate should reject with 422, got "
               f"{r.status_code} — the demo's core safety beat is broken")
+    # A stale page is a 422 too, so the refusal must be this check's own.
+    if "is never assumed" not in r.text:
+        _fail("the submit was refused (422), but not by the allergy check")
     _ok("allergy-attestation gate rejects a bare submit (422)")
 
     # 6. Honest submit: every med decided + explicit "no known allergies".
-    honest = {"nka": "true"}
+    honest = dict(shown, nka="true")
     honest.update({f"med-{i}": "yes" for i in range(10)})
     honest.update({f"allergy-{i}": "confirm" for i in range(10)})
     honest.update({f"condition-{i}": "confirm" for i in range(10)})

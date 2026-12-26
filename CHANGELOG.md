@@ -7,6 +7,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: an approval counts only for the draft its page showed. If the
+  submit's `draft_digest` is missing or does not match the draft built from
+  the current records, it answers 422, nothing is recorded, and the person is
+  asked to reload; a page left open across this upgrade gets that answer. A
+  client that builds its own submit must copy that field from the page (#1174).
+- Intake form: rows are listed in the order they were first stored, on the page
+  and on the form (#1354).
 - Intake form: once a form is being made or is finished, its PDF and the
   answers the person approved cannot be rewritten. A PUT on either answers 403,
   `Bundle/$ingest-context` answers 400, a file upload reports the entry as

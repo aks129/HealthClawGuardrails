@@ -221,8 +221,11 @@ def test_action_rail_review_writes_into_a_closed_tenant(
                        json=form).status_code == 401
     assert client.post("/r6/actions/%s/commit" % action_id,
                        headers=auth_headers).status_code == 409
+    # A closed tenant shows no page to read a digest from, and the closure is
+    # answered before the digest is, so any value does.
     assert _review(client, auth_headers, action_id,
-                   **{"med-0": "yes", "allergy-0": "confirm"}
+                   **{"med-0": "yes", "allergy-0": "confirm",
+                      "draft_digest": "0" * 64}
                    ).status_code == 409
     assert _count(tenant, "QuestionnaireResponse") == 0
 
