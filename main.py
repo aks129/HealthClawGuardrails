@@ -467,6 +467,10 @@ def create_app(settings: Mapping[str, Any] | None = None) -> Flask:
         DEMO_TENANT_ID=os.environ.get("DEMO_TENANT_ID", "desktop-demo"),
     )
     flask_app.config.update(supplied_settings)
+    # Only an app made here, and not for a test, may start the thread that
+    # keeps code names (r6/terminology_labels.py).
+    flask_app.config.setdefault(
+        "KEEP_CODE_NAMES_THREAD", not flask_app.config.get("TESTING"))
 
     if app_env == "production":
         flask_app.config.update(

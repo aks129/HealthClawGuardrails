@@ -12,12 +12,15 @@ thread's work, done here because no thread runs under test.
 
 import json
 import os
+import pathlib
+import threading
 
+import flask
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import func, insert, select
 
 from models import db
-from r6 import terminology, terminology_labels, terminology_resolver
+from r6 import rxnav, terminology, terminology_labels, terminology_resolver
 from r6.terminology_labels import TerminologyLabel
 from tests.approval_helpers import approval_headers, propose_headers
 
@@ -47,6 +50,7 @@ def service(monkeypatch):
     monkeypatch.setattr(terminology_labels, "_QUEUE",
                         type(terminology_labels._QUEUE)(maxsize=5000))
     monkeypatch.setattr(terminology_labels, "_WAITING", set())
+    monkeypatch.setattr(terminology_labels, "_said", set())
     terminology_resolver.reset_cache()
     yield service
     terminology_resolver.reset_cache()
@@ -75,9 +79,19 @@ def _load_page(app):
         return sum(terminology.lookup(ICD10, c) is not None for c in CODES)
 
 
+def _stored():
+    """The rows, counted without load(), which reads a failure as none."""
+    with db.engine.connect() as connection:
+        return connection.execute(
+            select(func.count()).select_from(TerminologyLabel)).scalar()
+
+
 def test_a_page_names_every_code_after_a_restart(app, service):
-    """MUTATION: return {} from terminology_labels.load -> red."""
+    """MUTATION: return {} from terminology_labels.load -> red.
+    MUTATION: have resolve() save the name itself -> red (a read never
+    writes)."""
     assert _load_page(app) == terminology_resolver.PER_REQUEST_MAX_LOOKUPS
+    assert _stored() == 0
     terminology_labels.drain()
     assert _load_page(app) == len(CODES)
 
@@ -100,12 +114,26 @@ def test_a_failed_lookup_is_not_kept_as_no_name(app, service):
     assert _load_page(app) == len(CODES)
 
 
+def test_no_room_for_a_second_request_is_not_an_outage(app, service,
+                                                       monkeypatch):
+    """MUTATION: drop the NoRoom branch in resolve() -> red. A remapped code
+    late in one read stopped RxNorm names for every read for a minute."""
+    concept = {"status": "Remapped", "remapped": ["2"]}
+    monkeypatch.setattr(rxnav, "history", lambda code, session=None: concept)
+    monkeypatch.setattr(terminology_resolver, "PER_REQUEST_MAX_LOOKUPS", 1)
+    with app.test_request_context("/"):
+        assert terminology_resolver.resolve(terminology.RXNORM, "1") is None
+    assert terminology_resolver._PAUSED_UNTIL == {}
+    assert (terminology.RXNORM, "1") in terminology_labels._WAITING
+
+
 def test_a_code_the_service_never_answers_for_is_given_up(app, service):
+    """MUTATION: add a try to WAITING_DELAYS -> red."""
     service.down = True
     terminology_labels.later((ICD10, "L40.9"))
     terminology_labels.drain()
-    assert len(service.calls) == len(terminology_resolver.WAITING_DELAYS)
-    assert terminology_labels.load() == {}
+    assert len(service.calls) == 3
+    assert _stored() == 0
 
 
 def test_the_table_says_what_a_code_means_and_nothing_else():
@@ -120,7 +148,8 @@ def _put(system, code, label, rules=terminology_labels.LABEL_RULES):
 
 
 def test_a_stored_absence_statement_is_still_refused(app, service):
-    """The guard in terminology.lookup runs after the stored name is read."""
+    """The guard in terminology.lookup runs after the stored name is read.
+    MUTATION: drop the _ABSENCE_WORDING check there -> red."""
     _put(terminology.SNOMED, "987654321", "No known allergy")
     assert terminology.lookup(terminology.SNOMED, "987654321") is None
 
@@ -134,22 +163,94 @@ def test_a_name_from_older_naming_rules_is_asked_for_again(app, service):
 
 def test_storing_a_name_leaves_the_callers_work_alone(app, service,
                                                       monkeypatch):
-    """#202: neither a write nor a failed one may touch the session."""
+    """#202: neither a write nor a failed one may touch the session.
+    MUTATION: have _save execute on db.session and commit -> red."""
     from r6.models import R6Resource
-    db.session.add(R6Resource(
-        resource_type="Condition", resource_id="c1", tenant_id="t1",
-        resource_json='{"resourceType":"Condition","id":"c1"}'))
+
+    def _add(rid):
+        db.session.add(R6Resource(
+            resource_type="Condition", resource_id=rid, tenant_id="t1",
+            resource_json=json.dumps({"resourceType": "Condition"})))
+
+    _add("kept")
     terminology_labels.later((ICD10, "L40.9"), "Psoriasis")
-
-    def _broken(*_a):
-        raise RuntimeError("write failed")
-
     with monkeypatch.context() as m:
-        m.setattr(terminology_labels, "_save", _broken)
+        m.setattr(terminology_labels, "insert", None)   # the write fails
         terminology_labels.drain()
-    assert terminology_labels.load() == {}
+    assert _stored() == 0
     db.session.commit()
-    assert R6Resource.query.filter_by(tenant_id="t1").count() == 1
+
+    _add("undone")
+    terminology_labels.later((ICD10, "L40.9"), "Psoriasis")
+    terminology_labels.drain()
+    db.session.rollback()
+    assert _stored() == 1
+    assert [r.id for r in R6Resource.query.filter_by(tenant_id="t1")] == [
+        "kept"]
+
+
+def test_a_store_that_fails_says_so_once(app, service, monkeypatch, caplog):
+    """MUTATION: log the first failure at DEBUG -> red."""
+    monkeypatch.setattr(terminology_labels, "insert", None)
+    for code in ("L40.9", "L41.9"):
+        terminology_labels.later((ICD10, code), "Name")
+    with caplog.at_level("WARNING"):
+        terminology_labels.drain()
+    assert [r.getMessage() for r in caplog.records] == [
+        "code name not stored (TypeError)"]
+
+
+def test_a_full_queue_drops_the_code_and_does_not_block(app, service,
+                                                        monkeypatch):
+    monkeypatch.setattr(terminology_labels, "_QUEUE",
+                        type(terminology_labels._QUEUE)(maxsize=1))
+    terminology_labels.later((ICD10, "L40.9"))
+    terminology_labels.later((ICD10, "L41.9"))
+    assert terminology_labels._WAITING == {(ICD10, "L40.9")}
+
+
+def _threads():
+    return [t for t in threading.enumerate() if t.name == "terminology-labels"]
+
+
+def test_only_an_app_we_made_for_real_use_starts_the_thread(service):
+    """MUTATION: drop the KEEP_CODE_NAMES_THREAD check in _start -> red. A
+    bare Flask app in some other test would reach the network."""
+    with flask.Flask(__name__).test_request_context("/"):
+        terminology_labels.later((ICD10, "L40.9"))
+    assert _threads() == []
+
+
+def test_the_thread_names_and_stores_a_waiting_code(app, service):
+    app.config.update(TESTING=False, KEEP_CODE_NAMES_THREAD=True)
+    terminology_labels.later((ICD10, "L40.9"))
+    [thread] = _threads()
+    terminology_labels._QUEUE.put(None)
+    thread.join(10)
+    assert not thread.is_alive()
+    assert terminology_labels.load() == {(ICD10, "L40.9"): "Name of L40.9"}
+
+
+def test_the_migrated_widths_fit_what_is_stored(tmp_path):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect
+    root = pathlib.Path(__file__).resolve().parents[1]
+    url = f"sqlite:///{tmp_path / 'widths.db'}"
+    config = Config(str(root / "alembic.ini"))
+    config.set_main_option("script_location", str(root / "migrations"))
+    config.set_main_option("sqlalchemy.url", url)
+    config.attributes["database_url"] = url
+    command.upgrade(config, "head")
+    engine = create_engine(url)
+    widths = {c["name"]: getattr(c["type"], "length", None)
+              for c in inspect(engine).get_columns("terminology_labels")}
+    engine.dispose()
+    t = terminology_labels
+    assert widths == {"system": t.SYSTEM_MAX, "code": t.CODE_MAX,
+                      "label": t.LABEL_MAX, "rules": None}
+    assert max(map(len, t._SHAPES)) <= t.SYSTEM_MAX
+    assert t.CODE_MAX >= 18   # the longest code a shape allows, a SNOMED id
 
 
 def _import(resource, tenant="t1"):
@@ -159,6 +260,8 @@ def _import(resource, tenant="t1"):
 
 
 def test_an_import_names_its_codes_before_anyone_reads_them(app, service):
+    """MUTATION: drop the _SHAPES check in later() -> red: the free text is
+    asked about."""
     _import({"resourceType": "Condition", "id": "c1", "code": {
         "text": _CANARY, "coding": [
             {"system": ICD10, "code": "L40.9", "display": _CANARY},
@@ -172,7 +275,15 @@ def test_an_import_names_its_codes_before_anyone_reads_them(app, service):
     assert terminology_labels.load() == {(ICD10, "L40.9"): "Name of L40.9"}
 
 
+def test_an_import_does_not_fail_over_a_name(app, service, monkeypatch):
+    """MUTATION: drop the try in name_soon -> red."""
+    monkeypatch.setattr(terminology_labels, "later", None)
+    _import({"resourceType": "Condition", "id": "c1", "code": {
+        "coding": [{"system": ICD10, "code": "L40.9"}]}})
+
+
 def test_nothing_is_queued_when_lookups_are_off(app, service, monkeypatch):
+    """MUTATION: drop the enabled() check in name_soon -> red."""
     monkeypatch.delenv(terminology_resolver.ENABLED_ENV)
     _import({"resourceType": "Condition", "id": "c1", "code": {
         "coding": [{"system": ICD10, "code": "L40.9"}]}})

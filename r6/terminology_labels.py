@@ -33,24 +33,27 @@ logger = logging.getLogger(__name__)
 #: version are not used, and are asked for again.
 LABEL_RULES = 1
 
+SYSTEM_MAX, CODE_MAX, LABEL_MAX = 128, 64, 512
+
 
 class TerminologyLabel(db.Model):
     """What a terminology service calls one code. Never upstream text."""
     __tablename__ = 'terminology_labels'
 
-    system = db.Column(db.String(128), primary_key=True)
-    code = db.Column(db.String(64), primary_key=True)
-    label = db.Column(db.String(512), nullable=False)
+    system = db.Column(db.String(SYSTEM_MAX), primary_key=True)
+    code = db.Column(db.String(CODE_MAX), primary_key=True)
+    label = db.Column(db.String(LABEL_MAX), nullable=False)
     rules = db.Column(db.Integer, nullable=False)
 
 
 #: The shape of a code in each system. Free text arrives in code slots, so
 #: only a well-formed code is ever queued or stored.
+_ICD10 = re.compile(r"[A-Z][0-9][0-9A-Z](?:\.?[0-9A-Z]{1,4})?")
 _SHAPES = {
-    "http://hl7.org/fhir/sid/icd-10-cm":
-        re.compile(r"[A-Z][0-9][0-9A-Z](?:\.?[0-9A-Z]{1,4})?"),
+    "http://hl7.org/fhir/sid/icd-10-cm": _ICD10,
+    "http://hl7.org/fhir/sid/icd-10": _ICD10,
     "http://www.nlm.nih.gov/research/umls/rxnorm":
-        re.compile(r"[1-9][0-9]{0,7}"),
+        re.compile(r"[0-9]{1,8}"),
     "http://snomed.info/sct": re.compile(r"[1-9][0-9]{5,17}"),
     "http://loinc.org": re.compile(r"(?:L[AP])?[0-9]{1,7}-[0-9]"),
 }
@@ -59,6 +62,16 @@ _QUEUE: queue.Queue = queue.Queue(maxsize=5000)
 _WAITING: set[tuple[str, str]] = set()
 _LOCK = threading.Lock()
 _thread: threading.Thread | None = None
+_said: set[str] = set()
+
+
+def _say(what: str, exc: Exception) -> None:
+    """Log a failure of the store, loudly the first time in a process:
+    without the store, names are lost at every deploy and nothing else shows
+    it. The error's type only; its text can hold the code."""
+    logger.log(logging.DEBUG if what in _said else logging.WARNING,
+               "%s (%s)", what, type(exc).__name__)
+    _said.add(what)
 
 
 def _engine():
@@ -82,7 +95,7 @@ def load() -> dict[tuple[str, str], str]:
                 .where(TerminologyLabel.rules == LABEL_RULES)).all()
         return {(system, code): label for system, code, label in rows}
     except Exception as exc:  # noqa: BLE001 — a label is never worth a read
-        logger.debug("stored code names not read (%s)", type(exc).__name__)
+        _say("stored code names not read", exc)
         return {}
 
 
@@ -117,10 +130,12 @@ def later(key: tuple[str, str], label: str | None = None) -> None:
 
 
 def _start() -> None:
-    """Start the thread on first use. Never under test: a test drains the
-    queue itself, and must not reach the network behind its own back."""
+    """Start the thread on first use, in an app that `create_app` made and
+    not for a test. A test drains the queue itself, and must not reach the
+    network behind its own back."""
     global _thread
-    if not current_app or current_app.testing:
+    if not current_app or current_app.testing \
+            or not current_app.config.get("KEEP_CODE_NAMES_THREAD"):
         return
     with _LOCK:
         if _thread is None or not _thread.is_alive():
@@ -133,6 +148,8 @@ def _start() -> None:
 def _run(app) -> None:
     while True:
         item = _QUEUE.get()
+        if item is None:
+            return
         with app.app_context():
             _finish(*item)
 
@@ -145,7 +162,7 @@ def _finish(key: tuple[str, str], label: str | None) -> None:
         if label:
             _save(key, label)
     except Exception as exc:  # noqa: BLE001 — the thread outlives one code
-        logger.debug("code name not stored (%s)", type(exc).__name__)
+        _say("code name not stored", exc)
     finally:
         with _LOCK:
             _WAITING.discard(key)

@@ -34,7 +34,10 @@ Three properties this must never lose
    request (``PER_REQUEST_MAX_LOOKUPS``) and by wall clock
    (``PER_REQUEST_BUDGET_SECONDS``); past either, misses stay misses and are
    resolved on a later request. A partially-labelled answer now beats a
-   complete one after a timeout.
+   complete one after a timeout. The clock is read before each request, so
+   the ceiling is the budget plus one timeout (5s at most). The intake
+   review is the one exception (``settle_names``): 4s plus one timeout, for
+   the page and again for the submit.
 
 3. **It cannot leak PHI.** Only ``(system, code)`` is sent. No tenant, no
    patient, no agent id, no free text. A code's meaning is a property of the
@@ -60,6 +63,11 @@ in a table with no tenant, patient or date in it. A read never writes there:
 a write on the caller's session that rolled back would discard the caller's
 work, the exact defect shape of #202. A background thread writes, on its own
 connection, and also resolves the codes a read had no budget for.
+
+The thread changes what a service can observe. It asks for one imported
+record's new codes together, and up to three times for a code the service did
+not answer for. A code that was answered is asked for once per deployment,
+where before it was once per process.
 """
 
 from __future__ import annotations
@@ -239,6 +247,10 @@ def resolve(system: str, code: str) -> str | None:
     _budget_spend()
     try:
         label = _ask(system, code)
+    except _rxnav_mod.NoRoom:
+        # Our budget ended, not the service: no pause.
+        _labels_mod.later(key)
+        return None
     except Exception:  # noqa: BLE001 — a label is never worth failing a read
         # The system only: a code slot can hold free text.
         logger.debug("terminology lookup failed (system %s)",
@@ -293,7 +305,7 @@ def _ask(system: str, code: str) -> str | None:
         raise _NoAnswer
     display = result.get("display")
     if result["valid"] and isinstance(display, str) and display.strip():
-        return display.strip()[:512]
+        return display.strip()[:_labels_mod.LABEL_MAX]
     return None
 
 

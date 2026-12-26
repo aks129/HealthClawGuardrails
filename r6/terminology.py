@@ -50,11 +50,14 @@ conditions, and high-frequency maintenance medications.
 from __future__ import annotations
 
 import collections
+import logging
 import re
 
 from r6 import terminology_labels as _labels_mod
 from r6 import terminology_resolver as _resolver_mod
 from r6.safe_read import coding_system
+
+logger = logging.getLogger(__name__)
 
 # System URIs, canonical form.
 LOINC = "http://loinc.org"
@@ -671,12 +674,20 @@ def reset_unlabelled() -> None:
 def name_soon(obj) -> None:
     """Have the codes in a newly imported record named in the background, so
     the first page that shows it need not wait for them (#1364). Only the
-    codes: nothing else in the record is read. Off when lookups are off."""
+    codes: nothing else in the record is read. Off when lookups are off.
+    Never raises: a name is not worth failing an import."""
     if not _resolver_mod.enabled():
         return
+    try:
+        _queue_codes(obj)
+    except Exception as exc:  # noqa: BLE001 — see above
+        logger.warning("codes not queued for a name (%s)", type(exc).__name__)
+
+
+def _queue_codes(obj) -> None:
     if isinstance(obj, list):
         for item in obj:
-            name_soon(item)
+            _queue_codes(item)
     elif isinstance(obj, dict):
         code = obj.get("code")
         if isinstance(code, str) and not is_absence_coding(obj):
@@ -685,7 +696,7 @@ def name_soon(obj) -> None:
                 _labels_mod.later(key)
         for value in obj.values():
             if isinstance(value, (dict, list)):
-                name_soon(value)
+                _queue_codes(value)
 
 
 def label_codings(obj):
