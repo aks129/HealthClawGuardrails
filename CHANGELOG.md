@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: an order not to use a medicine, a proposal, and a plan that is
+  not marked as reported are no longer listed as current medicines. The review
+  page names them apart, and the PDF tells the clinic that some orders are not
+  in the list. An order with no status is listed for the person to answer. The
+  page also says when past orders are not shown (#1300, #1379).
 - One record with a malformed field no longer stops the intake form. The
   field reads as absent and the record is still listed. A medicine whose
   status cannot be read is listed too, so the person is asked about it, unless

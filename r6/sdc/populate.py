@@ -46,6 +46,7 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
+from r6.medication_standing import LISTED, PAST, standing
 from r6.safe_read import as_dict, as_list, codes, codings, string_field
 from r6.sdc.expressions import build_context, evaluate
 from r6.terminology import canonical_system, is_encounter_concept
@@ -145,7 +146,6 @@ def _condition_name(resource):
     return _codeable_concept_text(resource.get("code"))
 
 
-_ACTIVE_MEDICATION_STATUSES = {"active", "on-hold"}
 _EXCLUDED_VERIFICATION_STATUSES = {"entered-in-error", "refuted"}
 _ACTIVE_CONDITION_CLINICAL_STATUSES = {"active", "recurrence", "relapse"}
 _CONFIRMED_CONDITION_VERIFICATION_STATUSES = {"confirmed", "provisional", "differential"}
@@ -156,15 +156,21 @@ def _status_codes(resource, field):
 
 
 def _medication_request_included(resource):
-    """A status we cannot read is listed, since the review asks "Still
-    taking?" of each row and leaving it off would say nothing. Not when the
-    order may be one NOT to use the medicine. A missing status, and
-    `doNotPerform` on an order we can read, are #1300."""
-    status = resource.get("status")
-    if status is None or isinstance(status, str):
-        return status in _ACTIVE_MEDICATION_STATUSES
-    return resource.get("doNotPerform") is None \
-        or resource["doNotPerform"] is False
+    """The review asks "Still taking?" of each row, so an order whose status
+    is missing or unreadable is listed (r6/medication_standing.py)."""
+    return standing(resource) == LISTED
+
+
+def medicines_left_off(content_resources, subject):
+    """[(standing, name or None)] for each of the subject's orders that is
+    not a row of the medicine list, in the order given. The caller must say
+    so: a list with a hole in it looks complete (#1300)."""
+    subject_ref = _reference(subject)
+    return [(standing(r), _medication_name(r))
+            for r in content_resources or []
+            if r.get("resourceType") == "MedicationRequest"
+            and _references_subject(r, "subject", subject_ref)
+            and standing(r) != LISTED]
 
 
 def _allergy_intolerance_included(resource):
@@ -368,9 +374,23 @@ def _populate_item(item, subject, context, observations, issues,
             children.extend(_populate_item(
                 child, subject, context, observations, issues,
                 content_resources, warned, nested))
-        if not children:
+        # A medicine list that leaves an order off says so on its group. An
+        # order the record itself calls past is not a hole in the list.
+        left_off = any(
+            child.get("repeats")
+            and _list_group_resource_type(child) == "MedicationRequest"
+            for child in item.get("item", [])) and any(
+            why != PAST for why, _ in medicines_left_off(
+                content_resources, subject))
+        if not children and not left_off:
             return []
-        return [{"linkId": link_id, "item": children}]
+        group = {"linkId": link_id}
+        if children:
+            group["item"] = children
+        if left_off:
+            group["extension"] = [{"url": MEDICINES_LEFT_OFF_URL,
+                                   "valueBoolean": True}]
+        return [group]
 
     answer_value, value_key, source = _resolve_answer(
         item, item_type, context, observations, issues, link_id, warned,
@@ -479,6 +499,12 @@ def _populate_list_group(item, resource_type, subject, context, observations,
 #: PUT must check the reference exists, in this tenant, for this subject.
 POPULATED_ROW_SOURCE_URL = (
     "http://healthclaw.io/fhir/StructureDefinition/populated-row-source")
+
+
+#: On the group that holds a medicine list: some orders on record are not in
+#: it. The page names them; the PDF prints one fixed sentence.
+MEDICINES_LEFT_OFF_URL = (
+    "http://healthclaw.io/fhir/StructureDefinition/medicines-left-off")
 
 
 def _row_with_source(row, resource_type, resource):

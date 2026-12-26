@@ -18,6 +18,16 @@ is a draft — not a medical record.
 import html as _html
 import io
 
+from r6.sdc.populate import MEDICINES_LEFT_OFF_URL
+
+#: Under the medicine list, for the clinic, when some orders are not in it.
+#: Fixed words and no names: the person saw the names on the review page.
+MEDICINES_LEFT_OFF = (
+    "Some medicines on record are not in this list. Each is one of these: an "
+    "order not to use the medicine, a suggestion, a plan or report we cannot "
+    "confirm, or an order we could not read. Please ask the patient which "
+    "medicines they take and which they were told not to take.")
+
 _BLANK = "—"  # em dash — unanswered marker
 
 
@@ -133,6 +143,10 @@ def _render_item(item, q_index, styles, level, occurrence):
         heading_style = _heading_style(styles, level)
         elems = [Spacer(1, 0.12 * inch), Paragraph(_html.escape(label), heading_style)]
         elems.extend(_render_items(item.get("item") or [], q_index, styles, level + 1))
+        if any(ext.get("url") == MEDICINES_LEFT_OFF_URL
+               for ext in item.get("extension") or []):
+            elems.append(Paragraph(_html.escape(MEDICINES_LEFT_OFF),
+                                   styles["Normal"]))
         return elems
 
     answer_text = _format_answer(item)

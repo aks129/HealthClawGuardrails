@@ -1,0 +1,279 @@
+"""The intake form and orders that are not current medicines (#1300, #1379).
+
+The rule is r6/medication_standing.py. Here: the page, the submitted answers,
+the clinic's PDF and $populate. Synthetic data only; `text` and `display`
+carry a planted marker that must not reach any of them.
+"""
+
+import json
+import re
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+from models import db
+from r6.actions.models import ProposedAction
+from r6.models import R6Resource
+from r6.sdc.intake import intake_questionnaire
+from r6.sdc.pdf import MEDICINES_LEFT_OFF, render_questionnaire_response_pdf
+from r6.sdc.populate import MEDICINES_LEFT_OFF_URL, populate_questionnaire
+from tests.actions.test_review_flow import (
+    MED_A,
+    PATIENT,
+    RXNORM,
+    _get,
+    _person,
+    _post,
+    _seed,
+    _staged_form_fill,
+)
+from tests.test_redaction_probes_multistep import pdf_text
+
+PLANTED = 'Planted Upstream Person'
+NONE_FOUND = 'No medications found in your records.'
+DO_NOT = {'doNotPerform': True}
+PROPOSAL = {'intent': 'proposal'}
+PLAN = {'intent': 'plan'}
+#: fields of the order -> (data-left-off, heading, a phrase of its sentence)
+LEFT_OFF = [
+    (DO_NOT, 'do-not-take', 'Do not take', 'order on record not to use'),
+    (dict(PLAN, reportedBoolean=True, **DO_NOT), 'do-not-take',
+     'Do not take', 'order on record not to use'),
+    ({'doNotPerform': 'yes'}, 'unreadable', "We can't tell",
+     "We couldn't read if this is an order to use the medicine"),
+    (PROPOSAL, 'only-planned', 'Only planned', 'suggested, not prescribed'),
+    ({'intent': 'option'}, 'only-planned', 'Only planned',
+     'suggested, not prescribed'),
+    (PLAN, 'not-confirmed', 'Planned or reported',
+     'not a prescription we can confirm. Tell the clinic if you take it.'),
+]
+
+
+def _order(code='314076', rid='odd', **fields):
+    """Lisinopril 10 mg unless told otherwise."""
+    return {
+        'resourceType': 'MedicationRequest', 'id': rid, 'intent': 'order',
+        'status': 'active', 'subject': {'reference': 'Patient/test-patient-1'},
+        'medicationCodeableConcept': {'text': PLANTED, 'coding': [
+            {'system': RXNORM, 'code': code, 'display': PLANTED}]}, **fields}
+
+
+@pytest.fixture
+def page(app, client, tenant_id, tenant_headers, auth_headers):
+    def _page(*records):
+        _seed(app, tenant_id, [PATIENT, *records])
+        action_id = _staged_form_fill(client, tenant_headers, auth_headers)
+        r = _get(client, auth_headers, action_id)
+        assert r.status_code == 200, r.get_data(as_text=True)[:300]
+        html = r.get_data(as_text=True).replace('&#39;', "'")
+        assert PLANTED not in html
+        return action_id, html
+    return _page
+
+
+def _asked(html):
+    """The medicines the page asks "Still taking?" about."""
+    return re.findall(r'aria-label="Still taking (.*?)\?"', html)
+
+
+def _notes(html):
+    """{data-left-off: its text} for each note on the page."""
+    return {m[0]: ' '.join(re.sub(r'<.*?>', ' ', m[1]).split())
+            for m in re.findall(
+                r'data-left-off="([\w-]+)">(.*?)</div>\s*(?=</div>|<div)',
+                html, re.S)}
+
+
+@pytest.mark.parametrize('fields,why,heading,says', LEFT_OFF, ids=repr)
+def test_it_is_not_asked_about_and_the_page_names_it_apart(
+        page, fields, why, heading, says):
+    """MUTATION: list it -> red. MUTATION: drop its note -> red."""
+    _, html = page(MED_A, _order(**fields))
+    assert len(_asked(html)) == 1 and 'etformin' in _asked(html)[0]
+    [(key, note)] = _notes(html).items()
+    assert key == why and note.startswith(heading) and says in note
+    assert 'isinopril' in note
+
+
+def test_a_plan_with_no_mark_is_not_called_only_planned(page):
+    """It can be a medicine the person takes (US Core).
+    MUTATION: give it the proposal's words -> red."""
+    _, html = page(_order(**PLAN))
+    assert 'Only planned' not in html and 'not taking' not in html
+
+
+@pytest.mark.parametrize('fields', [
+    dict(PLAN, reportedBoolean=True), {'status': None}, {'status': 'unknown'},
+    {'status': ['active']}, {'intent': None}, {'intent': 'nonsense'}],
+    ids=repr)
+def test_one_that_may_be_current_is_asked_about(page, fields):
+    """An order with no status was left off in silence (#1300).
+    MUTATION: leave off a status we do not recognise -> red."""
+    _, html = page(_order(**fields))
+    assert len(_asked(html)) == 1 and _notes(html) == {}
+
+
+@pytest.mark.parametrize('extra', [{}, dict(PLAN, reportedBoolean=True)],
+                         ids=repr)
+@pytest.mark.parametrize('status', ['stopped', 'completed', 'cancelled',
+                                    'entered-in-error', 'draft', 'ended'])
+def test_a_past_order_is_not_listed_and_the_page_says_so(page, status, extra):
+    """MUTATION: drop the sentence about past orders -> red."""
+    _, html = page(_order(status=status, **extra))
+    assert _asked(html) == [] and NONE_FOUND not in html
+    [(why, note)] = _notes(html).items()
+    assert why == 'past' and 'Tell the clinic if you still take one' in note
+    assert 'isinopril' not in html
+
+
+def test_none_found_is_said_only_when_nothing_was_left_off(page):
+    """MUTATION: say it beside a left-off order -> red."""
+    _, html = page()
+    assert NONE_FOUND in html and 'id="meds-left-off"' not in html
+
+
+def test_none_found_is_not_said_beside_an_order_not_to_use(page):
+    _, html = page(_order(**DO_NOT))
+    assert NONE_FOUND not in html and 'do-not-take' in _notes(html)
+
+
+def test_an_unknown_code_is_not_named_from_the_source(page):
+    """Two such orders are one line that says how many.
+    MUTATION: drop the count -> red."""
+    _, html = page(_order(code='999999999', rid='a', **DO_NOT),
+                   _order(code='999999999', rid='b', **DO_NOT))
+    assert "A medicine we can't name (2 records)" in \
+        _notes(html)['do-not-take']
+
+
+def test_another_persons_order_is_not_mentioned(page):
+    """MUTATION: read orders without looking at whose they are -> red on
+    test_populate_marks_the_list_only_for_this_patient."""
+    other = {'resourceType': 'Patient', 'id': 'someone-else'}
+    _, html = page(_order(subject={'reference': 'Patient/someone-else'},
+                          **DO_NOT))
+    assert _notes(html) == {} and other['id'] not in html
+
+
+def test_the_sample_page_does_not_speak_to_the_reader(
+        app, client, tenant_id, tenant_headers, auth_headers, monkeypatch):
+    """MUTATION: drop the sample wording -> red."""
+    monkeypatch.setattr('r6.actions.review.internal_secret_presented',
+                        lambda: True)
+    _seed(app, tenant_id, [PATIENT, _order(rid='a', **DO_NOT),
+                           _order(rid='b', **PLAN),
+                           _order(rid='c', **PROPOSAL),
+                           _order(rid='d', status='stopped')])
+    action_id = _staged_form_fill(client, tenant_headers, auth_headers)
+    html = client.get('/r6/actions/%s/review?voice=sample' % action_id,
+                      headers=auth_headers).get_data(as_text=True)
+    notes = _notes(html)
+    assert set(notes) == {'do-not-take', 'not-confirmed', 'only-planned',
+                          'past'}
+    assert not [n for n in notes.values() if 'you' in n.lower().split()]
+
+
+def _pdf(app, client, tenant_id, auth_headers, action_id, answers):
+    """Submit, approve, and read the PDF behind the delivery link."""
+    from r6.actions.confirmations import ACTION_APPROVAL_AUDIENCE
+    from r6.stepup import generate_step_up_token
+    from tests.approval_helpers import bound_operation
+    r = _post(client, _person(client, auth_headers, action_id), action_id,
+              answers)
+    assert r.status_code == 200, r.get_data(as_text=True)
+    with app.app_context():
+        stored = R6Resource.query.filter_by(
+            id=r.get_json()['reviewed_qr_id'], tenant_id=tenant_id,
+        ).one().resource_json
+    r = client.post('/r6/actions/%s/confirm' % action_id, json={}, headers={
+        **auth_headers, 'X-Step-Up-Token': generate_step_up_token(
+            tenant_id, audience=ACTION_APPROVAL_AUDIENCE,
+            operation=bound_operation(client.application, action_id))})
+    assert r.get_json()['status'] == 'completed', r.get_data(as_text=True)
+    with app.app_context():
+        link = urlparse(json.loads(db.session.get(
+            ProposedAction, action_id).outcome_summary)['delivery_link'])
+    pdf = client.get(link.path, query_string={
+        k: v[0] for k, v in parse_qs(link.query).items()})
+    assert pdf.status_code == 200
+    return stored, ' '.join(pdf_text(pdf.data).split())
+
+
+@pytest.mark.parametrize('fields', [f for f, *_ in LEFT_OFF], ids=repr)
+def test_the_clinics_form_leaves_it_out_and_says_so(
+        app, client, tenant_id, auth_headers, page, monkeypatch, fields):
+    """MUTATION: do not carry the mark into the reviewed answers -> red.
+    MUTATION: do not print the sentence -> red."""
+    monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
+    action_id, _ = page(MED_A, _order(**fields))
+    stored, text = _pdf(app, client, tenant_id, auth_headers, action_id,
+                        {'med-0': 'yes', 'nka': 'true'})
+    assert 'etformin' in text and MEDICINES_LEFT_OFF in text
+    for said in (stored, text):
+        assert 'isinopril' not in said and PLANTED not in said
+
+
+@pytest.mark.parametrize('fields', [{}, {'status': 'stopped'}], ids=repr)
+def test_the_clinics_form_says_nothing_when_no_order_is_in_doubt(
+        app, client, tenant_id, auth_headers, page, monkeypatch, fields):
+    """A past order is not a hole in a list of current medicines.
+    MUTATION: mark the list for a past order -> red."""
+    monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
+    action_id, html = page(MED_A, _order(**fields))
+    answers = {'med-%d' % i: 'yes' for i in range(len(_asked(html)))}
+    stored, text = _pdf(app, client, tenant_id, auth_headers, action_id,
+                        {**answers, 'nka': 'true'})
+    assert 'etformin' in text and MEDICINES_LEFT_OFF not in text
+    assert MEDICINES_LEFT_OFF_URL not in stored
+
+
+def test_populate_marks_the_list_only_for_this_patient(
+        app, client, tenant_id, tenant_headers):
+    """$populate answers with the same list, so it carries the same mark. An
+    order about someone else, in the caller's own content, sets no mark.
+    MUTATION: drop the subject check -> red."""
+    _seed(app, tenant_id, [PATIENT, MED_A])
+
+    def group(order):
+        r = client.post(
+            '/r6/fhir/Questionnaire/$populate', headers=tenant_headers,
+            json={'resourceType': 'Parameters', 'parameter': [
+                {'name': 'questionnaire', 'resource': intake_questionnaire()},
+                {'name': 'subject', 'valueReference': {
+                    'reference': 'Patient/test-patient-1'}},
+                {'name': 'content', 'resource': {
+                    'resourceType': 'Bundle', 'type': 'collection',
+                    'entry': [{'resource': order}]}}]})
+        assert r.status_code == 200
+        qr = next(p['resource'] for p in r.get_json()['parameter']
+                  if p['name'] == 'response')
+        return next(g for g in qr['item'] if g['linkId'] == 'medications')
+
+    mine = group(_order(**DO_NOT))
+    assert [e['url'] for e in mine['extension']] == [MEDICINES_LEFT_OFF_URL]
+    assert [i['linkId'] for i in mine['item']].count('medications.item') == 1
+    theirs = group(_order(subject={'reference': 'Patient/x'}, **DO_NOT))
+    assert 'extension' not in theirs
+
+
+def test_the_sentence_is_only_under_the_list_that_carries_the_mark():
+    """MUTATION: print it for any extension -> red."""
+    qr = {'item': [{'linkId': 'medications', 'item': [], 'extension': [
+        {'url': 'http://example.test/other'}]}]}
+    assert MEDICINES_LEFT_OFF not in ' '.join(pdf_text(
+        render_questionnaire_response_pdf(qr, intake_questionnaire())
+    ).split())
+
+
+def test_a_list_with_nothing_left_in_it_still_carries_the_mark():
+    """A questionnaire whose medicine group holds the list alone.
+    MUTATION: drop a group with no rows -> red."""
+    form = intake_questionnaire()
+    [group] = [g for g in form['item'] if g['linkId'] == 'medications']
+    group['item'] = [i for i in group['item'] if i.get('repeats')]
+    qr, _ = populate_questionnaire(form, PATIENT, [_order(**DO_NOT)])
+    [marked] = [g for g in qr['item'] if g['linkId'] == 'medications']
+    assert 'item' not in marked
+    assert marked['extension'][0]['url'] == MEDICINES_LEFT_OFF_URL
+    qr, _ = populate_questionnaire(form, PATIENT, [_order(status='stopped')])
+    assert not [g for g in qr['item'] if g['linkId'] == 'medications']
