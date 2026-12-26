@@ -197,10 +197,14 @@ def test_a_status_that_does_not_tell_reads_as_it_does_on_an_order(
     ("2025-01-01", False), ("2026-05-31T10:00:00Z", False), ("2025", False),
     ("2026-06-01", True), ("2026", True), ("2027-01-01", True),
     (None, True), (["x"], True),
-    ("01/05/2025", True)])
+    ("01/05/2025", True), ("1", True), ("201", True), ("0000", True),
+    ("02026", True), ("2025-13", True), ("2025-1-1", True),
+    ("0001-01-01", True)])
 def test_a_reported_medicine_that_has_ended_is_left_out(end, listed):
-    """An end that is not a FHIR date does not say the medicine has ended.
-    MUTATION: compare an end we cannot read -> red."""
+    """An end that is not a FHIR date, or is a placeholder year, does not say
+    the medicine has ended.
+    MUTATION: drop the shape check -> red. MUTATION: allow any year -> red.
+    MUTATION: drop the check that the month and day exist -> red."""
     fields = build_medication_statements(
         [_statement("m1", effectivePeriod={"start": "2020", "end": end})],
         "2026-06-01")
@@ -388,23 +392,35 @@ _ODD = [5, "x", True, None, [], ["x"], {}, {"coding": 5}, {"coding": "x"},
 
 
 def _odd_records(odd):
-    """Each record with one field that is not what FHIR says it is."""
-    for name, good, fields in (
-            ("a", _allergy, ("code", "clinicalStatus", "verificationStatus")),
-            ("s", _shot, ("vaccineCode", "occurrenceDateTime")),
-            ("m", _statement, ("status", "medicationCodeableConcept",
-                               "effectivePeriod", "medication",
-                               "medicationReference", "adherence"))):
-        for i, name_of in enumerate(fields):
-            yield dict(good(f"{name}{i}"), **{name_of: odd})
+    """Each record with one field that is not what FHIR says it is. Each
+    statement is one in which that field is read: a `recorded` one for
+    `adherence`, one with no code of its own for the rest."""
+    uncoded = _statement("x")
+    del uncoded["medicationCodeableConcept"]
+    records = [
+        _allergy("x") | {"code": odd}, _allergy("x") | {"clinicalStatus": odd},
+        _allergy("x") | {"verificationStatus": odd},
+        _shot("x") | {"vaccineCode": odd},
+        _shot("x") | {"occurrenceDateTime": odd},
+        _statement("x") | {"status": odd},
+        _statement("x") | {"effectivePeriod": odd},
+        _statement("x") | {"effectivePeriod": {"end": odd}},
+        _statement("x") | {"medicationCodeableConcept": odd},
+        uncoded | {"medicationReference": odd},
+        uncoded | {"medicationReference": {"reference": odd}},
+        uncoded | {"medication": odd}, uncoded | {"medication": {
+            "concept": odd}},
+        _r5() | {"adherence": odd}, _r5() | {"adherence": {"code": odd}}]
+    return [dict(res, id=f"r{n}") for n, res in enumerate(records)]
 
 
 @pytest.mark.parametrize("odd", _ODD, ids=repr)
 def test_an_odd_record_keeps_its_row_and_never_takes_the_page_down(
         app, client, tenant_id, tenant_headers, odd):
     """Through the engine as it is, then through the route.
-    MUTATION: read a coding list without r6/safe_read.py -> red."""
-    records = list(_odd_records(odd))
+    MUTATION: read a coding list, `adherence`, `medication` or the reference
+    without r6/safe_read.py -> red, each."""
+    records = _odd_records(odd)
     kinds = {"AllergyIntolerance": ("allergies", build_allergies),
              "Immunization": ("immunizations", build_immunizations),
              "MedicationStatement": (

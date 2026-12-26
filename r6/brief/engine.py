@@ -22,6 +22,7 @@ Design rules (enforced by tests):
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -666,13 +667,19 @@ def build_medications(medication_requests: list[dict],
     return current + [row for rows in apart.values() for row in rows]
 
 
+#: A FHIR date from 1900 on. An earlier year is a placeholder ("0001-01-01").
+_END_DATE = re.compile(r"(?:19|2[0-9])[0-9]{2}(?:-[0-9]{2}(?:-[0-9]{2})?)?")
+
+
 def _has_ended(statement: dict, as_of: str) -> bool:
     """effectivePeriod.end is before `as_of`, compared at the precision the
     record gives: an end of "2026" has not passed during 2026. The day is
     the one written, whatever its time zone, so it can be a day out. An end
-    that is not a FHIR date says nothing, so the medicine stays listed."""
+    that is not a date (`_END_DATE`, with a month and day that exist) says
+    nothing, so the medicine stays listed."""
     end = string_field(statement.get("effectivePeriod"), "end")[:10]
-    return bool(_date_display(end)) and end < as_of[:len(end)]
+    return bool(_END_DATE.fullmatch(end) and _date_display(end)
+                and end < as_of[:len(end)])
 
 
 #: MedicationStatement adherence codes (R5 and R6, where `status` says only
