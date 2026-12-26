@@ -7,6 +7,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- One record with a malformed field no longer stops the intake form. The
+  field reads as absent and the record is still listed. A medicine whose
+  status cannot be read is listed too, so the person is asked about it, unless
+  the order may be one not to use it, and `$populate` says on its row that it
+  may not be current. `$populate` reads stored patient references and
+  readings the same way, and a reading whose value is not of the type it
+  claims gives no answer (#1373, #1300, #1307).
 - Visit brief: an order not to use a medicine reads "Order not to use: ...", a
   proposal "Only planned: ...", and a plan that is not marked as reported
   "Planned or reported: ...". None reads as a current medicine. Each says
