@@ -68,7 +68,9 @@ def _staged(client, auth_headers):
 
 
 def test_page_and_submit_use_the_same_names(app, client, auth_headers, live):
-    """MUTATION: gather the content without fixed_names -> red."""
+    """MUTATION: gather the content without fixed_names -> red.
+    MUTATION: lookup ignores the setting -> red.
+    The next test shows that `live` can be reached at all."""
     aid = _staged(client, auth_headers)
     url = f"/r6/actions/{aid}/review"
     page = client.get(url, headers=auth_headers).get_data(as_text=True)
@@ -93,7 +95,7 @@ def test_page_and_submit_use_the_same_names(app, client, auth_headers, live):
 
 def test_other_reads_still_ask_the_live_service(
         client, auth_headers, live, monkeypatch):
-    """MUTATION: leave the setting on when the form fails -> red."""
+    """MUTATION: leave the setting on, always or when the form fails -> red."""
     aid = _staged(client, auth_headers)
     url = f"/r6/actions/{aid}/review"
     assert client.get(url, headers=auth_headers).status_code == 200

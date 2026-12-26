@@ -499,7 +499,8 @@ def _draft_qr(action, tenant_id):
     """Populate the built-in intake from the tenant's FHIR -> draft QR.
     Deterministic: population order fixes the med/allergy/condition row indices
     used by both the rendered page and the POST gate, and no live service is
-    asked for a name, so both name a record alike.
+    asked for a name, so both name a record alike
+    (test_review_fixed_names.py::test_page_and_submit_use_the_same_names).
 
     Returns the content marker alongside the QR — an empty QR alone cannot say
     whether the record is empty or unread, and the page has to say which.

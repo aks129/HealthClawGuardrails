@@ -423,6 +423,8 @@ _ABSENCE_TEXT: dict[tuple[str, str], str] = {
 
 # Codes seen that we had no label for. Read with unlabelled_codes(); this is how
 # the map grows from evidence instead of guesswork.
+# Under `fixed_names` this also counts codes the live service was not asked
+# for: the names that ship with the app lack them all the same.
 _MISSES: collections.Counter = collections.Counter()
 
 #: A SNOMED CT concept id: 6 to 18 digits, no leading zero.
@@ -466,7 +468,8 @@ _FIXED_NAMES = contextvars.ContextVar("fixed_names", default=False)
 def fixed_names():
     """Name codes only from what ships with the app, for a page a person
     approves: it is drafted again at the submit, and a live service can
-    answer one and not the other."""
+    answer one and not the other. Only inside the block: see
+    tests/actions/test_review_fixed_names.py."""
     token = _FIXED_NAMES.set(True)
     try:
         yield
