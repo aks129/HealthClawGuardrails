@@ -1804,6 +1804,9 @@ def test_outcome_response_is_the_shipped_shape_with_a_status(app):
 #: which is what this pin asks for.
 _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      'r6/smbp/trend_routes.py',
+                     # The triage band for a reading that is not stored
+                     # (#1345): the write grant /reading takes. A new module.
+                     'r6/smbp/classify_routes.py',
                      'r6/fasten/routes.py', 'r6/wearables/routes.py',
                      # slice 10: _tenant_or_none resolves through the kernel.
                      # r6/actions/review.py imports that helper rather than

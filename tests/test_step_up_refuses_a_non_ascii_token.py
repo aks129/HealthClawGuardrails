@@ -181,6 +181,9 @@ ROWS = [
     Row('smbp-reading', 'r6/smbp/routes.py:reading',
         'POST', '/r6/smbp/reading', 401, body={'systolic': 120,
                                                'diastolic': 80}),
+    Row('smbp-classify', 'r6/smbp/classify_routes.py:classify_reading',
+        'POST', '/r6/smbp/classify', 401, body={'systolic': 120,
+                                                'diastolic': 80}),
     # The minority dialect: this gate answers 403, which is why the rows
     # assert sameness rather than 401.
     Row('wearables-sync-now', 'r6/wearables/routes.py:sync_now',
