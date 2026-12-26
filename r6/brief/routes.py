@@ -10,7 +10,7 @@ raw FHIR shape.
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from flask import request, jsonify
 
@@ -57,6 +57,14 @@ def _resources_for(tenant_id: str, resource_type: str) -> list[dict]:
     # so the brief stays readable without any of it coming from the feed —
     # the same pair r6/routes.py and r6/labs/routes.py use.
     return [apply_redaction(r.to_fhir_json()) for r in rows]
+
+
+def today_everywhere(now: datetime | None = None) -> str:
+    """The latest ISO day that has begun in every time zone (UTC-12 is the
+    last), so a visit is not called past while it is still that day where
+    the person is."""
+    now = now or datetime.now(timezone.utc)
+    return (now - timedelta(hours=12)).date().isoformat()
 
 
 def _field_to_dict(f: BriefField) -> dict:
@@ -246,6 +254,7 @@ def register_brief_routes(blueprint, deps):
             care_gap_result=care_gap,
             lab_trends=_lab_trend_lines(tenant_id, voice),
             voice=voice,
+            today=today_everywhere(),
         )
 
         resource = {
