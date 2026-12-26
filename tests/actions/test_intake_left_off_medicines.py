@@ -155,7 +155,7 @@ def test_a_past_order_is_not_listed_and_the_page_says_so(page, status, extra):
 
 def _disagree(html):
     return [' '.join(m.split()) for m in re.findall(
-        r'<div class="small text-danger" data-disagree>(.*?)</div>', html,
+        r'<div class="[^"]*" data-disagree>(.*?)</div>', html,
         re.S)]
 
 

@@ -93,7 +93,7 @@ Check "I have no known allergies" if that is true for you, to continue.
             <div class="me-3">
               <div class="fw-bold">{{ med.name }}</div>
               {% if med.dose %}<div class="text-muted small">{{ med.dose }}</div>{% endif %}
-              {% if med.disputed %}<div class="small text-danger" data-disagree>{{ disagree }}</div>{% endif %}
+              {% if med.disputed %}<div class="alert alert-warning small mt-2 mb-0" data-disagree>{{ disagree }}</div>{% endif %}
               <div class="text-muted small">{% if voice == 'sample' %}from the sample records{% else %}from your records{% endif %}</div>
             </div>
             <div class="btn-group" role="group" aria-label="Still taking {{ med.name }}?">
