@@ -5,6 +5,7 @@ own, so after a deploy one chart needed several reloads before its medicines
 had names. Synthetic records only.
 """
 
+import fnmatch
 import json
 import pathlib
 import re
@@ -73,22 +74,27 @@ def test_a_code_the_file_lacks_still_goes_to_the_service(live):
 
 def test_a_brand_is_named_by_its_generic_and_a_brand_name_alone_never():
     """The rule of r6/rxnav.py, for the file too. 617314 is a branded
-    atorvastatin tablet, 153165 the brand name by itself."""
+    atorvastatin tablet, 153165 the brand name by itself.
+    MUTATION: have the build script keep the RxNorm name as it is -> red."""
     assert code_names.name_of(RXNORM, "617314") == "atorvastatin 10 MG Oral Tablet"
     assert code_names.name_of(RXNORM, "153165") is None
 
 
 def test_the_file_agrees_with_what_rxnav_answered():
-    """The recorded answers of the live service, by the same rule."""
+    """The recorded answers of the live service, by the same rule.
+    MUTATION: drop has_ingredient from the build script's links -> red."""
     recorded = json.loads(
         (ROOT / "tests/fixtures/rxnav_concepts.json").read_text())
     checked = 0
     for code, concept in recorded.items():
-        # The fixture does not hold a brand's generic, and a pack lists its
-        # ingredients in no fixed order.
-        if concept["tty"] not in ("SBD", "BPCK", "GPCK"):
-            assert code_names.name_of(RXNORM, code) == rxnav.name_for(concept)[0]
-            checked += 1
+        if concept["tty"] == "SBD":
+            continue    # the fixture does not hold a brand's generic
+        names = code_names.name_of(RXNORM, code), rxnav.name_for(concept)[0]
+        if concept["tty"] in ("BPCK", "GPCK"):
+            # A pack lists its ingredients in no fixed order.
+            names = [sorted(re.split(" / | pack$", n)) for n in names]
+        assert names[0] == names[1], code
+        checked += 1
     assert checked > 20
 
 
@@ -106,10 +112,18 @@ def test_no_name_in_the_file_reads_as_an_absence():
 
 
 def test_the_file_holds_only_the_three_sources():
-    """No SNOMED CT and no LOINC: their licences do not allow it here."""
+    """No SNOMED CT and no LOINC: their licences do not allow it here.
+    MUTATION: have the build script add a LOINC source -> red."""
     assert {s["system"] for s in code_names.sources()} == {ICD10, RXNORM, CVX}
     assert _all("SELECT count(*) FROM names WHERE source NOT IN "
                 "(SELECT id FROM sources)") == [(0,)]
+
+
+def test_a_name_from_the_file_that_states_an_absence_is_refused(monkeypatch):
+    """MUTATION: return the file's name before the wording check -> red."""
+    monkeypatch.setattr(code_names, "name_of",
+                        lambda *_a: "No known allergies")
+    assert terminology.lookup(ICD10, "L40.9") is None
 
 
 @pytest.mark.parametrize("damage", ["missing", "text", "cut short", "no table"])
@@ -154,13 +168,35 @@ def test_the_about_page_works_without_the_file(client, monkeypatch, tmp_path):
     assert "code-names" not in page.get_data(as_text=True)
 
 
+def _ignored_by(line):
+    """Whether an ignore line covers the file or a folder it is in. Read
+    broadly: a name without a slash counts at any depth."""
+    line = line.strip()
+    pattern = line.rstrip("/").removeprefix("/")
+    while pattern.startswith("**/"):
+        pattern = pattern[3:]
+    path = code_names.PATH.relative_to(ROOT)
+    return bool(pattern) and line[0] not in "#!" and any(
+        fnmatch.fnmatch(str(p), pattern) or fnmatch.fnmatch(p.name, pattern)
+        for p in (path, *path.parents) if p.name)
+
+
+@pytest.mark.parametrize("line", [
+    "*.sqlite*", "*.sqlite3", "**/data/", "data", "/r6/data", "r6/", "r6/**",
+    "r6/data/*.sqlite3"])
+def test_the_ignore_check_sees_each_way_to_leave_the_file_out(line):
+    assert _ignored_by(line) and not _ignored_by(f"# {line}")
+
+
 def test_the_file_is_shipped_and_a_refresh_is_deployed():
     """Docker copies the tree without what .dockerignore names, and *.db is
-    in it. Railway builds only when a watched path changes."""
-    assert code_names.PATH.suffix == ".sqlite3"
+    in it. Railway builds only when a watched path changes.
+    MUTATION: add *.sqlite* to .dockerignore, or drop r6/data/** from
+    railway.toml -> red."""
     for ignore in (".dockerignore", ".gitignore"):
-        assert not re.search(r"(?m)^\S*(sqlite3|r6/data|^data)",
-                             (ROOT / ignore).read_text())
+        lines = (ROOT / ignore).read_text().splitlines()
+        assert "*.db" in lines
+        assert [line for line in lines if _ignored_by(line)] == []
     assert '"r6/data/**"' in (ROOT / "railway.toml").read_text()
 
 

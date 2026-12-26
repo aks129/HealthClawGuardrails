@@ -77,9 +77,11 @@ def test_enabled_resolves_a_code_the_static_table_lacks(monkeypatch):
 
 
 def test_the_static_table_still_wins_and_makes_no_call(monkeypatch):
-    """A hit in the dict must never reach the network."""
+    """A hit in the dict must never reach the network.
+    MUTATION: delete the (ICD10, "E78.5") row -> red."""
     _install(monkeypatch, _never_called)
-    assert terminology.lookup(ICD10, "E78.5") is not None
+    assert terminology.lookup(ICD10, "E78.5") == (
+        "High cholesterol (hyperlipidemia)")
 
 
 # --- it cannot break a read ----------------------------------------------

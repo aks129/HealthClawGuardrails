@@ -21,6 +21,7 @@ pytestmark = pytest.mark.extension
 
 ICD10 = "http://hl7.org/fhir/sid/icd-10-cm"
 ICD9 = "http://hl7.org/fhir/sid/icd-9-cm"
+# Not a real code, so the shipped file of names lacks it too.
 UNKNOWN_CODE = "Q99.7"
 
 
