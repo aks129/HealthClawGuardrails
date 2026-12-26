@@ -43,6 +43,11 @@ INITIAL_EXPRESSION_URL = (
     "sdc-questionnaire-initialExpression"
 )
 
+#: On a section that only the person's answers on the review page can fill.
+#: $populate leaves it out: a blank row there reads as one more medicine.
+ANSWERED_IN_REVIEW_URL = (
+    "http://healthclaw.io/fhir/StructureDefinition/answered-in-review")
+
 # NOTE: the root definitionExtract flag below only ever names ONE target
 # resource type (see r6/sdc/extract.py:_extract_by_definition) — a v1
 # limitation of the existing engine, not something introduced here. It's set
@@ -208,11 +213,12 @@ INTAKE_QUESTIONNAIRE = {
             ],
         },
         {
-            # The rows the person answers "Not anymore" about (#1382). Only
-            # the review fills it. No `definition`: $populate would list the
-            # current orders here, and nothing should be extracted from it.
+            # The rows the person answers "Not anymore" about (#1382). No
+            # `definition`: nothing should be extracted from it.
             "linkId": "medications-no-longer-taken",
             "type": "group",
+            "extension": [{"url": ANSWERED_IN_REVIEW_URL,
+                           "valueBoolean": True}],
             "text": "Medicines the patient says they no longer take",
             "item": [
                 {

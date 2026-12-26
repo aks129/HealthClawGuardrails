@@ -121,11 +121,10 @@ def test_the_page_says_what_each_answer_does(review):
 
 
 def test_only_the_person_can_say_it():
-    """$populate has a place for it on the form and never an answer.
-    MUTATION: link the new rows to MedicationRequest -> red."""
+    """$populate asks nobody, so its answer has no such section, not even a
+    blank row that reads as one more medicine.
+    MUTATION: let $populate walk the section -> red."""
     qr, _ = populate_questionnaire(intake_questionnaire(), PATIENT,
                                    [MED_A, MED_B])
-    groups = {g['linkId']: g for g in qr['item']}
-    assert 'etformin' in json.dumps(groups['medications'])
-    assert 'answer' not in json.dumps(
-        groups.get('medications-no-longer-taken', {}))
+    assert 'etformin' in json.dumps(qr)
+    assert 'medications-no-longer-taken' not in json.dumps(qr)

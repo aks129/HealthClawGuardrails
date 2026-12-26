@@ -48,6 +48,7 @@ and test_zero_medications_never_infers_no_current_medications.
 
 from r6.safe_read import as_dict, as_list
 from r6.sdc.expressions import build_context, evaluate
+from r6.sdc.intake import ANSWERED_IN_REVIEW_URL
 from r6.terminology import canonical_system, is_encounter_concept
 
 #: Why attempted-but-unresolved leaves report, said ONCE PER RESPONSE. ONE
@@ -349,6 +350,9 @@ def _populate_item(item, subject, context, observations, issues,
     item_type = item.get("type")
 
     if item_type == "group":
+        if any(as_dict(ext).get("url") == ANSWERED_IN_REVIEW_URL
+               for ext in as_list(item.get("extension"))):
+            return []
         list_resource_type = _list_group_resource_type(item)
         if item.get("repeats") and list_resource_type:
             return _populate_list_group(item, list_resource_type, subject,
