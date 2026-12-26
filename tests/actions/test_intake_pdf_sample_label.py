@@ -17,7 +17,7 @@ from flask import render_template
 from models import db
 from r6 import voice as voices
 from r6.actions.rails.form_fill import FormFillExecutor
-from r6.models import R6Resource
+from r6.models import RECORD_SOURCE_SYSTEM, R6Resource
 from r6.sample_records import SAMPLE_PATIENT_ID, is_sample_patient
 from r6.sdc.documents import get_document_pdf_bytes
 from r6.sdc.intake import intake_questionnaire
@@ -49,12 +49,13 @@ def _finished_form(app, monkeypatch, patient_id, tenant=PRIVATE):
         return _text(get_document_pdf_bytes(tenant, result.provider_ref))
 
 
-def _store_patient(app, patient_id, source, tenant=PRIVATE):
+def _store_patient(app, patient_id, source, tenant=PRIVATE, **extra):
     with app.app_context():
         db.session.add(R6Resource(
             'Patient', json.dumps({
                 'resourceType': 'Patient', 'id': patient_id,
-                'name': [{'family': 'Rivera', 'given': ['Maria']}]}),
+                'name': [{'family': 'Rivera', 'given': ['Maria']}],
+                **extra}),
             resource_id=patient_id, tenant_id=tenant, source=source))
         db.session.commit()
 
@@ -85,7 +86,9 @@ def test_a_real_person_beside_the_sample_is_not_labelled(app, monkeypatch):
     with app.app_context():
         seed_demo_data(PRIVATE)
     _store_patient(app, 'person-1', 'upload')
-    assert SAMPLE_LABEL not in _finished_form(app, monkeypatch, 'person-1')
+    text = _finished_form(app, monkeypatch, 'person-1')
+    assert 'New patient intake form' in text
+    assert SAMPLE_LABEL not in text
     with app.app_context():
         assert is_sample_patient(PRIVATE, SAMPLE_PATIENT_ID)
 
@@ -117,6 +120,18 @@ def test_an_import_under_the_samples_id_is_not_a_sample(app):
     _store_patient(app, SAMPLE_PATIENT_ID, 'upload')
     with app.app_context():
         assert not is_sample_patient(PRIVATE, SAMPLE_PATIENT_ID)
+
+
+@pytest.mark.parametrize('tag', [
+    {'system': RECORD_SOURCE_SYSTEM, 'code': 'sample'},
+    {'system': 'http://terminology.hl7.org/CodeSystem/v3-ActReason',
+     'code': 'HTEST'}])
+@pytest.mark.parametrize('source', ['upload', None])
+def test_a_tag_inside_the_record_does_not_make_it_a_sample(app, tag, source):
+    """An import or a write token can set one. MUTATION: read it -> red."""
+    _store_patient(app, 'person-1', source, meta={'tag': [tag]})
+    with app.app_context():
+        assert not is_sample_patient(PRIVATE, 'person-1')
 
 
 def test_a_public_demo_tenant_holds_samples_only(app, tenant_id):
@@ -157,8 +172,10 @@ def test_the_label_is_on_every_page():
 
 
 def test_no_label_unless_the_caller_says_so():
-    pdf = render_questionnaire_response_pdf(_long_qr(), intake_questionnaire())
-    assert SAMPLE_LABEL not in _text(pdf)
+    text = _text(render_questionnaire_response_pdf(
+        _long_qr(), intake_questionnaire()))
+    assert 'New patient intake form' in text
+    assert SAMPLE_LABEL not in text
 
 
 # --- the words after approval ------------------------------------------------

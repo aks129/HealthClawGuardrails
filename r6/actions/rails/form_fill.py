@@ -150,13 +150,13 @@ class FormFillExecutor:
 
             # (5) Render the reviewed answers to a PDF. The title name comes
             # from the reviewed answers (#1171), which the review took and
-            # the digest above binds. The Patient is not read here: a write
-            # token can rename it between the review and this call.
+            # the digest above binds, not from the Patient: a write token can
+            # rename it between the review and this call.
             subject_ref = (reviewed_qr.get('subject') or {}).get('reference')
             subject_label = reviewed_subject_label(reviewed_qr)
             reviewed_on = reviewed_qr.get('authored')
-            # Whether the person is made up is the server's own record of
-            # them, so it is read now rather than taken from the answers.
+            # Whether the person is made up comes from the channel the server
+            # recorded for them, which a write clears and cannot choose.
             made_up = is_sample_patient(action.tenant_id,
                                         referenced_patient_id(subject_ref))
             pdf_bytes = render_questionnaire_response_pdf(

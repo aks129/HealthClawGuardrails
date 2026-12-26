@@ -32,8 +32,9 @@ def is_sample_patient(tenant_id, patient_id) -> bool:
         return True
     if not patient_id:
         return False
-    row = db.session.get(R6Resource, (tenant_id, 'Patient', patient_id))
-    source = row.source if row is not None else None
+    # The channel column alone: no content of the record is read.
+    source = db.session.query(R6Resource.source).filter_by(
+        tenant_id=tenant_id, resource_type='Patient', id=patient_id).scalar()
     if source is not None:
         return source == 'sample'
     return patient_id == SAMPLE_PATIENT_ID
