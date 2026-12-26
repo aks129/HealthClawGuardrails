@@ -239,7 +239,10 @@ def _counts(resource, resource_type):
 
 #: A Condition that says the person does not have it, or that it was filed by
 #: mistake.
-_NOT_A_DIAGNOSIS = {"refuted", "entered-in-error"}
+#: The visit brief shows its problem list beside these rules, so
+#: r6/brief/engine.py must leave out the same entries
+#: (test_the_visit_briefs_two_sections_agree).
+_NOT_A_DIAGNOSIS = frozenset({"refuted", "entered-in-error"})
 
 
 def _has_diabetes(conditions):

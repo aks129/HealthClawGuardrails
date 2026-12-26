@@ -80,3 +80,25 @@ def test_the_person_is_told_of_an_a1c_only_for_a_real_diagnosis(
     assert r.status_code == 200
     lines = _resp_param(r.get_json(), 'consumerSummary')['valueString']
     assert ('a1c' in json.dumps(json.loads(lines)['lines']).lower()) is told
+
+
+@pytest.mark.parametrize('said,listed', [
+    ('refuted', False), ('entered-in-error', False), ('unconfirmed', True),
+    ('provisional', True), ('differential', True), ('confirmed', True)])
+def test_the_visit_briefs_two_sections_agree(
+        app, client, tenant_id, tenant_headers, said, listed):
+    """The problem list and the screenings are filtered by different code.
+    MUTATION: drop or add a status in either one alone -> red."""
+    _seed_patient(app, tenant_id)
+    _store(app, _diabetes(
+        CODES[0], verificationStatus=_said(said), clinicalStatus={
+            'coding': [{'code': 'active'}]}), tenant_id)
+    r = client.get('/r6/fhir/AppointmentBrief', headers=tenant_headers)
+    assert r.status_code == 200
+    shown = {ext['url'].rsplit('/', 1)[-1]: [
+        json.loads(p['valueString']) for p in ext['extension']
+        if p['url'] == 'field'] for ext in r.get_json()['extension']}
+    assert len(shown['brief-section-problems']) == listed
+    gaps = json.dumps(shown['brief-section-care-gaps']).lower()
+    assert 'cholesterol' in gaps  # the rules did run
+    assert ('a1c' in gaps) is listed

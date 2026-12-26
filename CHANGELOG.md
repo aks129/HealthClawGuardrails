@@ -8,7 +8,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 - Care gaps: a diabetes entry marked as ruled out, or as entered in error, no
-  longer makes the A1c check apply (#1308).
+  longer makes the A1c check apply, there or in the visit brief (#1308).
 - Intake form: an order not to use a medicine, a proposal, and a plan that is
   not marked as reported are no longer listed as current medicines. The review
   page names them apart, and the PDF tells the clinic that some orders are not
