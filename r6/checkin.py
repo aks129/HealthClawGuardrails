@@ -253,15 +253,15 @@ def _medication_id(resource):
     ref = resource.get('medicationReference')
     ref = ref.get('reference') if isinstance(ref, dict) else None
     rtype, _, rid = ref.partition('/') if isinstance(ref, str) else ('',) * 3
-    return rid if (rtype == 'Medication'
-                   and _PATIENT_ID.fullmatch(rid)) else None
+    return rid if rtype == 'Medication' and rid else None
 
 
 def _medicine_codes(tenant, resources):
     """{Medication id: its code, codings only} for the Medications that
     `resources` name, fetched by id in this tenant, as a Coverage's payor is.
     One that status_hold would keep home, or with nothing coded, is left out,
-    so the order that names it stays home too."""
+    so the order that names it stays home too, held as `no-standard-code`
+    whatever the Medication's own trouble was: it left the order uncoded."""
     ids = {_medication_id(r) for r in resources} - {None}
     if not ids:
         return {}
@@ -334,7 +334,9 @@ def collect(tenant, types, patient_id, profile, *, stamp=True):
 
     candidates = []
     loaded = [(row, row.to_fhir_json()) for row in rows]
-    medicines = _medicine_codes(tenant, [stored for _, stored in loaded])
+    medicines = _medicine_codes(tenant, [
+        s for _, s in loaded if isinstance(s.get('subject'), dict)
+        and s['subject'].get('reference') == own])
     for row, stored in loaded:
         if row.resource_type == 'Patient':
             if row.id != patient_id:

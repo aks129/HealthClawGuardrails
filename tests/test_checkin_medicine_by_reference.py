@@ -11,6 +11,8 @@ import json
 
 import pytest
 
+from models import db
+from r6.models import R6Resource
 from tests import checkin_fixtures as f
 
 TYPES = ['MedicationRequest', 'Patient']
@@ -46,9 +48,14 @@ def _held(resp):
     return json.loads(resp.headers.get('X-Records-Held', '{}'))
 
 
+#: One order, looked at and kept home: not skipped, and not sent uncoded.
+KEPT_HOME = {'MedicationRequest': {'no-standard-code': 1}}
+
+
 @pytest.mark.parametrize('claimed', [False, True])
 def test_the_order_goes_with_the_medications_codes_and_our_label(
         app, client, claimed):
+    """MUTATION: drop the `if medicine:` swap in collect -> red."""
     over = {'meta': f.claim('us-core-medicationrequest')} if claimed else {}
     f.seed(app, f.patient(), _order(**over), _medication())
     resp = _export(client)
@@ -86,30 +93,64 @@ def test_ktc_carries_it_too(app, client):
 ])
 def test_an_order_whose_medicine_cannot_be_read_stays_home(
         app, client, medication):
+    """MUTATION: drop the status_hold check in _medicine_codes -> red."""
     f.seed(app, f.patient(), _order(), *([medication] if medication else []))
     resp = _export(client)
     assert f.resources(resp, 'MedicationRequest') == []
-    assert _held(resp) == {'MedicationRequest': {'no-standard-code': 1}}
+    assert _held(resp) == KEPT_HOME
     assert f.CANARY_DISPLAY not in resp.get_data(as_text=True)
 
 
 def test_another_tenants_medication_is_never_read(app, client):
+    """MUTATION: drop the tenant filter in _medicine_codes -> red."""
     f.seed(app, f.patient(), _order())
     f.seed(app, _medication(), tenant=f.OTHER_TENANT)
-    assert f.resources(_export(client), 'MedicationRequest') == []
+    resp = _export(client)
+    assert f.resources(resp, 'MedicationRequest') == []
+    assert _held(resp) == KEPT_HOME
+
+
+def test_a_deleted_medication_is_never_read(app, client):
+    """MUTATION: drop the is_deleted filter in _medicine_codes -> red."""
+    f.seed(app, f.patient(), _order(), _medication())
+    with app.app_context():
+        R6Resource.query.filter_by(resource_type='Medication').update(
+            {'is_deleted': True})
+        db.session.commit()
+    resp = _export(client)
+    assert f.resources(resp, 'MedicationRequest') == []
+    assert _held(resp) == KEPT_HOME
+
+
+def test_a_sentence_in_the_code_never_leaves(app, client):
+    """On an order that claims its profile, so the RxNorm check is not what
+    stops it. MUTATION: `medication.get('code')` whole, not _codes_only ->
+    red."""
+    f.seed(app, f.patient(),
+           _order(meta=f.claim('us-core-medicationrequest')),
+           _medication(code={'coding': [{
+               'system': RXNORM, 'code': 'Given to Marisol by her sister'}]}))
+    resp = _export(client)
+    assert 'Marisol' not in resp.get_data(as_text=True)
+    assert f.resources(resp, 'MedicationRequest') == []
+    assert _held(resp) == KEPT_HOME
 
 
 @pytest.mark.parametrize('ref', ['Medication/', 'Medication/med-1/x',
                                  'Organization/med-1', '#med-1', 7, None])
 def test_a_reference_that_is_not_plainly_a_medication_stays_home(
         app, client, ref):
+    """MUTATION: drop the type check in _medication_id -> red."""
     f.seed(app, f.patient(), _order(ref=ref), _medication())
     resp = _export(client)
     assert resp.status_code == 200
     assert f.resources(resp, 'MedicationRequest') == []
+    assert _held(resp) == KEPT_HOME
 
 
 def test_an_inline_code_is_not_replaced_by_the_reference(app, client):
+    """MUTATION: drop the medicationCodeableConcept check in _medication_id
+    -> red."""
     f.seed(app, f.patient(), _medication(), _order(medicationCodeableConcept={
         'coding': [{'system': RXNORM, 'code': '7980'}]}))
     [order] = f.resources(_export(client), 'MedicationRequest')
