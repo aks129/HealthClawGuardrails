@@ -7,7 +7,12 @@ import pytest
 
 from r6.redaction import apply_redaction
 from r6.sdc.intake import intake_questionnaire
-from r6.sdc.populate import one_row_per_condition, populate_questionnaire
+from r6.sdc.populate import (
+    MEDICINE_STATUS_UNCLEAR,
+    MEDICINE_STATUS_UNCLEAR_URL,
+    one_row_per_condition,
+    populate_questionnaire,
+)
 from tests.actions.test_review_flow import (
     ABSENCE_LINE,
     ALLERGY_A,
@@ -55,17 +60,27 @@ def page(app, client, tenant_id, tenant_headers, auth_headers):
 def test_no_shape_of_one_field_stops_the_form(record, field, redacted):
     """MUTATION: read any of these fields without r6/safe_read.py -> red.
     A caller's own `content` on $populate is not redacted first, and what is
-    not text is never an answer."""
+    not text is never an answer.
+    MUTATION: leave a record out when a status cannot be read -> red."""
+    answers = 0
     for odd in ODD:
         rows = [dict(record, **{field: odd})]
         if redacted:
             rows = one_row_per_condition([apply_redaction(rows[0])])
         qr, _ = populate_questionnaire(intake_questionnaire(), PATIENT, rows)
-        for group in qr['item']:
-            for row in group['item']:
-                for leaf in row.get('item', []):
-                    for answer in leaf.get('answer', []):
-                        assert isinstance(answer['valueString'], str), odd
+        found = [row for group in qr['item'] for row in group['item']
+                 if row['linkId'].endswith('.item')]
+        # Whose record it is is read, never guessed.
+        left_off = field in ('subject', 'patient')
+        assert len(found) == (0 if left_off else 1), odd
+        for row in found:
+            for leaf in row['item']:
+                for answer in leaf.get('answer', []):
+                    assert isinstance(answer['valueString'], str), odd
+                    answers += 1
+    # A record whose name cannot be read may have no answer to look at.
+    assert answers or field in ('subject', 'patient', 'code',
+                                'medicationCodeableConcept')
 
 
 def test_the_page_opens_and_keeps_every_allergy(page):
@@ -84,6 +99,7 @@ def test_the_page_opens_and_keeps_every_allergy(page):
     # flag we cannot read may be one.
     (['active'], {'doNotPerform': True}, False),
     (['active'], {'doNotPerform': 'yes'}, False),
+    (['active'], {'doNotPerform': 0}, False),
     ('stopped', {}, False)])
 def test_a_medicine_with_an_unreadable_status_is_asked_about(
         page, status, extra, listed):
@@ -92,6 +108,30 @@ def test_a_medicine_with_an_unreadable_status_is_asked_about(
     MUTATION: ignore doNotPerform there -> red."""
     html = page(MED_B, dict(MED_A, status=status, **extra))
     assert ('name="med-1"' in html) is listed
+
+
+@pytest.mark.parametrize('status,marked', [
+    (['stopped'], True), ({'code': 'cancelled'}, True), (5, True),
+    (None, True), ('unknown', True), ('not-a-status', True),
+    ('active', False), ('on-hold', False)])
+def test_populate_says_which_medicine_may_not_be_current(
+        app, client, tenant_id, tenant_headers, status, marked):
+    """$populate asks nobody "Still taking?", and its answer reaches a model
+    under "Current medications". MUTATION: leave the mark out -> red.
+    MUTATION: mark every medicine -> red."""
+    _seed(app, tenant_id, [PATIENT, dict(MED_A, status=status)])
+    r = client.post(
+        '/r6/fhir/Questionnaire/$populate', headers=tenant_headers,
+        json={'resourceType': 'Parameters', 'parameter': [
+            {'name': 'questionnaire', 'resource': intake_questionnaire()},
+            {'name': 'subject', 'valueReference': {
+                'reference': 'Patient/test-patient-1'}}]})
+    qr = r.get_json()['parameter'][0]['resource']
+    [row] = [row for group in qr['item'] for row in group['item']
+             if row['linkId'] == 'medications.item']
+    said = [ext['valueString'] for ext in row['extension']
+            if ext['url'] == MEDICINE_STATUS_UNCLEAR_URL]
+    assert said == ([MEDICINE_STATUS_UNCLEAR] if marked else [])
 
 
 @pytest.mark.parametrize('ref', [5, 'Patient/test-patient-1', ['x'],
@@ -150,14 +190,24 @@ def test_no_stored_shape_stops_populate(
         assert good in body, good
 
 
-@pytest.mark.parametrize('concept', [5, 'x', None, {'text': 5}])
-def test_a_reading_whose_value_cannot_be_read_gives_no_answer(concept):
-    """MUTATION: read valueCodeableConcept as it is -> red."""
+@pytest.mark.parametrize('value', [
+    {'valueCodeableConcept': 5}, {'valueCodeableConcept': 'x'},
+    {'valueCodeableConcept': None}, {'valueCodeableConcept': {'text': 5}},
+    {'valueString': 5}, {'valueString': ['x']}, {'valueQuantity': 'x'},
+    {'valueQuantity': {'value': '7'}}, {'valueQuantity': {'unit': '%'}},
+    {'valueQuantity': {'value': True}},
+    {'valueQuantity': {'value': 7, 'comparator': ['<']}},
+    {'valueQuantity': {'value': 7, 'unit': 5}}], ids=str)
+def test_a_reading_whose_value_cannot_be_read_gives_no_answer(value):
+    """MUTATION: read valueCodeableConcept as it is -> red.
+    MUTATION: read valueString as it is -> red.
+    MUTATION: read valueQuantity as it is, or its number, or its unit and
+    comparator -> red."""
     reading = {k: v for k, v in READING.items() if k != 'valueQuantity'}
     form = {'resourceType': 'Questionnaire', 'item': [
         {'linkId': 'a1c', 'type': 'string', 'code': [A1C]}]}
     qr, issues = populate_questionnaire(
-        form, PATIENT, [dict(reading, valueCodeableConcept=concept)])
+        form, PATIENT, [dict(reading, **value)])
     assert 'answer' not in qr['item'][0] and issues == [{'linkId': 'a1c'}]
 
 

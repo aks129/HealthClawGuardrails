@@ -47,7 +47,8 @@ and test_zero_medications_never_infers_no_current_medications.
 """
 
 from r6.medication_standing import LISTED, PAST, standing
-from r6.safe_read import as_dict, as_list, codes, codings, string_field
+from r6.safe_read import (as_dict, as_list, codes, codings, is_number,
+                          string_field)
 from r6.sdc.expressions import build_context, evaluate
 from r6.terminology import canonical_system, is_encounter_concept
 
@@ -126,7 +127,8 @@ def _medication_name(resource):
 
 def _medication_dose(resource):
     instructions = as_list(resource.get("dosageInstruction"))
-    return string_field(instructions[0], "text") or None if instructions else None
+    return (string_field(instructions[0], "text") or None) if instructions \
+        else None
 
 
 def _allergy_allergen(resource):
@@ -146,6 +148,9 @@ def _condition_name(resource):
     return _codeable_concept_text(resource.get("code"))
 
 
+#: Not a set: a stored status can be a value that a set cannot hold.
+#: An order with another status is listed with MEDICINE_STATUS_UNCLEAR.
+_ACTIVE_MEDICATION_STATUSES = ("active", "on-hold")
 _EXCLUDED_VERIFICATION_STATUSES = {"entered-in-error", "refuted"}
 _ACTIVE_CONDITION_CLINICAL_STATUSES = {"active", "recurrence", "relapse"}
 _CONFIRMED_CONDITION_VERIFICATION_STATUSES = {"confirmed", "provisional", "differential"}
@@ -156,8 +161,10 @@ def _status_codes(resource, field):
 
 
 def _medication_request_included(resource):
-    """The review asks "Still taking?" of each row, so an order whose status
-    is missing or unreadable is listed (r6/medication_standing.py)."""
+    """An order whose status is missing or unreadable is listed
+    (r6/medication_standing.py), since leaving it off would say nothing. The
+    review asks "Still taking?" of each row; a caller of $populate is told on
+    the row (MEDICINE_STATUS_UNCLEAR_URL)."""
     return standing(resource) == LISTED
 
 
@@ -196,16 +203,16 @@ def _condition_codes(resource):
     """Every (system, code) of a Condition as one set, or None when none of
     them says what it is. One we cannot read stays in the set, so it usually
     keeps two entries apart."""
-    codings, says_what = set(), False
+    found, says_what = set(), False
     for c in map(as_dict, as_list(as_dict(resource.get("code")).get("coding"))):
         system, code = canonical_system(c.get("system")), c.get("code")
         readable = isinstance(code, (str, int)) and not isinstance(code, bool)
         code = "" if code is None else str(code).strip()
-        codings.add((system, code))
+        found.add((system, code))
         if readable and system and code \
                 and not system.endswith(_NO_CODE_SYSTEMS):
             says_what = True
-    return frozenset(codings) if says_what else None
+    return frozenset(found) if says_what else None
 
 
 #: The records a count row stands for. Not a string, so no stored record can
@@ -506,6 +513,15 @@ POPULATED_ROW_SOURCE_URL = (
 MEDICINES_LEFT_OFF_URL = (
     "http://healthclaw.io/fhir/StructureDefinition/medicines-left-off")
 
+#: On the row of a medicine whose status is not one that says it is current.
+#: The review page asks the person about every row; $populate has nobody to
+#: ask, and the row stands under "Current medications".
+MEDICINE_STATUS_UNCLEAR_URL = (
+    "http://healthclaw.io/fhir/StructureDefinition/medicine-status-unclear")
+MEDICINE_STATUS_UNCLEAR = (
+    "The record does not say whether this is a current medicine. Ask the "
+    "person before you rely on it.")
+
 
 def _row_with_source(row, resource_type, resource):
     rids = [r.get("id") for r in resource.get(_STANDS_FOR, [resource])]
@@ -513,6 +529,10 @@ def _row_with_source(row, resource_type, resource):
         "url": POPULATED_ROW_SOURCE_URL,
         "valueReference": {"reference": "%s/%s" % (resource_type, rid)},
     } for rid in rids if isinstance(rid, str) and rid]
+    if resource_type == "MedicationRequest" \
+            and resource.get("status") not in _ACTIVE_MEDICATION_STATUSES:
+        markers.append({"url": MEDICINE_STATUS_UNCLEAR_URL,
+                        "valueString": MEDICINE_STATUS_UNCLEAR})
     if markers:
         row["extension"] = markers
     return row
@@ -636,13 +656,13 @@ def _resolve_answer(item, item_type, context, observations, issues, link_id,
         _report_unpopulated(issues, link_id)
         return None, value_key, None
 
-    codes = item.get("code") or []
-    if codes:
+    item_codes = item.get("code") or []
+    if item_codes:
         # A code-matched item that found no Observation is an attempted
         # population that resolved nothing, exactly like the expression above.
         # The intake Questionnaire has no item.code items, so this is
         # invisible today — another Questionnaire will have them.
-        value, obs = _observation_answer(codes, observations)
+        value, obs = _observation_answer(item_codes, observations)
         if value is not None:
             oid = (obs or {}).get("id")
             return value, value_key, ("Observation/%s" % oid if oid else None)
@@ -720,7 +740,8 @@ def _report_unpopulated(issues, link_id):
 
 def _observation_answer(item_codes, observations):
     """Return (value, observation) for the most recent Observation matching
-    any item code, or (None, None)."""
+    any item code. The value is None when none matches or when the value is
+    not of the type it claims."""
     # A list, since a stored code can be a value that a set cannot hold.
     wanted = [(c.get("system"), c.get("code")) for c in item_codes]
     matches = []
@@ -735,9 +756,13 @@ def _observation_answer(item_codes, observations):
     matches.sort(key=lambda o: string_field(o, "effectiveDateTime"), reverse=True)
     best = matches[0]
     if "valueQuantity" in best:
-        return best["valueQuantity"], best
+        quantity = as_dict(best["valueQuantity"])
+        readable = is_number(quantity.get("value")) and all(
+            isinstance(quantity.get(k, ""), str)
+            for k in ("comparator", "unit", "system", "code"))
+        return (quantity if readable else None), best
     if "valueString" in best:
-        return best["valueString"], best
+        return string_field(best, "valueString") or None, best
     if "valueCodeableConcept" in best:
         return string_field(best["valueCodeableConcept"], "text") or None, best
     return None, None
