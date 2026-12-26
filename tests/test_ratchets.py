@@ -433,7 +433,10 @@ def test_no_new_package_mutates_without_auditing():
 #: caller asked to destroy. Exempt on purpose, so nobody "fixes" it.
 # r6/reused_patient_id.py must see a tombstone: a deleted Patient's other
 # records can still be live, so its id is still theirs (#1321).
-_SOFT_DELETE_EXEMPT = ('r6/purge.py', 'r6/reused_patient_id.py')
+# r6/sample_records.py must see one too: a sample Patient deleted between the
+# review and the PDF still makes a sample form.
+_SOFT_DELETE_EXEMPT = ('r6/purge.py', 'r6/reused_patient_id.py',
+                       'r6/sample_records.py')
 
 
 def test_no_resource_query_file_ignores_soft_delete():
