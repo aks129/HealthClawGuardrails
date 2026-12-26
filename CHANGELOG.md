@@ -10,7 +10,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - One record with a malformed field no longer stops the intake form. The
   field reads as absent and the record is still listed. A medicine whose
   status cannot be read is listed too, so the person is asked about it, unless
-  the order may be one not to use it (#1373, #1300, #1307).
+  the order may be one not to use it. `$populate` reads stored patient
+  references and readings the same way (#1373, #1300, #1307).
 - `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
   through `medicationReference` now goes, with the stored Medication's codes
   in `medicationCodeableConcept` and our label. Before, every such order was

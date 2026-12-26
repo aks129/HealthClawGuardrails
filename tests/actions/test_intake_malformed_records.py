@@ -106,3 +106,65 @@ def test_a_record_with_an_unreadable_patient_is_not_guessed_onto_this_one(
     [group] = [g for g in qr['item'] if g['linkId'] == 'allergies']
     assert [i['linkId'] for i in group['item']] == [
         'allergies.no-known-allergies']
+
+
+A1C = {'system': 'http://loinc.org', 'code': '4548-4'}
+READING = {'resourceType': 'Observation', 'id': 'obs-a', 'status': 'final',
+           'code': {'coding': [A1C]}, 'effectiveDateTime': '2026-01-15',
+           'subject': {'reference': 'Patient/test-patient-1'},
+           'valueQuantity': {'value': 7, 'unit': '%'}}
+
+
+@pytest.mark.parametrize('record,field', [
+    (MED_A, 'subject'), (MED_A, 'medicationCodeableConcept'),
+    (ALLERGY_A, 'patient'), (ALLERGY_A, 'code'), (CONDITION_A, 'subject'),
+    (CONDITION_A, 'code'), (READING, 'subject'), (READING, 'code'),
+    (READING, 'effectiveDateTime')],
+    ids=lambda v: v if isinstance(v, str) else v['resourceType'])
+def test_no_stored_shape_stops_populate(
+        app, client, tenant_id, tenant_headers, record, field):
+    """$populate reads the same records from the store, and matches readings
+    by code when a questionnaire asks for one. All the odd shapes are stored
+    at once, beside one good record of each kind.
+    MUTATION: read the stored patient reference as it is -> red.
+    MUTATION: read a reading's code or date as it is -> red."""
+    odd = [dict(record, id='odd-%d' % i, **{field: shape})
+           for i, shape in enumerate(ODD)
+           # Dates sort as text, so 'x' is the newest reading; not a crash.
+           if (field, shape) != ('effectiveDateTime', 'x')]
+    _seed(app, tenant_id, [PATIENT, MED_B, ALLERGY_A, CONDITION_A, READING,
+                           *odd])
+    form = intake_questionnaire()
+    form['item'].append({'linkId': 'a1c', 'type': 'quantity', 'code': [A1C]})
+    r = client.post(
+        '/r6/fhir/Questionnaire/$populate', headers=tenant_headers,
+        json={'resourceType': 'Parameters', 'parameter': [
+            {'name': 'questionnaire', 'resource': form},
+            {'name': 'subject', 'valueReference': {
+                'reference': 'Patient/test-patient-1'}}]})
+    assert r.status_code == 200
+    body = r.get_data(as_text=True)
+    for good in ('MedicationRequest/med-b', 'AllergyIntolerance/allergy-a',
+                 'Condition/cond-a', 'Observation/obs-a'):
+        assert good in body, good
+
+
+@pytest.mark.parametrize('concept', [5, 'x', None, {'text': 5}])
+def test_a_reading_whose_value_cannot_be_read_gives_no_answer(concept):
+    """MUTATION: read valueCodeableConcept as it is -> red."""
+    reading = {k: v for k, v in READING.items() if k != 'valueQuantity'}
+    form = {'resourceType': 'Questionnaire', 'item': [
+        {'linkId': 'a1c', 'type': 'string', 'code': [A1C]}]}
+    qr, issues = populate_questionnaire(
+        form, PATIENT, [dict(reading, valueCodeableConcept=concept)])
+    assert 'answer' not in qr['item'][0] and issues == [{'linkId': 'a1c'}]
+
+
+def test_a_code_the_store_holds_as_a_list_matches_nothing():
+    """A caller's own `content` is not redacted first.
+    MUTATION: keep the wanted codes in a set -> red."""
+    form = {'resourceType': 'Questionnaire', 'item': [
+        {'linkId': 'a1c', 'type': 'quantity', 'code': [A1C]}]}
+    odd = dict(READING, id='odd', code={'coding': [dict(A1C, code=['x'])]})
+    qr, _ = populate_questionnaire(form, PATIENT, [odd, READING])
+    assert qr['item'][0]['answer'][0]['valueQuantity']['value'] == 7

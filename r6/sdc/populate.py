@@ -695,24 +695,25 @@ def _report_unpopulated(issues, link_id):
 def _observation_answer(item_codes, observations):
     """Return (value, observation) for the most recent Observation matching
     any item code, or (None, None)."""
-    wanted = {(c.get("system"), c.get("code")) for c in item_codes}
+    # A list, since a stored code can be a value that a set cannot hold.
+    wanted = [(c.get("system"), c.get("code")) for c in item_codes]
     matches = []
     for obs in observations:
-        for coding in obs.get("code", {}).get("coding", []):
+        for coding in codings(obs.get("code")):
             if (coding.get("system"), coding.get("code")) in wanted:
                 matches.append(obs)
                 break
     if not matches:
         return None, None
     # Recency by effectiveDateTime only; other effective[x] types sort as oldest (v1).
-    matches.sort(key=lambda o: o.get("effectiveDateTime", ""), reverse=True)
+    matches.sort(key=lambda o: string_field(o, "effectiveDateTime"), reverse=True)
     best = matches[0]
     if "valueQuantity" in best:
         return best["valueQuantity"], best
     if "valueString" in best:
         return best["valueString"], best
     if "valueCodeableConcept" in best:
-        return best["valueCodeableConcept"].get("text"), best
+        return string_field(best["valueCodeableConcept"], "text") or None, best
     return None, None
 
 
