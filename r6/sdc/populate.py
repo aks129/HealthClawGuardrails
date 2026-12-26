@@ -52,6 +52,7 @@ from r6.safe_read import (as_dict, as_list, codes, codings, is_number,
 from r6.sdc.expressions import build_context, evaluate
 from r6.sdc.intake import ANSWERED_IN_REVIEW_URL
 from r6.terminology import canonical_system, is_encounter_concept
+from r6.condition_names import join_same_name
 
 #: Why attempted-but-unresolved leaves report, said ONCE PER RESPONSE. ONE
 #: sentence for both causes, because the server does not tell the two apart
@@ -219,8 +220,8 @@ def _condition_codes(resource):
     return frozenset(found) if says_what else None
 
 
-#: The records a count row stands for. Not a string, so no stored record can
-#: carry it.
+#: The records a row stands for, when there is more than one. Not a string,
+#: so no stored record can carry it.
 _STANDS_FOR = object()
 
 
@@ -228,17 +229,23 @@ def one_row_per_condition(resources):
     """`resources` with the Conditions a form should list once each (#1364).
 
     A portal files one problem again at every visit, so a form listed it up
-    to five times. Two entries are one condition only when ALL their codes
+    to five times. Such repeats are one condition only when ALL their codes
     match. On codes that is stricter than the brief (`_identity` in
     r6/brief/engine.py), which leaves out a coding it cannot read: a form
     goes to a clinic, so in doubt it lists both. On clinical status it is
     looser: an active entry and a recurrence are one row here and two in the
     brief, because the form shows only the name.
 
+    The one exception is a pair with the same name and statuses, one coded
+    only in ICD-10-CM and one only in SNOMED CT (r6/condition_names.py).
+
+    A row cites every record it stands for, so the person's answer covers
+    all of them.
+
     An entry coded only as an examination or a screening is not a condition
     and is left out. Those we cannot name become one last row that says how
-    many, so the person and the clinic know that they are on record; it
-    cites each of them. Conditions the form leaves out anyway, and other
+    many, so the person and the clinic know that they are on record.
+    Conditions the form leaves out anyway, and other
     resources, pass through.
 
     Conditions are taken by id. Which entry stands for a merge, and so its
@@ -249,7 +256,7 @@ def one_row_per_condition(resources):
     own, and must hold one patient's Conditions: entries are compared and
     counted without looking at whose they are.
     """
-    out, seen, unnamed = [], set(), []
+    out, rows, seen, unnamed = [], [], {}, []
     for resource in sorted(resources, key=lambda r: (
             str(r.get("id")) if r.get("resourceType") == "Condition" else "")):
         if resource.get("resourceType") != "Condition" \
@@ -257,16 +264,25 @@ def one_row_per_condition(resources):
             out.append(resource)
             continue
         coded = _condition_codes(resource)
-        if coded and (coded in seen
-                      or all(is_encounter_concept(*c) for c in coded)):
+        if coded and all(is_encounter_concept(*c) for c in coded):
             continue
-        seen.add(coded)
-        (out if _condition_name(resource) else unnamed).append(resource)
+        if coded in seen:
+            seen[coded].append(resource)
+            continue
+        records = [resource]
+        if coded:
+            seen[coded] = records
+        if _condition_name(resource):
+            rows.append((_condition_name(resource), records))
+        else:
+            unnamed.append(records)
+    out += [{**records[0], _STANDS_FOR: records} if len(records) > 1
+            else records[0] for _name, records in join_same_name(rows)]
     if unnamed:
         text = ("1 condition on record, name not shown" if len(unnamed) == 1
                 else f"{len(unnamed)} conditions on record, names not shown")
-        out.append({**unnamed[0], "code": {"text": text},
-                    _STANDS_FOR: unnamed})
+        out.append({**unnamed[0][0], "code": {"text": text},
+                    _STANDS_FOR: [r for records in unnamed for r in records]})
     return out
 
 

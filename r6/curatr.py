@@ -743,7 +743,8 @@ class CuratrEngine:
                 ),
             }
         except Exception as exc:
-            logger.debug("NLM ICD-10 lookup failed for %s: %s", code, exc)
+            # Not the code or the error text, which can quote the URL.
+            logger.debug("NLM ICD-10 lookup failed (%s)", type(exc).__name__)
             return None
 
     def _validate_rxnorm(self, code: str) -> Optional[dict]:
@@ -790,7 +791,7 @@ class CuratrEngine:
                 "message": f"RxNorm concept '{code}' not found.",
             }
         except Exception as exc:
-            logger.debug("RXNAV lookup failed for %s: %s", code, exc)
+            logger.debug("RXNAV lookup failed (%s)", type(exc).__name__)
             return None
 
     def _validate_tx_fhir(
@@ -830,10 +831,8 @@ class CuratrEngine:
                 ),
             }
         except Exception as exc:
-            logger.debug(
-                "tx.fhir.org validation failed for %s|%s: %s",
-                system, code, exc,
-            )
+            logger.debug("tx.fhir.org validation failed (%s)",
+                         type(exc).__name__)
             return None
 
     # ------------------------------------------------------------------ #
