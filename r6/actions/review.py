@@ -1022,8 +1022,10 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
     Built item by item from fixed ids (#1170), never by copying a draft
     group: a group copied whole carried any leaf the draft held, including
     one the page never listed, into the answers the person approved. Each
-    item keeps its linkId, its answer and the "from your records" marker,
-    and no text — the PDF prefers an item's own text over the label."""
+    item keeps its answer and the "from your records" marker, and no text —
+    the PDF prefers an item's own text over the label. It keeps its linkId
+    too, except a medicine answered "no": _no_longer_taken gives that row the
+    ids of its own section, and delivery refuses the form without them."""
     from r6.actions.models import _utcnow
 
     items = []
@@ -1087,11 +1089,12 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
 
 
 def _no_longer_taken(row):
-    """A medicine row under the ids of the "no longer take" section."""
-    def moved(item):
-        return dict(item, linkId=item['linkId'].replace(
-            'medications.', 'medications-no-longer-taken.', 1))
-    return dict(moved(row), item=[moved(child) for child in row['item']])
+    """A medicine row under the ids of the "no longer take" section, by name
+    only. Redaction removes the directions, and a blank dose beside a
+    medicine the person stopped would read as "none on record"."""
+    return dict(row, linkId='medications-no-longer-taken.item', item=[
+        dict(leaf, linkId='medications-no-longer-taken.item.name')
+        for leaf in row['item'] if leaf['linkId'] == 'medications.item.name'])
 
 
 def _source_marker(item):

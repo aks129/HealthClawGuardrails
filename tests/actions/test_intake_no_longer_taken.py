@@ -30,9 +30,9 @@ from tests.approval_helpers import bound_operation
 from tests.test_redaction_probes_multistep import pdf_text
 
 CURRENT = 'Current medications'
-STOPPED = 'Medicines the patient says they no longer take'
+STOPPED = 'Medications the patient says they no longer take'
 NEXT = 'Allergies'
-PAGE_SAYS = ('"Not anymore" goes on the form as a medicine no longer taken. '
+PAGE_SAYS = ('"Not anymore" goes on the form as a medication no longer taken. '
              '"Remove" leaves it off the form.')
 
 
@@ -75,16 +75,16 @@ def _between(text, start, end):
 
 def test_not_anymore_is_listed_apart_and_not_as_current(review):
     """MUTATION: keep it with the current ones -> red.
-    MUTATION: leave it off the form -> red."""
+    MUTATION: leave it off the form -> red.
+    MUTATION: print its blank dose -> red."""
     _, stored, pdf = review('yes', 'no')
     current = json.dumps(stored['medications'])
     assert 'etformin' in current and 'isinopril' not in current
     [row] = stored['medications-no-longer-taken']['item']
     assert row['linkId'] == 'medications-no-longer-taken.item'
-    [name, dose] = row['item']
+    [name] = row['item']
     assert name['linkId'] == 'medications-no-longer-taken.item.name'
     assert 'isinopril' in name['answer'][0]['valueString']
-    assert dose['linkId'] == 'medications-no-longer-taken.item.dose'
     # Which record it came from, as a current row says.
     assert [e['valueReference']['reference'] for e in row['extension']
             if e['url'] == POPULATED_ROW_SOURCE_URL] == [
@@ -94,6 +94,7 @@ def test_not_anymore_is_listed_apart_and_not_as_current(review):
     assert 'etformin' in taking and 'isinopril' not in taking
     stopped = _between(pdf, STOPPED, NEXT)
     assert 'isinopril' in stopped and 'etformin' not in stopped
+    assert 'Dose' not in stopped
 
 
 def test_when_none_is_still_taken_the_current_list_names_none(review):

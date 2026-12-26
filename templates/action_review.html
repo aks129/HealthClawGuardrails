@@ -86,7 +86,7 @@ Check "I have no known allergies" if that is true for you, to continue.
         <div class="card-header">Current medications</div>
         <div class="card-body">
           {% if meds %}
-          <p class="text-muted small">{% if voice == 'sample' %}Each medication below is <strong>from the sample records</strong>. Say whether the sample person is still taking it.{% else %}Each medication below is <strong>from your records</strong>. Tell us whether you are still taking it.{% endif %} &#34;Not anymore&#34; goes on the form as a medicine no longer taken. &#34;Remove&#34; leaves it off the form.</p>
+          <p class="text-muted small">{% if voice == 'sample' %}Each medication below is <strong>from the sample records</strong>. Say whether the sample person is still taking it.{% else %}Each medication below is <strong>from your records</strong>. Tell us whether you are still taking it.{% endif %} &#34;Not anymore&#34; goes on the form as a medication no longer taken. &#34;Remove&#34; leaves it off the form.</p>
           {% for med in meds %}
           <div class="med-row border rounded p-3 mb-2 d-flex flex-wrap justify-content-between align-items-center"
                data-row-index="{{ loop.index0 }}">
