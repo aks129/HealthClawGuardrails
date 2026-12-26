@@ -64,7 +64,7 @@ def _rows(archive, name):
 
 def rxnorm(path):
     """(version, {code: name}) from the Current Prescribable Content."""
-    concepts = {}
+    concepts, branded = {}, set()
     links = collections.defaultdict(lambda: collections.defaultdict(set))
     with zipfile.ZipFile(path) as z:
         day = next(m for m in (re.search(
@@ -73,6 +73,8 @@ def rxnorm(path):
         for p in _rows(z, "rrf/RXNCONSO.RRF"):
             if p[11] == "RXNORM" and p[12] in _NAMED and p[16] == "N":
                 concepts[p[0]] = (p[12], p[14])
+            if p[11] == "RXNORM" and p[12] == "SBDC":
+                branded.add(p[0])
         for p in _rows(z, "rrf/RXNREL.RRF"):
             # RXCUI2 (4) has the relationship RELA (7) to RXCUI1 (0).
             if p[10] == "RXNORM" and p[7] in _LINKS:
@@ -85,12 +87,13 @@ def rxnorm(path):
         step = ("contains" if tty in ("GPCK", "BPCK")
                 else "consists_of" if tty in ("SCD", "SBD")
                 else "has_ingredient")
-        parts = [ingredients(c) for c in links[rxcui][step]
-                 if c in concepts and c != rxcui]
-        if step == "contains" and not all(parts):
-            sys.exit(f"pack {rxcui}: a part has no known ingredient, so its "
-                     "name would leave one out")
-        return set().union(*parts)
+        # An SBDC says a brand's plain components (SCDC) again. Any other
+        # part we do not know would be left out of the name without a word.
+        parts = links[rxcui][step] - branded - {rxcui}
+        if not parts or not parts <= concepts.keys():
+            sys.exit(f"{tty} {rxcui} in a pack: a part or its ingredient is "
+                     "not in the file, so the name would leave one out")
+        return set().union(*map(ingredients, parts))
 
     names = {}
     for rxcui, (tty, name) in concepts.items():

@@ -27,8 +27,8 @@ Library of Medicine (NLM), National Institutes of Health, Department of Health
 and Human Services; NLM is not responsible for the product and does not
 endorse or recommend this or any other product.
 
-Only names that NLM created (`SAB=RXNORM`) are included. NLM provides the
-Current Prescribable Content without a licence.
+Only names that NLM created (`SAB=RXNORM`) are included. We rely on NLM's
+statement that the Current Prescribable Content needs no licence.
 
 ## ICD-10-CM and CVX
 
