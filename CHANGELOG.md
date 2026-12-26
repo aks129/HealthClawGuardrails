@@ -7,6 +7,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Names for ICD-10-CM, RxNorm and CVX codes now ship with the app, in
+  `r6/data/code_names.sqlite3`. They are used after our own wording and before
+  the live lookup, which still answers for other codes when it is switched on.
+  Before, a page could need several reloads after a deploy until every
+  medicine and condition had its name. Sources, versions and notices are in
+  `THIRD_PARTY_NOTICES.md` and on the About page. The visit brief now names
+  medicines before conditions when it has to ask the live service (#1364).
 - Intake form: a medicine the person answers "Not anymore" about is no longer
   printed under "Current medications". The form lists it under "Medications
   the patient says they no longer take", and the page says so. The PDF's note
