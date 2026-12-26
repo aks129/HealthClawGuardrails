@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from r6 import terminology
+from r6.condition_names import join_same_name
 from r6.labs.interpret import LOINC_RANGES
 from r6.safe_read import as_dict, as_list, codes, is_number
 from r6.voice import PATIENT, SAMPLE
@@ -34,7 +35,9 @@ class BriefField:
     value: str        # patient-facing value ("Active since 2021-03")
     source_type: str  # FHIR resourceType ("Condition")
     source_id: str    # FHIR resource.id for the "View source" link; "" when
-                      # the row stands for more than one record
+                      # the row stands for records with nothing in common
+    #: Every record behind the row, when one condition was sent several times.
+    source_ids: list[str] = field(default_factory=list)
 
 
 # The care-gaps section has three states, not two: gaps found, no gaps found,
@@ -566,8 +569,19 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
         if _names_a_visit(c) or _verification(c) & _NOT_THE_PERSONS:
             continue
         active.append((c, status))
-    out = []
+    rows = []
     for c, status in _first_of_each(active):
+        ident, label = _identity(c), _code_text(c)
+        rows.append((None if label == UNLABELLED else label, [c] + [
+            other for other, theirs in active if other is not c
+            and ident and (theirs, _identity(other)) == (status, ident)]))
+    out = []
+    for _name, records in join_same_name(rows):
+        c = records[0]
+        for other in records[1:]:
+            if _earlier_onset(_onset_key(other), _onset_key(c)):
+                c = other
+        status = c["clinicalStatus"]["coding"][0]["code"]
         label = _code_text(c)
         onset = _onset_display(c)
         value = f"{_STATUS_WORD[status]}{f' since {onset}' if onset else ''}"
@@ -576,6 +590,8 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
             value=value,
             source_type="Condition",
             source_id=c.get("id", ""),
+            source_ids=[r.get("id", "") for r in records
+                        ] if len(records) > 1 else [],
         ))
     return out
 
