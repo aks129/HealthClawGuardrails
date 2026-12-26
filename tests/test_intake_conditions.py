@@ -158,11 +158,13 @@ def test_the_review_page_lists_each_once_and_records_the_same(
         app, client, tenant_id, tenant_headers, auth_headers):
     """MUTATION: pass content.resources as they are in _draft_qr -> red.
     MUTATION: do so for the submit only -> red.
-    MUTATION: cite only the first record on the count row -> red."""
+    MUTATION: cite only the first record on a row for several -> red.
+    MUTATION: cite the first of each repeat on the count row -> red."""
     rows = [{"resourceType": "Patient", "id": "p1", "birthDate": "1970-01-01"},
             *[_condition(f"c{n}", "I10") for n in range(5)],
             _condition("s", "Z12.11"),
-            _condition("u1", "Q99.98"), _condition("u2", "Q99.97")]
+            _condition("u1", "Q99.98"), _condition("u1b", "Q99.98"),
+            _condition("u2", "Q99.97")]
     with app.app_context():
         for r in rows:
             db.session.add(R6Resource(
@@ -200,6 +202,7 @@ def test_the_review_page_lists_each_once_and_records_the_same(
              [e["valueReference"]["reference"] for e in row["extension"]
               if e["url"] == POPULATED_ROW_SOURCE_URL])
             for row in group["item"]] == [
-        (_HTN, ["Condition/c0"]),
+        # Not c0 alone, as #1370 had it: "remove" left c1 to c4 on record.
+        (_HTN, [f"Condition/c{n}" for n in range(5)]),
         ("2 conditions on record, names not shown",
-         ["Condition/u1", "Condition/u2"])]
+         ["Condition/u1", "Condition/u1b", "Condition/u2"])]

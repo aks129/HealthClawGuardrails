@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from r6 import terminology
+from r6.condition_names import join_same_name
 from r6.labs.interpret import LOINC_RANGES
 from r6.medication_standing import (LISTED, PAST, PAUSED, WORDS, standing,
                                     status_note)
@@ -36,7 +37,9 @@ class BriefField:
     value: str        # patient-facing value ("Active since 2021-03")
     source_type: str  # FHIR resourceType ("Condition")
     source_id: str    # FHIR resource.id for the "View source" link; "" when
-                      # the row stands for more than one record
+                      # the row stands for records with nothing in common
+    #: Every record behind the row, when one condition was sent several times.
+    source_ids: list[str] = field(default_factory=list)
 
 
 # The care-gaps section has three states, not two: gaps found, no gaps found,
@@ -468,9 +471,11 @@ def _identity(resource: dict) -> frozenset | None:
     The WHOLE set, not one preferred coding: a feed can map a problem to a
     broad SNOMED parent such as 363346000 "Malignant neoplastic disease" and
     put the site in ICD-10-CM, so lung and breast cancer share a SNOMED code
-    and differ only in the ICD (#1038 QA R2-1). Two entries are one problem
-    only when every code matches. When in doubt the brief shows a duplicate;
-    it never hides a condition. A coding with no system, or a null flavour
+    and differ only in the ICD (#1038 QA R2-1). Repeats are one problem only
+    when every code matches. The one exception is a pair with the same name
+    and statuses, one coded only in ICD-10-CM and one only in SNOMED CT
+    (r6/condition_names.py). When in doubt the brief shows a duplicate; it
+    never hides a condition. A coding with no system, or a null flavour
     or data-absent reason, names nothing and is left out of the set.
     """
     real = frozenset((s, c) for s, c in _codings(resource)
@@ -571,8 +576,19 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
         if _names_a_visit(c) or _verification(c) & _NOT_THE_PERSONS:
             continue
         active.append((c, status))
-    out = []
+    rows = []
     for c, status in _first_of_each(active):
+        ident, label = _identity(c), _code_text(c)
+        rows.append((None if label == UNLABELLED else label, [c] + [
+            other for other, theirs in active if other is not c
+            and ident and (theirs, _identity(other)) == (status, ident)]))
+    out = []
+    for _name, records in join_same_name(rows):
+        c = records[0]
+        for other in records[1:]:
+            if _earlier_onset(_onset_key(other), _onset_key(c)):
+                c = other
+        status = c["clinicalStatus"]["coding"][0]["code"]
         label = _code_text(c)
         onset = _onset_display(c)
         value = f"{_STATUS_WORD[status]}{f' since {onset}' if onset else ''}"
@@ -581,6 +597,8 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
             value=value,
             source_type="Condition",
             source_id=c.get("id", ""),
+            source_ids=[r.get("id", "") for r in records
+                        ] if len(records) > 1 else [],
         ))
     return out
 
@@ -756,7 +774,7 @@ def build_results(observations: list[dict],
 def count_unnamed(problems: list[BriefField]) -> list[BriefField]:
     """The problem list with the conditions we cannot name as one last row
     that says how many. Row after row of the same sentence hid the ones with
-    a name (#1364). A row for several records cites none of them."""
+    a name (#1364). A row for several conditions cites no record."""
     unnamed = [f for f in problems if f.label == UNLABELLED]
     if not unnamed:
         return problems
@@ -766,7 +784,8 @@ def count_unnamed(problems: list[BriefField]) -> list[BriefField]:
         value=("On record, but the name isn't shown here." if one else
                "On record, but the names aren't shown here."),
         source_type="Condition",
-        source_id=unnamed[0].source_id if one else "")]
+        source_id=unnamed[0].source_id if one else "",
+        source_ids=unnamed[0].source_ids if one else [])]
 
 
 #: A visit the record still calls planned, for a day that has passed. It may

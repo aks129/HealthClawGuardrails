@@ -128,7 +128,7 @@ def test_an_unknown_code_is_negatively_cached(monkeypatch):
     rec = _Recorder({"valid": False, "display": None})
     _install(monkeypatch, rec)
     for _ in range(5):
-        terminology_resolver.resolve(ICD10, "ZZ.9")
+        terminology_resolver.resolve(ICD10, "Q99.7")
     assert len(rec.calls) == 1
 
 
@@ -142,7 +142,7 @@ def test_lookups_are_capped_per_request(app, monkeypatch):
     _install(monkeypatch, rec)
     with app.test_request_context("/"):
         for i in range(terminology_resolver.PER_REQUEST_MAX_LOOKUPS + 6):
-            terminology_resolver.resolve(ICD10, f"X{i}.0")
+            terminology_resolver.resolve(ICD10, f"X{i:02}.0")
     assert len(rec.calls) == terminology_resolver.PER_REQUEST_MAX_LOOKUPS
 
 
@@ -157,7 +157,7 @@ def test_the_wall_clock_budget_stops_further_lookups(app, monkeypatch):
     _install(monkeypatch, rec)
     with app.test_request_context("/"):
         for i in range(6):
-            terminology_resolver.resolve(ICD10, f"Y{i}.0")
+            terminology_resolver.resolve(ICD10, f"Y{i:02}.0")
     assert len(rec.calls) == 1
 
 
@@ -185,7 +185,7 @@ def test_the_budget_is_per_request_not_per_process(app, monkeypatch):
     for req in range(3):
         with app.test_request_context("/"):
             for i in range(4):
-                terminology_resolver.resolve(ICD10, f"R{req}-{i}")
+                terminology_resolver.resolve(ICD10, f"R{req}{i}.0")
     assert len(rec.calls) == 6
 
 

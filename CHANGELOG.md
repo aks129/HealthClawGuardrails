@@ -11,6 +11,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   medicine we cannot name, which read as "none on record". It says in words
   that we could not show it and to ask the patient, and so does an empty list
   of current medicines (#1393).
+- Care gaps: a diabetes entry marked as ruled out, or as entered in error, no
+  longer makes the A1c check apply, there or in the visit brief (#1308).
+- When the live service for code names fails or times out, the code is asked
+  for again later. Before, the failure was kept as "no name" until the next
+  restart. After a failure that service is paused for 60 seconds, and the code
+  that failed for 10 minutes. A failed lookup no longer writes the code to the
+  debug log (#1364, #1373).
+- The visit brief and the intake review show one row for a condition sent
+  twice, once coded in ICD-10-CM and once in SNOMED CT, when the name and the
+  statuses are the same. Rows with different words stay apart. A row that
+  stands for several records cites all of them, so confirming or removing it
+  on the form covers each one (#1364).
 - Intake form: an order not to use a medicine, a proposal, and a plan that is
   not marked as reported are no longer listed as current medicines. The review
   page names them apart, and the PDF tells the clinic that some orders are not
