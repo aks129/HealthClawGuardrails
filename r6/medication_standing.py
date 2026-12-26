@@ -1,7 +1,7 @@
 """Does an order say that the person takes a medicine now? (#1300, #1379)
 
-One rule for every page that lists current medicines. It reads the record's
-own flags and never its text.
+One rule, so that the pages which list current medicines agree. It reads the
+record's own flags and never its text.
 
 Why `intent: plan` is not simply "planned": US Core's Medication List page
 (https://hl7.org/fhir/us/core/medication-list.html) uses it for REPORTED
