@@ -4,7 +4,8 @@ GET /r6/actions/<id>/outcome takes a tenant-bound token, so the agent can
 read it. A call's transcript is callee speech: untrusted input that may be
 written to steer a model. The read carries the disposition, the typed fields
 that are quoted (see typed_outcome for what that checks and what it does
-not), the names of the fields that are not, and a fixed caveat. No string
+not), the names of the fields that are not, whether the callee may have
+advised urgent care (see _urgent_care_possible), and a fixed caveat. No string
 the callee spoke. The words are served only by
 r6/actions/call_transcript.py, which refuses this token; its docstring says
 what that relies on the client for. No other module
@@ -13,6 +14,7 @@ under r6/ names the transcript's columns, and a test checks that
 """
 import json
 import re
+import unicodedata
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -39,7 +41,17 @@ CAVEAT = (
     'were compared; the week, month and year were not. A time without an '
     'offset is the local time of the office that was called. A field in '
     'not_quoted is unknown, not false: the call was not found to state it. '
+    'possible_urgent_care_advice true means the provider marked this call as '
+    'one where the callee advised urgent care, and that is not confirmed. '
+    'False does not mean no such advice was given: see '
+    'callee_advised_urgent_care in quoted or not_quoted. When '
+    'possible_urgent_care_advice is true, or callee_advised_urgent_care is '
+    'true in quoted, tell the person at once, so they can call the business '
+    'now. '
     'Check with the business before acting on it.')
+
+#: The one field a reader is told of when it is marked but not quoted.
+URGENT_CARE = 'callee_advised_urgent_care'
 
 #: Typeset characters read as their plain forms.
 _TYPESET = str.maketrans({
@@ -281,6 +293,71 @@ def _stored(record):
     return extracted, turns
 
 
+def _spoken(words):
+    """Whether a turn, as _words reads it, holds speech. Blank, "..." and "?"
+    are silence or audio the provider could not make out. A turn that cannot
+    be read may hold words, so it counts."""
+    return words is None or bool(_norm(words).strip())
+
+
+def _loose(texts):
+    """The words of the texts, run together, in any script. Only to find
+    whose words a quote is: no value is read from them."""
+    joined = unicodedata.normalize('NFKC', ' '.join(texts)).casefold()
+    return ' %s ' % ' '.join(re.findall(r'\w+', joined))
+
+
+def _agent_was_answered(quote, turns):
+    """Whether, after the agent said the quote's words, the next callee turn
+    that holds speech is anything but a plain no ("No."). Each time the agent
+    said them is looked at. "I cannot say." counts: a false alarm is the
+    safer error. A callee who says no and corrects it in a later turn is
+    missed, a known limit, and so is one who never spoke again."""
+    said, waiting = [], False
+    for role, text in turns:
+        if role == 'agent':
+            before = len(_loose(said))
+            said.append(text)
+            now = _loose(said)
+            # Said in this turn, or ending in it.
+            if quote in now and now.rfind(quote) + len(quote) > before:
+                waiting = True
+        elif role == 'callee' and waiting and _spoken(_words(text)):
+            if not _answered(_words(text) or (), _NO, frozenset()):
+                return True
+            waiting = False
+    return False
+
+
+def _urgent_care_possible(action, extracted, turns, quoted):
+    """Whether the provider marked advice to get urgent care that `quoted`
+    does not hold. A missed "go to the emergency room" can hurt someone and a
+    false alarm costs a phone call, so what cannot be checked counts:
+    - words that do not read as a plain yes, as most real advice does not;
+    - a turn or a quote with characters that are not read;
+    - no quote, or one found in nobody's turn, since the provider may leave
+      it out or reword it;
+    - a playbook that has changed since, because this field is the engine's
+      own and is the same in every version;
+    - a quote of the agent's question or read-back ("So she should go to the
+      emergency room?") that the callee answered with anything but a plain
+      no (see _agent_was_answered).
+    It does not count when the callee said nothing. Never carries the words,
+    and holds for this field alone."""
+    if (URGENT_CARE not in (action.payload.get('outcome_fields') or ())
+            or extracted.get(URGENT_CARE) is not True
+            or URGENT_CARE in quoted):
+        return False
+    callee = [text for role, text in turns if role == 'callee']
+    if not any(_spoken(_words(text)) for text in callee):
+        return False
+    quote = extracted.get(URGENT_CARE + QUOTE_SUFFIX)
+    quote = _loose([quote]) if isinstance(quote, str) else ''
+    agent = _loose(text for role, text in turns if role == 'agent')
+    return (not quote.strip() or quote in _loose(callee)
+            or quote not in agent or _agent_was_answered(quote, turns))
+
+
 def typed_outcome(action, extracted, turns):
     """(quoted, not_quoted, evaluation). Only the sealed outcome field
     names are considered. A field is quoted when all of these hold:
@@ -330,10 +407,7 @@ def typed_outcome(action, extracted, turns):
     types = {f['name']: f['type'] for f in outcome_schema(loaded)['fields']
              if not f['name'].endswith(QUOTE_SUFFIX)}
     said = [_words(text) for role, text in turns if role == 'callee']
-    # Speech only when a turn holds a word: blank, "..." and "?" are silence
-    # or audio the provider could not make out. An unreadable turn may hold
-    # words, so it counts until the next check.
-    callee = [words for words in said if words is None or _norm(words).strip()]
+    callee = [words for words in said if _spoken(words)]
     if not callee:
         return {}, names, 'no_callee_speech'
     callee = [words for words in callee if words is not None]
@@ -403,4 +477,6 @@ def call_outcome(action_id):
                     'duration_s': record.duration_s,
                     'evaluation': evaluation,
                     'quoted': quoted, 'not_quoted': not_quoted,
+                    'possible_urgent_care_advice': _urgent_care_possible(
+                        action, extracted, turns, quoted),
                     'caveat': CAVEAT})
