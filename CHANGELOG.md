@@ -9,7 +9,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 - Visit brief: an order not to use a medicine reads "Do not take: ...", a
   proposal "Only planned: ...", and a plan that is not marked as reported
-  "Planned or reported: ...". None reads as a current medicine. An order whose
+  "Planned or reported: ...". None reads as a current medicine. Each says
+  when the order is on hold or may no longer apply. An order whose
   status is missing or malformed keeps its row and says so, and no malformed
   field of an order stops the brief (#1293, #1379).
 - `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine

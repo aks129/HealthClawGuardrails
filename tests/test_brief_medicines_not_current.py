@@ -25,6 +25,9 @@ PLANTED = 'Planted Upstream Person'
 TELL = ' Tell the clinic if you take it.'
 NOT_TO_USE = ('There is an order on record not to use this. Check with a '
               'pharmacist or doctor.')
+ODD = [5, 'x', True, None, [], ['x'], {}, {'coding': 5}, {'coding': 'x'},
+       {'coding': True}, {'coding': [5]}, {'coding': None},
+       {'coding': {'code': 'x'}}]
 CURRENT = ('Metformin 500 mg', DOSE_NOT_LISTED)
 #: fields of the order -> its name and its sentence
 APART = [
@@ -108,15 +111,28 @@ def test_a_past_or_paused_order_is_still_left_off(status, extra):
         CURRENT]
 
 
-@pytest.mark.parametrize('odd', [
-    5, 'x', True, None, [], ['x'], {}, {'coding': 5}, {'coding': 'x'},
-    {'coding': True}, {'coding': [5]}, {'coding': None},
-    {'coding': {'code': 'x'}}], ids=repr)
+@pytest.mark.parametrize('status,note', [
+    ('active', ''), ('on-hold', ' The record says the order is on hold.'),
+    (None, " We can't tell if the order still applies."),
+    ('unknown', " We can't tell if the order still applies."),
+    (['active'], " We can't tell if the order still applies.")], ids=repr)
+@pytest.mark.parametrize('fields,label,value', APART, ids=repr)
+def test_one_set_apart_says_when_it_may_not_apply(
+        fields, label, value, status, note):
+    """One on hold too: an order not to use a medicine must not vanish.
+    MUTATION: leave off every order on hold -> red.
+    MUTATION: drop either sentence -> red."""
+    says, dot, tells = value.partition('. ')
+    expected = says + '.' + note + ' ' + tells
+    assert _rows(_order(status=status, **fields)) == [(label, expected)]
+
+
+@pytest.mark.parametrize('odd', ODD, ids=repr)
 @pytest.mark.parametrize('field', ['medicationCodeableConcept',
                                    'medicationReference'])
 def test_a_medicine_we_cannot_read_keeps_its_row(field, odd):
     """MUTATION: read its codings without r6/safe_read.py -> red.
-    MUTATION: read the reference here -> red."""
+    MUTATION: name it from the reference -> red."""
     order = _order()
     del order['medicationCodeableConcept']
     order[field] = odd
@@ -125,12 +141,15 @@ def test_a_medicine_we_cannot_read_keeps_its_row(field, odd):
         ("Do not take: a medicine we can't name", NOT_TO_USE)]
 
 
-def test_the_sample_voice_does_not_speak_to_the_reader():
-    """MUTATION: drop the voice -> red."""
+def test_the_sample_sentences_ask_nothing_of_the_reader():
+    """The headings are the same in both voices.
+    MUTATION: drop the voice -> red.
+    MUTATION: keep the advice in the sentence itself -> red."""
     values = [value for _, value in _rows(
         *(_order(**fields) for fields, *_ in APART), voice=SAMPLE)]
     assert len(values) == len(APART)
-    assert not [v for v in values if 'you' in v.lower().split()]
+    assert not [v for v in values if {'you', 'check', 'tell'} & set(
+        v.replace("can't tell", '').lower().split())]
 
 
 @pytest.mark.parametrize('sample', [False, True])
@@ -141,6 +160,11 @@ def test_the_brief_opens_and_never_calls_one_current(
     records = [{'resourceType': 'Patient', 'id': 'p1'},
                _order('861007', 'm', status='active'),
                _order(rid='s', status=['active'])]
+    # A malformed field of any other kind, through redaction and naming.
+    records += [_order(rid='o%d' % i, medicationCodeableConcept=odd,
+                       medicationReference=odd, dosageInstruction=odd,
+                       intent=odd, requester=odd, reportedReference=odd)
+                for i, odd in enumerate(ODD)]
     records += [_order(rid='a%d' % i, **fields)
                 for i, (fields, *_) in enumerate(APART)]
     with app.app_context():
@@ -157,9 +181,10 @@ def test_the_brief_opens_and_never_calls_one_current(
     assert PLANTED not in r.get_data(as_text=True)
     [section] = [s for s in r.get_json()['extension']
                  if s['url'].endswith('brief-section-medications')]
-    rows = {f['label']: f['value'] for f in (
-        json.loads(e['valueString']) for e in section['extension'])}
-    assert rows.pop('Metformin 500 mg') == DOSE_NOT_LISTED
-    assert rows.pop('Penicillin') == MEDICINE_UNCLEAR
-    assert set(rows) == {label for _, label, _ in APART}
-    assert (TELL in ' '.join(rows.values())) is not sample
+    rows = [(f['label'], f['value']) for f in (
+        json.loads(e['valueString']) for e in section['extension'])]
+    assert sorted(label for label, _ in rows) == sorted(
+        ['Metformin 500 mg', 'Penicillin'] + [MEDICINE_UNNAMED] * len(ODD)
+        + [label for _, label, _ in APART])
+    assert CURRENT in rows and ('Penicillin', MEDICINE_UNCLEAR) in rows
+    assert any(TELL in value for _, value in rows) is not sample

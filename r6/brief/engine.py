@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 
 from r6 import terminology
 from r6.labs.interpret import LOINC_RANGES
-from r6.medication_standing import LISTED, PAST, WORDS, standing
+from r6.medication_standing import LISTED, PAST, PAUSED, WORDS, standing
 from r6.safe_read import as_dict, as_list, codes, codings, is_number
 from r6.voice import PATIENT, SAMPLE
 
@@ -123,6 +123,9 @@ MEDICINE_UNCLEAR = ("We couldn't read all of this record, so we can't tell if "
 #: source does not know.
 MEDICINE_NOT_STATED = ("This record doesn't say if this is a current "
                        "medicine. Check with a pharmacist or doctor.")
+#: Added to an order that is set apart when its status is not "active".
+ORDER_ON_HOLD = " The record says the order is on hold."
+ORDER_MAY_HAVE_ENDED = " We can't tell if the order still applies."
 #: A result with a number in a unit the brief does not recognise. The
 #: number is not shown (R884-1: only an allowlisted unit is ever paired with
 #: one), but the row stays, so a clinician knows the test was done (#1038
@@ -590,15 +593,16 @@ def build_medications(medication_requests: list[dict],
     (r6/medication_standing.py). What sets one of those apart is in its name,
     because a page may list names alone under "Current medicines" (#1293).
 
-    Left off: an order the record calls past or on hold. An order whose
-    status we cannot read keeps its row, and says so.
+    Left off: an order the record calls past, and one on hold that is
+    otherwise an ordinary order. An order whose status we cannot read keeps
+    its row, and says so.
     """
     current = []
     apart = {why: [] for why in WORDS}
     for m in medication_requests:
         why = standing(m)
         status = m.get("status")
-        if why == PAST or (why == LISTED and status == "on-hold"):
+        if why in (PAST, PAUSED):
             continue
         name = _medication_display(m)
         if why == LISTED:
@@ -610,6 +614,10 @@ def build_medications(medication_requests: list[dict],
             rows = current
         else:
             heading, value, tell = WORDS[why]
+            if status == "on-hold":
+                value += ORDER_ON_HOLD
+            elif status != "active":
+                value += ORDER_MAY_HAVE_ENDED
             value += "" if voice == SAMPLE else tell
             if name == MEDICINE_UNNAMED:
                 name = "a medicine we can't name"
