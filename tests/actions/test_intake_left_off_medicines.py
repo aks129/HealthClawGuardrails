@@ -247,6 +247,9 @@ def test_populate_marks_the_list_only_for_this_patient(
         assert r.status_code == 200
         qr = next(p['resource'] for p in r.get_json()['parameter']
                   if p['name'] == 'response')
+        # MUTATION: mark any group -> red.
+        assert {g['linkId'] for g in qr['item'] if 'extension' in g} <= {
+            'medications'}
         return next(g for g in qr['item'] if g['linkId'] == 'medications')
 
     mine = group(_order(**DO_NOT))
