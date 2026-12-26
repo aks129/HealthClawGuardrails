@@ -80,6 +80,29 @@ SUPPORTED_VALIDATION_SYSTEMS = {
     "http://www.nlm.nih.gov/research/umls/rxnorm": "RxNorm",
 }
 
+#: The format of a code in each of them. A code slot can hold a name or a
+#: note, and what we look up leaves for a public service. A number that has
+#: the format of a code cannot be told from one. QA0 and QA1 came with
+#: ICD-10-CM 2027, the first categories whose second character is a letter.
+_ICD10 = re.compile(r"(?:[A-Z][0-9][0-9A-Z]|QA[0-9])(?:\.?[0-9A-Z]{1,4})?",
+                    re.I | re.A)
+CODE_SHAPES = {
+    "http://snomed.info/sct": re.compile(r"[1-9][0-9]{5,17}"),
+    "http://loinc.org": re.compile(r"(?:L[AP])?[0-9]{1,7}-[0-9]"),
+    "http://hl7.org/fhir/sid/icd-10-cm": _ICD10,
+    "http://hl7.org/fhir/sid/icd-10": _ICD10,
+    "http://www.nlm.nih.gov/research/umls/rxnorm": re.compile(r"[0-9]{1,8}"),
+}
+
+
+def fits_system(system: str, code) -> bool:
+    """Whether `code` has the format of a code in `system`. No system
+    without a format here is ever asked about."""
+    shape = CODE_SHAPES.get(system)
+    return (shape is not None and isinstance(code, str)
+            and shape.fullmatch(code) is not None)
+
+
 # Missing-field definitions for Condition
 _CONDITION_FIELDS = {
     "code": {
@@ -590,6 +613,28 @@ class CuratrEngine:
             if not system or not code:
                 continue
 
+            if not fits_system(system, code):
+                # Without the text: it can be a name or a note.
+                name = SUPPORTED_VALIDATION_SYSTEMS[system]
+                issues.append(CuratrIssue(
+                    field_path=cpath,
+                    severity="warning",
+                    title="Unreadable code",
+                    plain_language=(
+                        f"What is written here is not a {name} code, so it "
+                        "was not checked."
+                    ),
+                    impact=(
+                        "Other health systems cannot match this entry by "
+                        "its code."
+                    ),
+                    suggestion=(
+                        f"Ask your provider for the correct {name} code."
+                    ),
+                    code_system=system,
+                ))
+                continue
+
             # Live terminology lookup
             check = self._lookup_code(system, code)
             if check:
@@ -640,7 +685,12 @@ class CuratrEngine:
     # ------------------------------------------------------------------ #
 
     def _lookup_code(self, system: str, code: str) -> Optional[dict]:
-        """Route to the right terminology API for the given system."""
+        """Route to the right terminology API for the given system.
+
+        What does not fit the system is not sent, whoever asks (#1380).
+        None then means "could not check", as for a failed request."""
+        if not fits_system(system, code):
+            return None
         if system in (
             "http://hl7.org/fhir/sid/icd-10-cm",
             "http://hl7.org/fhir/sid/icd-10",
