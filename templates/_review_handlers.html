@@ -391,7 +391,7 @@
               // The route to the result (#847). Only an http(s) link becomes
               // an href; anything else is left out rather than shown raw. A
               // form goes nowhere, so it is "ready", never "it went to"
-              // (#853): the person saves, prints or sends it.
+              // (#853): the person saves, prints or sends it (never sends a sample).
               var link = res.b.delivery_link;
               if (typeof link === 'string' && /^https?:\/\//.test(link)) {
                 gateMsg.textContent = 'Confirmed. Your form is ready. ';
@@ -401,8 +401,12 @@
                 a.rel = 'noopener';
                 a.textContent = 'Open your form (PDF)';
                 gateMsg.appendChild(a);
-                gateMsg.appendChild(document.createTextNode(
-                  ' to save it, print it or send it to your new doctor.'));
+                {# A surface that relays this page and rewords the last
+                   sentence matches on its exact text; the sample review has
+                   its own sentence. #}
+                gateMsg.appendChild(document.createTextNode({% if voice == 'sample' %}
+                  ' to save it or print it. It is a made-up sample, so do not give it to a clinic.'));{% else %}
+                  ' to save it, print it or send it to your new doctor.'));{% endif %}
                 return;
               }
               gateMsg.textContent =

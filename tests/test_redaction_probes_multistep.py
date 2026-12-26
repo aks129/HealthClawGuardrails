@@ -414,7 +414,7 @@ def test_form_fill_pdf_title_carries_the_structured_name_not_name_text(
     """
     _, pdf = _download_the_form(client, app, tenant_headers, auth_headers)
     text = pdf_text(pdf)
-    assert "Intake" in text, (
+    assert "New patient intake form" in text, (
         "the extracted text does not look like the intake form, so a marker "
         "search over it proves nothing: " + text[:300])
     assert SUBJECT_LABEL_MARKER not in text, (

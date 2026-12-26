@@ -1,4 +1,8 @@
+import pytest
+
+from r6.sdc.intake import intake_questionnaire
 from r6.sdc.pdf import render_questionnaire_response_pdf, _format_answer, _footer_text
+from tests.test_redaction_probes_multistep import pdf_text
 
 
 def _small_qr():
@@ -132,16 +136,44 @@ def test_format_answer_value_coding_uses_display():
     assert formatted == "Female"
 
 
-def test_footer_text_includes_reviewed_on_when_provided():
-    footer = _footer_text("2026-07-10")
-    assert "2026-07-10" in footer
-    assert "Reviewed by patient on 2026-07-10" in footer
+@pytest.mark.parametrize("stored,shown", [
+    # No time in it, so no time zone to name.
+    ("2026-07-10", "July 10, 2026"),
+    # What the review page stores. The person's time zone is not known: this
+    # evening one is still December 26 across the United States.
+    ("2026-12-26T16:32:05.671511Z", "December 26, 2026 (UTC)"),
+    ("2026-12-27T02:10:00Z", "December 27, 2026 (UTC)"),
+    ("2026-12-27T02:10:00+00:00", "December 27, 2026 (UTC)"),
+    # A stated offset is a stated local day.
+    ("2026-12-26T21:10:00-05:00", "December 26, 2026"),
+])
+def test_footer_says_the_review_date_in_words(stored, shown):
+    footer = _footer_text(stored)
+    assert f"Reviewed by patient on {shown}. " in footer
     assert "not a medical record" in footer
 
 
-def test_footer_text_shows_not_yet_reviewed_when_absent():
-    footer = _footer_text(None)
-    assert "(not yet reviewed)" in footer
+@pytest.mark.parametrize("stored", [
+    None, "", "soon", "2026", "2026-12", "2026-13-01", "2026-02-30",
+    "20261226", "2026-W52-6", "2026-12-26T25:00:00Z",
+    "2026-12-26T16:32:05", "2026-12-26\n", 20261226, ["2026-12-26"],
+])
+def test_footer_never_makes_up_a_review_date(stored):
+    """MUTATION: print the stored value when it cannot be read -> red."""
+    footer = _footer_text(stored)
+    assert "The date of the patient's review is not available. " in footer
+    assert "Reviewed by patient on" not in footer
+    assert "2026" not in footer and "soon" not in footer
+
+
+def test_title_is_the_clinics_words_and_not_our_internal_name():
+    """The Questionnaire keeps its own title for its other readers."""
+    questionnaire = intake_questionnaire()
+    assert questionnaire["title"] == "HealthClaw Standard Intake"
+    text = " ".join(pdf_text(render_questionnaire_response_pdf(
+        _small_qr(), questionnaire, subject_label="Jane Doe")).split())
+    assert "New patient intake form" in text and "Jane Doe" in text
+    assert "HealthClaw" not in text
 
 
 def test_render_with_reviewed_on_does_not_raise():
@@ -149,7 +181,7 @@ def test_render_with_reviewed_on_does_not_raise():
     assert pdf[:4] == b"%PDF"
 
 
-def test_render_uses_questionnaire_title_and_falls_back_to_linkid_labels():
+def test_render_falls_back_to_the_questionnaires_labels():
     questionnaire = {
         "title": "HealthClaw Standard Intake",
         "item": [
