@@ -1,7 +1,7 @@
 """Re-seeding the demo tenant must not create a second synthetic patient.
 
-`railway.toml` runs `seed-demo --tenant-id desktop-demo` as a pre-deploy
-command on EVERY deploy, and its own comment calls that seeding "idempotent".
+Railway runs `seed-demo --tenant-id desktop-demo` as a pre-deploy command on
+EVERY deploy, and its config comment called that seeding "idempotent".
 It was not. Six of the seven built-in resources carry no fixed `id`, so each
 one took a fresh UUID and was inserted again: one more Maria Rivera, one more
 diabetes Condition, one more A1c, one more metformin order, per deploy.

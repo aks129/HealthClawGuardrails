@@ -138,8 +138,38 @@ Flask/DB), report builders, and a `register_*_routes` function wired in
   (`r6/extensions.py`, `r6/purge.py`).
 - Pushing `main` auto-deploys the Flask app (Railway) and the marketing site
   (Vercel).
+- **The Flask app's Railway settings live on the Railway service, not in a
+  file.** Railway stops reading `railway.toml` files on 2027-01-01
+  ([its docs](https://docs.railway.com/infrastructure-as-code)), so the one at
+  the repo root is gone. The service must hold these values, written here with
+  the names that file used:
+
+  ```toml
+  # Railway settings for the Flask app
+  [build]
+  builder = "DOCKERFILE"
+  dockerfilePath = "Dockerfile"
+  watchPatterns = ["**/*.py", "templates/**", "static/**", "pyproject.toml"]
+
+  [deploy]
+  preDeployCommand = [
+    "flask --app main init-db && flask --app main seed-demo --tenant-id desktop-demo",
+  ]
+  healthcheckPath = "/r6/fhir/health"
+  healthcheckTimeout = 30  # seconds
+  restartPolicyType = "ON_FAILURE"
+  restartPolicyMaxRetries = 3
+  ```
+
+  This block is a record. Editing it changes nothing on Railway, and the tests
+  that read it cannot see the service, so change both together. Without the
+  pre-deploy command a deploy skips the database migration, and without the
+  health check path Railway does not check a new build before sending it
+  traffic. Railway accepts one pre-deploy command, so the two steps are joined
+  with `&&`: the seed runs only if the migration succeeded. The seed is for the
+  public synthetic demo; a private deployment leaves it out.
 - **The MCP server does NOT auto-deploy.** Deploy it from a staging dir so the
-  repo-root `railway.toml` (Flask Dockerfile) isn't picked up:
+  repo-root `Dockerfile` (the Flask app) isn't picked up:
 
   ```bash
   mkdir /tmp/mcp-deploy && cd services/agent-orchestrator \

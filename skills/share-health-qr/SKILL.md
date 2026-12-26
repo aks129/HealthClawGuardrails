@@ -263,7 +263,7 @@ export STEP_UP_SECRET=$(openssl rand -hex 32)
 ```
 
 Railway deploy — see README.md "SMART Health Links (Kill the Clipboard)"
-for full instructions including the `railway.toml` directory caveat.
+for full instructions including the deploy directory caveat.
 
 If `SHL_SERVER_URL` is not set, `shl_generate` returns a simulation stub
 (`simulated: true`). Surface the note verbatim; do not improvise.

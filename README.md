@@ -528,17 +528,16 @@ railway variables --service mcp-server \
   --set SHL_SERVER_URL=<public-url-of-shl-server>
 ```
 
-> **Caveat 1 — deploy from the right directory:** The repo-root `railway.toml`
-> targets the Flask Dockerfile. If you run `railway up --service shl-server`
+> **Caveat 1 — deploy from the right directory:** The `Dockerfile` at the
+> repo root builds the Flask app. If you run `railway up --service shl-server`
 > from the repo root, Railway uses the wrong Dockerfile and the deploy fails.
 > Always `cd services/shl-server` first — that directory has its own
-> `railway.toml` that points to the correct image.
+> `Dockerfile`, which builds the correct image.
 >
-> **Caveat 2 — watchPatterns skip:** A service that inherited `watchPatterns`
-> from the root config may silently skip Dockerfile-only deploys (no source
-> file changes detected). The per-service `railway.toml` in `services/shl-server/`
-> overrides this after the first successful build. If deploys are skipped, force
-> one with `railway up --service shl-server` from the shl-server directory.
+> **Caveat 2 — watch patterns skip:** A service with watch patterns set may
+> silently skip Dockerfile-only deploys (no source file changes detected). If
+> deploys are skipped, force one with `railway up --service shl-server` from
+> the shl-server directory.
 >
 > **Caveat 3 — simulation mode:** Without `SHL_SERVER_URL` on the MCP server,
 > `shl_generate` returns `{ simulated: true, note: "SHL_SERVER_URL not

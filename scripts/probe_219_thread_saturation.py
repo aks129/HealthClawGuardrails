@@ -71,8 +71,9 @@ MINT_SECRET = secrets.token_urlsafe(16)
 STEP_UP_STUB = secrets.token_urlsafe(16)
 
 # Docker HEALTHCHECK --timeout=5s (deploy/careagents/Dockerfile) and the
-# healthcheckTimeout used in this repo's railway.toml. Both are probed, so the
-# table says which budget a slow /healthz actually breaks.
+# health check timeout of the Flask app's Railway service
+# (docs/development.md). Both are probed, so the table says which budget a slow
+# /healthz actually breaks.
 PROBE_TIMEOUTS = (5.0, 30.0)
 
 

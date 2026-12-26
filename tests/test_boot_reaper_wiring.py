@@ -6,7 +6,7 @@
 rolling deploy's second worker boots is not double-triggered". That sentence
 described an intent that no longer matched the code: the only callers were
 `run_legacy_boot_tasks` and the `recover-zombies` CLI command, and
-`railway.toml`'s preDeployCommand runs neither.
+Railway's pre-deploy command runs neither.
 
 The consequence is patient-visible. Fasten NDJSON ingest runs in a daemon
 thread inside the web process (`r6/fasten/routes.py:_launch_ingest`), so

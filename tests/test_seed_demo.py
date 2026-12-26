@@ -31,7 +31,7 @@ def test_seeded_patient_now_has_a_stable_id(app):
     # resources". That was right about the mechanism and wrong about the
     # demo tenant, and the pin is what made the consequence invisible.
     #
-    # railway.toml re-seeds desktop-demo before every deploy. A generated id
+    # Railway re-seeds desktop-demo before every deploy. A generated id
     # means a NEW patient each time: production reached 19 Patients, 12
     # duplicate diabetes Conditions and 40 Observations before the physician
     # advisor found it while rehearsing the launch demo. The stable id is now

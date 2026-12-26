@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- The root `railway.toml` is gone, because Railway stops reading these files on
+  2027-01-01. If you deploy this repository on Railway, set the build, pre-deploy,
+  health check and restart values on the service before you update. They are in
+  `docs/development.md`. Without them a deploy skips the database migration and
+  the health check.
 - When the live service for code names fails or times out, the code is asked
   for again later. Before, the failure was kept as "no name" until the next
   restart. After a failure that service is paused for 60 seconds, and the code

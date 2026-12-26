@@ -199,12 +199,11 @@ exactly that reason.
 ### Stage the build
 
 **Do not create the service from the GitHub repo.** A repo-connected build
-picks up the repo-root `railway.toml`, which points at the repo-root
-`Dockerfile` — the HealthClaw Flask app, not CareAgents. You would get a
-"worker" serving `gunicorn main:app`, running the Flask migrations and demo
-seeding in `preDeployCommand` against whatever database is bound. Deploy from a
-staging directory instead, the same way the web service is deployed and for the
-same reason `docs/development.md` gives for the MCP server.
+picks up the repo-root `Dockerfile` — the HealthClaw Flask app, not CareAgents.
+You would get a "worker" serving `gunicorn main:app` against whatever database
+is bound. Deploy from a staging directory instead, the same way the web service
+is deployed and for the same reason `docs/development.md` gives for the MCP
+server.
 
 From the repo root, on the commit you intend to ship:
 

@@ -205,7 +205,7 @@ Progress is committed to the database every 50 resources.
 
 **Vercel limitation:** Serverless functions timeout before large downloads complete.
 Railway or any persistent server deployment is required for production use with
-Fasten Connect. See `railway.toml` for Railway deployment config.
+Fasten Connect. See `docs/development.md` for the Railway settings.
 
 ---
 

@@ -104,7 +104,7 @@ class TestABundleNeedsTheIngestSecret:
 
 
 class TestTheBuiltInSeedIsUnchanged:
-    """railway.toml runs `seed-demo` before every deploy and the browser demo
+    """Railway runs `seed-demo` before every deploy and the browser demo
     dashboard seeds on demand. Neither carries the internal secret, and both
     seed the FIXED built-in set this repo wrote — the content nobody else
     chose. Breaking them to fix the bundle path would trade one outage for

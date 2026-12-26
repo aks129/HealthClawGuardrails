@@ -13,8 +13,8 @@ be true, and the two halves had been sitting next to each other long enough
 that nobody read past the first word.
 
 That is the same failure the conformance report had (#443/#456) and the same
-one `railway.toml` had, where a comment called the pre-deploy seed
-"idempotent" while the code inserted unconditionally. Three surfaces, one
+one the root `railway.toml` had (since removed), where a comment called the
+pre-deploy seed "idempotent" while the code inserted unconditionally. Three surfaces, one
 shape: a reassuring word doing the work that a check should do.
 
 So this file does not test the docstring's wording. It tests the behaviour
@@ -135,7 +135,11 @@ def test_no_surface_still_claims_ids_are_generated_fresh_each_call():
     )
     root = Path(__file__).resolve().parents[1]
     offenders = []
-    for path in list(root.glob("r6/**/*.py")) + [root / "railway.toml"]:
+    # docs/development.md is where the pre-deploy seed command is recorded.
+    record = root / "docs" / "development.md"
+    assert "seed-demo --tenant-id desktop-demo" in record.read_text(), (
+        "the pre-deploy seed is no longer described here; scan where it is")
+    for path in list(root.glob("r6/**/*.py")) + [record]:
         text = path.read_text(encoding="utf-8", errors="replace")
         # Rejoin adjacent string literals so a reflowed line does not hide it.
         joined = re.sub(r'"\s*\n\s*"', "", text)
