@@ -46,7 +46,9 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
+from r6.safe_read import as_dict, as_list
 from r6.sdc.expressions import build_context, evaluate
+from r6.terminology import canonical_system, is_encounter_concept
 
 #: Why attempted-but-unresolved leaves report, said ONCE PER RESPONSE. ONE
 #: sentence for both causes, because the server does not tell the two apart
@@ -174,6 +176,59 @@ def _condition_included(resource):
     if verification and not (verification & _CONFIRMED_CONDITION_VERIFICATION_STATUSES):
         return False
     return True
+
+
+#: Code systems that say a code is missing, not what the condition is.
+_NO_CODE_SYSTEMS = ("/v3-NullFlavor", "/data-absent-reason")
+
+
+def _condition_codes(resource):
+    """Every (system, code) of a Condition as one set, or None when none of
+    them says what it is. One we cannot read stays in the set as it is, so
+    it keeps two entries apart instead of making them look alike."""
+    codings = [(canonical_system(c.get("system")), str(c.get("code") or ""))
+               for c in map(as_dict, as_list(
+                   as_dict(resource.get("code")).get("coding")))]
+    if any(system and code and not system.endswith(_NO_CODE_SYSTEMS)
+           for system, code in codings):
+        return frozenset(codings)
+    return None
+
+
+def one_row_per_condition(resources):
+    """`resources` with the Conditions a form should list once each (#1364).
+
+    A portal files one problem again at every visit, so a form listed it up
+    to five times. Two entries are one condition only when ALL their codes
+    match, the brief's rule (#1038): when in doubt both are listed. An entry
+    coded only as an examination or a screening is not a condition and is
+    left out. Those we cannot name become one last row that says how many,
+    so the person and the clinic know that they are on record. Conditions
+    the form leaves out anyway, and other resources, pass through.
+    `resources` must be redacted: only then is a name the server's own.
+    """
+    out, seen, unnamed = [], set(), []
+    for resource in resources:
+        if resource.get("resourceType") != "Condition" \
+                or not _condition_included(resource):
+            out.append(resource)
+            continue
+        coded = _condition_codes(resource)
+        if coded and (coded in seen
+                      or all(is_encounter_concept(*c) for c in coded)):
+            continue
+        seen.add(coded)
+        (out if _condition_name(resource) else unnamed).append(resource)
+    if unnamed:
+        one = len(unnamed) == 1
+        row = dict(unnamed[0], code={"text": (
+            "1 condition on record, name not shown" if one else
+            f"{len(unnamed)} conditions on record, names not shown")})
+        if not one:
+            # It stands for several records, so it points at none of them.
+            row.pop("id", None)
+        out.append(row)
+    return out
 
 
 # Per-resource-type: which element (definition path) resolves to which value,
