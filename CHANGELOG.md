@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Visit brief: a client can ask for allergies, shots and reported medicines
+  with `?include=allergies,immunizations,medication-statements`. When the
+  records list no allergy, the section says so and to tell the clinic about
+  any; it never says "no known allergies". Without the parameter the answer
+  is unchanged (#1289).
 - Intake form: the PDF no longer prints a dash for a medicine's dose or for a
   medicine we cannot name, which read as "none on record". It says in words
   that we could not show it and to ask the patient, and so does an empty list

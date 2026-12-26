@@ -117,3 +117,18 @@ Still on `MedicationRequest` only, as recommended above: the SDC intake form,
 the appointment brief, rx-transfer `medication_names`, and the CareAgents
 "N medications" greeting count. Each one needs a clinician or Product
 ruling before it changes.
+
+## Update — the visit brief lists both (2026-12-24)
+
+No clinician or Product ruling is recorded here for this. The brief's default
+answer does not change, so the ruling asked for above still stands for anyone
+who wants statements in it by default. The appointment brief can now carry
+statements in a section of their own, `medication-statements`, beside the
+orders in `medications` and never merged with them. The section is sent only
+when the caller asks (`?include=medication-statements`), so older clients see
+no change. R4 statuses and the R5/R6 shape (`recorded` with `adherence`,
+`medication.concept`) are both read. Stopped ones, and ones whose
+`effectivePeriod.end` has passed, are left out. One whose status is unknown
+or unreadable is listed and says so, as an order is. The intake form,
+`medication_names` and the greeting count are still on `MedicationRequest`
+only.
