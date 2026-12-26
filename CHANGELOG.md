@@ -8,9 +8,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 - The review page for a form names codes only from what ships with the app,
-  never from the live service, so the page and the submit show the same names.
-  A record coded only in SNOMED CT that we have no wording for is listed there
-  without a name, where the live service could sometimes name it (#1364).
+  never from the live service, so the page and the submit show the same names
+  unless a deploy between the two changes them. A record coded only in SNOMED
+  CT that we have no wording for has no name there, where the live service
+  could sometimes name it (#1364).
 - Names for ICD-10-CM, RxNorm and CVX codes now ship with the app, in
   `r6/data/code_names.sqlite3`. They are used after our own wording and before
   the live lookup, which still answers for other codes when it is switched on.

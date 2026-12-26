@@ -501,6 +501,8 @@ def _draft_qr(action, tenant_id):
     used by both the rendered page and the POST gate, and no live service is
     asked for a name, so both name a record alike
     (test_review_fixed_names.py::test_page_and_submit_use_the_same_names).
+    Two limits: a deploy between the two can change a shipped name, and a
+    record coded only in SNOMED CT mostly has no name here.
 
     Returns the content marker alongside the QR — an empty QR alone cannot say
     whether the record is empty or unread, and the page has to say which.

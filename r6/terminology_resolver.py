@@ -21,10 +21,9 @@ and the honest "a record is here I could not read" fallback, applied to 25 of
 The file of names came later (#1364) and answers most of those codes. The
 miss path — a code neither knows, and only that — consults the public
 terminology services ``r6/curatr.py`` already talks to, except while
-``r6.terminology.fixed_names`` is on (the review page of a form and its
-submit). RxNorm is the one
-exception: it goes to ``r6/rxnav.py``, which sends only a well-formed code
-and names only an Active concept, by rule.
+``r6.terminology.fixed_names`` is on, as for the review page of a form.
+RxNorm does not go through curatr but to ``r6/rxnav.py``, which sends only a
+well-formed code and names only an Active concept, by rule.
 
 Three properties this must never lose
 -------------------------------------
