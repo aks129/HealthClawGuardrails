@@ -9,6 +9,8 @@ an import or a write token can set.
 NOT COVERED: a bundle a caller posts to /internal/seed. The seed records no
 channel for it (r6/seed.py), because somebody else chose the content, so a
 made-up person loaded that way into a private tenant reads as not a sample.
+A record somebody writes directly under the sample's own id, with no channel,
+reads as the sample.
 """
 
 from models import db

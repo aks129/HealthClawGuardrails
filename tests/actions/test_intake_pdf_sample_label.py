@@ -106,13 +106,22 @@ def test_an_edited_sample_patient_is_still_a_sample(app, monkeypatch):
     assert SAMPLE_LABEL in _finished_form(app, monkeypatch, SAMPLE_PATIENT_ID)
 
 
-def test_a_deleted_sample_patient_is_still_a_sample(app):
+@pytest.mark.parametrize('patient_id,source,sample', [
+    (SAMPLE_PATIENT_ID, 'sample', True),
+    # A sample person under another id: only the deleted row says so.
+    ('persona-2', 'sample', True),
+    # An import under the sample's id: only the deleted row says it is not.
+    (SAMPLE_PATIENT_ID, 'upload', False)])
+def test_a_deleted_patients_channel_still_decides(
+        app, patient_id, source, sample):
+    """A delete between the review and the PDF changes nothing.
+    MUTATION: add is_deleted=False to the query -> red."""
+    _store_patient(app, patient_id, source)
     with app.app_context():
-        seed_demo_data(PRIVATE)
-        db.session.get(R6Resource, (PRIVATE, 'Patient', SAMPLE_PATIENT_ID)
+        db.session.get(R6Resource, (PRIVATE, 'Patient', patient_id)
                        ).is_deleted = True
         db.session.commit()
-        assert is_sample_patient(PRIVATE, SAMPLE_PATIENT_ID)
+        assert is_sample_patient(PRIVATE, patient_id) is sample
 
 
 def test_an_import_under_the_samples_id_is_not_a_sample(app):

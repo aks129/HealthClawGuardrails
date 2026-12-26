@@ -391,7 +391,7 @@
               // The route to the result (#847). Only an http(s) link becomes
               // an href; anything else is left out rather than shown raw. A
               // form goes nowhere, so it is "ready", never "it went to"
-              // (#853): the person saves, prints or sends it.
+              // (#853): the person saves, prints or sends it (never sends a sample).
               var link = res.b.delivery_link;
               if (typeof link === 'string' && /^https?:\/\//.test(link)) {
                 gateMsg.textContent = 'Confirmed. Your form is ready. ';
