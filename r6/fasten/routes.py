@@ -387,13 +387,12 @@ def _handle_export_failed(payload: dict) -> None:
         tenant_id = job.tenant_id
         # In the UPDATE, not on the loaded row: the ingest thread may finish
         # the job after it was read above (#1349).
-        failed = (FastenJob.query
-                  .filter(FastenJob.id == job.id,
-                          FastenJob.status != 'complete')
-                  .update({'status': 'failed',
-                           'failure_reason': failure_reason,
-                           'completed_at': datetime.now(timezone.utc)},
-                          synchronize_session=False))
+        failed = db.session.execute(
+            db.update(FastenJob)
+            .where(FastenJob.id == job.id, FastenJob.status != 'complete')
+            .values(status='failed', failure_reason=failure_reason,
+                    completed_at=datetime.now(timezone.utc))
+            .execution_options(synchronize_session=False)).rowcount
         if not failed:
             _refuse_import(tenant_id, task_id, 'already complete')
             return
