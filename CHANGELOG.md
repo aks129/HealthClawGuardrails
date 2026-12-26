@@ -7,6 +7,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: the PDF no longer prints a dash for a medicine's dose or for a
+  medicine we cannot name, which read as "none on record". It says in words
+  that we could not show it and to ask the patient, and so does an empty list
+  of current medicines (#1393).
 - Care gaps: a diabetes entry marked as ruled out, or as entered in error, no
   longer makes the A1c check apply, there or in the visit brief (#1308).
 - When the live service for code names fails or times out, the code is asked
