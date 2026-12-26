@@ -93,7 +93,6 @@ r6/fasten/verify.py         Standard-Webhooks HMAC verification (no library dep)
 r6/fasten/ingester.py       stream_ingest() + _ingest_one() + _run_curatr_scan()
 r6/fasten/routes.py         Blueprint: /fasten/webhook, /connections, /jobs
 skills/fasten-connect/SKILL.md  OpenClaw/Claude skill (compliant)
-railway.toml                Railway deployment config
 ```
 
 ### Modified Files

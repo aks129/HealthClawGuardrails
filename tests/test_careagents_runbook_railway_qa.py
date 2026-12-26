@@ -439,11 +439,11 @@ def test_the_snippets_required_set_tracks_every_require_in_config_py():
 
 
 def test_the_runbook_does_not_send_the_operator_back_to_a_repo_build():
-    # A repo-connected build picks up the repo-root railway.toml, hence the
-    # repo-root Dockerfile, which is the HealthClaw Flask app.
+    # A repo-connected build picks up the repo-root Dockerfile, which is the
+    # HealthClaw Flask app.
     railway_section = RUNBOOK.read_text().split("## Railway", 1)[1]
     assert "Do not create the service from the GitHub repo" in railway_section
-    assert "railway.toml" in railway_section
+    assert "repo-root `Dockerfile`" in " ".join(railway_section.split())
     assert "--repo" not in railway_section
 
 

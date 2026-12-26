@@ -59,11 +59,13 @@ rehearse and verify each stage on a snapshot first.
 7. Repeat the stamp/upgrade against production, then deploy web and worker
    processes.
 
-The checked-in deployment configs enforce this ordering: Compose runs the
-one-shot `migrate` service before its web service, while Railway runs `init-db`
-as its first pre-deploy command. Railway then runs a separate idempotent
-`seed-demo` command because that project is the explicitly public synthetic
-desktop demo; production/private deployments must omit that seed command.
+Both deployments use this ordering. Compose runs the one-shot `migrate` service
+before its web service. Railway runs `init-db` first in its pre-deploy command,
+which is a setting on the Railway service, recorded in
+[docs/development.md](../development.md#deploy-notes-maintainers). The same
+command then runs the idempotent `seed-demo` because that project is the
+explicitly public synthetic desktop demo; production/private deployments must
+omit that seed command.
 
 Revision `0002_current_contract` replaces the former `schema_sync` behavior. It
 adds the curation, Fasten recovery/enrollment-proof, and action attempt-ledger

@@ -1,7 +1,7 @@
 # Railway config for the SHL storage server (deploy from THIS directory:
 #   cd services/shl-server && railway up --service shl-server
-# so the repo-root railway.toml — which forces the Flask Dockerfile — is not
-# part of the upload).
+# so the repo-root Dockerfile — which builds the Flask app — is not part of the
+# upload).
 
 [build]
 builder = "DOCKERFILE"

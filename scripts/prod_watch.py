@@ -541,8 +541,8 @@ def _run_checks(timeout: float, expect_sha: list[str],
 
     # --- the demo tenant's shape (#457, docs/defect-catalogue.md §10) --------
     # Deployment truth is not code truth, and nothing was reconciling them.
-    # railway.toml runs a pre-deploy seed and its own comment called that seed
-    # idempotent; it was not, and the demo tenant reached 19 Patients against
+    # Railway runs a pre-deploy seed, and the config comment of the time called
+    # it idempotent; it was not, and the demo tenant reached 19 Patients against
     # a seed set of one. Separately, running the conformance harness against
     # this tenant leaves a probe Patient behind each time. Neither source
     # showed up in any check, because every other check here is satisfied
