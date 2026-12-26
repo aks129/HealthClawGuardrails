@@ -23,8 +23,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from r6 import terminology
+from r6.condition_names import join_same_name
 from r6.labs.interpret import LOINC_RANGES
-from r6.safe_read import as_dict, as_list, codes, is_number
+from r6.medication_standing import (LISTED, PAST, PAUSED, WORDS, standing,
+                                    status_note)
+from r6.safe_read import as_dict, as_list, codes, codings, is_number
 from r6.voice import PATIENT, SAMPLE
 
 
@@ -34,7 +37,9 @@ class BriefField:
     value: str        # patient-facing value ("Active since 2021-03")
     source_type: str  # FHIR resourceType ("Condition")
     source_id: str    # FHIR resource.id for the "View source" link; "" when
-                      # the row stands for more than one record
+                      # the row stands for records with nothing in common
+    #: Every record behind the row, when one condition was sent several times.
+    source_ids: list[str] = field(default_factory=list)
 
 
 # The care-gaps section has three states, not two: gaps found, no gaps found,
@@ -113,6 +118,16 @@ from r6.actions.vocabulary import MEDICINE_UNNAMED  # noqa: E402
 #: out is the directions, Dosage.text, which is free text from the source
 #: system (#884 QA F3). No "your", so it reads the same on sample records.
 DOSE_NOT_LISTED = "How to take it isn't shown here."
+#: An order whose status is missing, malformed, or not one FHIR defines.
+#: Shown, never dropped: a list with a hole in it looks complete (#1297).
+MEDICINE_UNCLEAR = ("We couldn't read all of this record, so we can't tell if "
+                    "this is a current medicine.")
+#: An order whose status is "unknown": the record was read, and it says the
+#: source does not know.
+MEDICINE_NOT_STATED = ("This record doesn't say if this is a current "
+                       "medicine.")
+#: Added to either of those two for the person whose records they are.
+CHECK_WITH = " Check with a pharmacist or doctor."
 #: A result with a number in a unit the brief does not recognise. The
 #: number is not shown (R884-1: only an allowlisted unit is ever paired with
 #: one), but the row stays, so a clinician knows the test was done (#1038
@@ -131,7 +146,7 @@ _is_absence = terminology.is_absence_coding
 
 
 def _names_an_absence(concept: dict) -> bool:
-    return any(_is_absence(c) for c in concept.get("coding") or [])
+    return any(_is_absence(c) for c in codings(concept))
 
 
 def _only_absences(resource: dict) -> bool:
@@ -160,11 +175,10 @@ def _concept_label(concept, lookup=None) -> str | None:
         return None
     if _names_an_absence(concept):
         return None
-    for coding in concept.get("coding") or []:
-        if isinstance(coding, dict):
-            label = lookup(coding.get("system"), coding.get("code"))
-            if label:
-                return label
+    for coding in codings(concept):
+        label = lookup(coding.get("system"), coding.get("code"))
+        if label:
+            return label
     return None
 
 
@@ -390,14 +404,8 @@ def _medication_display(resource: dict) -> str:
     the plain sentence MEDICINE_UNNAMED, as is a request with nothing to
     name it by (#884 G7).
     """
-    cc = resource.get("medicationCodeableConcept")
-    label = _concept_label(cc)
-    if label:
-        return label
-    if _has_code(cc) or (resource.get("medicationReference") or {}).get(
-            "reference"):
-        return MEDICINE_UNNAMED
-    return MEDICINE_UNNAMED
+    return (_concept_label(resource.get("medicationCodeableConcept"))
+            or MEDICINE_UNNAMED)
 
 
 def _visit_kind(enc: dict) -> str:
@@ -463,9 +471,11 @@ def _identity(resource: dict) -> frozenset | None:
     The WHOLE set, not one preferred coding: a feed can map a problem to a
     broad SNOMED parent such as 363346000 "Malignant neoplastic disease" and
     put the site in ICD-10-CM, so lung and breast cancer share a SNOMED code
-    and differ only in the ICD (#1038 QA R2-1). Two entries are one problem
-    only when every code matches. When in doubt the brief shows a duplicate;
-    it never hides a condition. A coding with no system, or a null flavour
+    and differ only in the ICD (#1038 QA R2-1). Repeats are one problem only
+    when every code matches. The one exception is a pair with the same name
+    and statuses, one coded only in ICD-10-CM and one only in SNOMED CT
+    (r6/condition_names.py). When in doubt the brief shows a duplicate; it
+    never hides a condition. A coding with no system, or a null flavour
     or data-absent reason, names nothing and is left out of the set.
     """
     real = frozenset((s, c) for s, c in _codings(resource)
@@ -566,8 +576,19 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
         if _names_a_visit(c) or _verification(c) & _NOT_THE_PERSONS:
             continue
         active.append((c, status))
-    out = []
+    rows = []
     for c, status in _first_of_each(active):
+        ident, label = _identity(c), _code_text(c)
+        rows.append((None if label == UNLABELLED else label, [c] + [
+            other for other, theirs in active if other is not c
+            and ident and (theirs, _identity(other)) == (status, ident)]))
+    out = []
+    for _name, records in join_same_name(rows):
+        c = records[0]
+        for other in records[1:]:
+            if _earlier_onset(_onset_key(other), _onset_key(c)):
+                c = other
+        status = c["clinicalStatus"]["coding"][0]["code"]
         label = _code_text(c)
         onset = _onset_display(c)
         value = f"{_STATUS_WORD[status]}{f' since {onset}' if onset else ''}"
@@ -576,30 +597,57 @@ def build_problems(conditions: list[dict]) -> list[BriefField]:
             value=value,
             source_type="Condition",
             source_id=c.get("id", ""),
+            source_ids=[r.get("id", "") for r in records
+                        ] if len(records) > 1 else [],
         ))
     return out
 
 
-_ACTIVE_MED_STATUSES = {"active", "intended", "unknown"}
+def build_medications(medication_requests: list[dict],
+                      voice: str = PATIENT) -> list[BriefField]:
+    """Medicines from MedicationRequest resources: those that may be current,
+    then the orders that are not a claim that the person takes the medicine
+    (r6/medication_standing.py). What sets one of those apart is in its name,
+    because a page may list names alone under "Current medicines" (#1293).
 
-
-def build_medications(medication_requests: list[dict]) -> list[BriefField]:
-    """Current medication list from MedicationRequest resources."""
-    out = []
+    Left off: an order the record calls past, and one on hold that is
+    otherwise an ordinary order. An order whose status we cannot read keeps
+    its row, and says so. A listed medicine that another order says not to
+    use has a row for each.
+    """
+    current = []
+    apart = {why: [] for why in WORDS}
     for m in medication_requests:
-        status = m.get("status", "")
-        if status not in _ACTIVE_MED_STATUSES:
+        why = standing(m)
+        status = m.get("status")
+        if why in (PAST, PAUSED):
             continue
-        label = _medication_display(m)
-        # Dosage.text is free text from the source system, with no code to
-        # label it by, so it is not shown (#884 QA F3).
-        out.append(BriefField(
-            label=label,
-            value=DOSE_NOT_LISTED,
+        name = _medication_display(m)
+        if why == LISTED:
+            # Dosage.text is free text from the source system, with no code
+            # to label it by, so it is not shown (#884 QA F3).
+            value = DOSE_NOT_LISTED
+            if status != "active":
+                value = (MEDICINE_NOT_STATED if status == "unknown"
+                         else MEDICINE_UNCLEAR)
+                value += "" if voice == SAMPLE else CHECK_WITH
+            rows = current
+        else:
+            heading, value, tell = WORDS[why]
+            note = status_note(m)
+            value += " " + note if note else ""
+            value += "" if voice == SAMPLE else tell
+            if name == MEDICINE_UNNAMED:
+                name = "a medicine we can't name"
+            name = f"{heading}: {name}"
+            rows = apart[why]
+        rows.append(BriefField(
+            label=name,
+            value=value,
             source_type="MedicationRequest",
             source_id=m.get("id", ""),
         ))
-    return out
+    return current + [row for rows in apart.values() for row in rows]
 
 
 _MAX_LABS = 10
@@ -726,7 +774,7 @@ def build_results(observations: list[dict],
 def count_unnamed(problems: list[BriefField]) -> list[BriefField]:
     """The problem list with the conditions we cannot name as one last row
     that says how many. Row after row of the same sentence hid the ones with
-    a name (#1364). A row for several records cites none of them."""
+    a name (#1364). A row for several conditions cites no record."""
     unnamed = [f for f in problems if f.label == UNLABELLED]
     if not unnamed:
         return problems
@@ -736,7 +784,8 @@ def count_unnamed(problems: list[BriefField]) -> list[BriefField]:
         value=("On record, but the name isn't shown here." if one else
                "On record, but the names aren't shown here."),
         source_type="Condition",
-        source_id=unnamed[0].source_id if one else "")]
+        source_id=unnamed[0].source_id if one else "",
+        source_ids=unnamed[0].source_ids if one else [])]
 
 
 #: A visit the record still calls planned, for a day that has passed. It may
@@ -903,7 +952,7 @@ def generate_brief(
     gaps = build_care_gaps(care_gap_result)
     return BriefResult(
         problems=count_unnamed(build_problems(conditions)),
-        medications=build_medications(medication_requests),
+        medications=build_medications(medication_requests, voice),
         labs=build_results(observations, voice),
         lab_trends=build_lab_trends(lab_trends or []),
         care_gaps=gaps.fields,

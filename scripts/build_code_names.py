@@ -26,10 +26,12 @@ for every monthly RxNorm release.
 
 import collections
 import io
+import os
 import pathlib
 import re
 import sqlite3
 import sys
+import tempfile
 import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -67,9 +69,12 @@ def rxnorm(path):
     concepts, branded = {}, set()
     links = collections.defaultdict(lambda: collections.defaultdict(set))
     with zipfile.ZipFile(path) as z:
-        day = next(m for m in (re.search(
+        day = next((m for m in (re.search(
             r"Prescribe_(\d\d)(\d\d)(\d{4})\.txt$", n)
-            for n in z.namelist()) if m)
+            for n in z.namelist()) if m), None)
+        if day is None:
+            sys.exit("RxNorm: this is not the Current Prescribable Content; "
+                     "the full release needs a licence")
         for p in _rows(z, "rrf/RXNCONSO.RRF"):
             if p[11] == "RXNORM" and p[12] in _NAMED and p[16] == "N":
                 concepts[p[0]] = (p[12], p[14])
@@ -87,9 +92,13 @@ def rxnorm(path):
         step = ("contains" if tty in ("GPCK", "BPCK")
                 else "consists_of" if tty in ("SCD", "SBD")
                 else "has_ingredient")
-        # An SBDC says a brand's plain components (SCDC) again. Any other
-        # part we do not know would be left out of the name without a word.
-        parts = links[rxcui][step] - branded - {rxcui}
+        # An SBDC is a component under a brand name: use the plain ones
+        # (SCDC) it stands for. A part we do not know, or an SBDC that leads
+        # to no plain one, would be left out of the name without a word.
+        parts = set()
+        for part in links[rxcui][step] - {rxcui}:
+            plain = links[part]["tradename_of"] if part in branded else None
+            parts |= plain or {part}
         if not parts or not parts <= concepts.keys():
             sys.exit(f"{tty} {rxcui} in a pack: a part or its ingredient is "
                      "not in the file, so the name would leave one out")
@@ -122,11 +131,8 @@ def cvx(path):
         row[0]: row[1] for row in rows if row[0] not in _NOT_A_VACCINE}
 
 
-def main(icd_zip, rxnorm_zip, cvx_txt):
-    out = code_names.PATH
-    out.parent.mkdir(exist_ok=True)
-    out.unlink(missing_ok=True)
-    db = sqlite3.connect(out)
+def _write(path, icd_zip, rxnorm_zip, cvx_txt):
+    db = sqlite3.connect(path)
     db.execute("CREATE TABLE sources (id INTEGER PRIMARY KEY, system TEXT "
                "UNIQUE, title TEXT, publisher TEXT, version TEXT)")
     db.execute("CREATE TABLE names (source INTEGER, code TEXT, name TEXT NOT "
@@ -145,6 +151,16 @@ def main(icd_zip, rxnorm_zip, cvx_txt):
     db.commit()
     db.execute("VACUUM")
     db.close()
+
+
+def main(*downloads):
+    """A build that stops leaves the old file as it was."""
+    out = code_names.PATH
+    out.parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as folder:
+        new = pathlib.Path(folder) / out.name
+        _write(new, *downloads)
+        os.replace(new, out)
 
 
 if __name__ == "__main__":
