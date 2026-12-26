@@ -1,6 +1,6 @@
 """What the clinic's form says of a medicine it cannot name or give the dose
-of, of an empty list (#1393), and of an allergy it cannot name (#1403). A bare
-dash reads as "none on record".
+of, of an empty list (#1393), and of an allergy it cannot name (#1403) or whose
+reaction is blank (#1408). A bare dash reads as "none on record".
 Synthetic data only.
 """
 
@@ -16,7 +16,7 @@ from r6.actions.models import ProposedAction
 from r6.models import R6Resource
 from r6.sdc.pdf import (
     ALLERGY_NAME_NOT_SHOWN,
-    DOSE_NOT_SHOWN,
+    ANSWER_NOT_SHOWN,
     MEDICINES_LEFT_OFF,
     NAME_NOT_SHOWN,
     NONE_MARKED_CURRENT,
@@ -104,7 +104,7 @@ def test_a_dose_we_do_not_show_is_said_in_words(deliver):
     assert [leaf['linkId'] for leaf in row['item'] if 'answer' in leaf] == [
         'medications.item.name']
     assert section == ('Medication Medication name: Metformin 500 mg '
-                       'Dose: ' + DOSE_NOT_SHOWN)
+                       'Dose: ' + ANSWER_NOT_SHOWN)
 
 
 def test_a_medicine_we_cannot_name_is_said_in_words(deliver):
@@ -113,22 +113,30 @@ def test_a_medicine_we_cannot_name_is_said_in_words(deliver):
     assert "we can't show its name" in html.replace('&#39;', "'")
     assert 'answer' not in json.dumps(group)
     assert section == ('Medication Medication name: %s Dose: %s' % (
-        NAME_NOT_SHOWN, DOSE_NOT_SHOWN))
+        NAME_NOT_SHOWN, ANSWER_NOT_SHOWN))
 
 
-def test_an_allergy_we_cannot_name_is_said_in_words(deliver):
-    """It stays an allergy: the answer to "no known allergies" is "No".
-    MUTATION: print a dash for the name -> red."""
-    html, group, section = deliver([UNNAMED_ALLERGY], allergy='confirm')
+@pytest.mark.parametrize('reaction', [
+    {'reaction': [{'severity': 'severe', 'manifestation': [
+        {'text': PLANTED, 'coding': [{'system': SNOMED, 'code': '123456789',
+                                      'display': PLANTED}]}]}]},
+    {}], ids=['a reaction we cannot name', 'none on record'])
+def test_an_allergy_we_cannot_name_is_said_in_words(deliver, reaction):
+    """It stays an allergy: the answer to "no known allergies" is "No". The
+    form cannot tell the two reactions apart, so it says the same for both.
+    MUTATION: print a dash for the name -> red.
+    MUTATION: print a dash for the reaction -> red."""
+    html, group, section = deliver([{**UNNAMED_ALLERGY, **reaction}],
+                                   allergy='confirm')
     assert 'Allergy (name not recognised)' in html
     nka, row = group['item']
     assert nka['answer'] == [{'valueBoolean': False}]
     assert 'answer' not in json.dumps(row)
-    # As the PDF writes brackets, and the dash. The dash for the reaction is
-    # a known gap (#1408); move this when it is fixed.
+    # As the PDF writes brackets.
     assert section == (
         r'No known allergies \(patient confirmed\): No Allergy '
-        r'Allergen: %s Reaction: \227' % ALLERGY_NAME_NOT_SHOWN)
+        r'Allergen: %s Reaction: %s' % (
+            ALLERGY_NAME_NOT_SHOWN, ANSWER_NOT_SHOWN))
 
 
 @pytest.mark.parametrize('meds,answers', [
@@ -166,22 +174,24 @@ def test_an_answer_that_is_there_is_printed():
         {'linkId': 'allergies', 'item': [
             {'linkId': 'allergies.item', 'item': [
                 {'linkId': 'allergies.item.allergen',
-                 'answer': [{'valueString': 'Peanut'}]}]}]},
+                 'answer': [{'valueString': 'Peanut'}]},
+                {'linkId': 'allergies.item.reaction',
+                 'answer': [{'valueString': 'Eruption'}]}]}]},
         {'linkId': 'conditions', 'item': []}]})).split())
-    assert 'Metformin' in text and '500 mg' in text and 'Peanut' in text
-    for words in (DOSE_NOT_SHOWN, NAME_NOT_SHOWN, NONE_MARKED_CURRENT,
+    for answer in ('Metformin', '500 mg', 'Peanut', 'Eruption'):
+        assert answer in text
+    for words in (ANSWER_NOT_SHOWN, NAME_NOT_SHOWN, NONE_MARKED_CURRENT,
                   ALLERGY_NAME_NOT_SHOWN):
         assert words not in text
 
 
 @pytest.mark.parametrize('link_id,words', [
     ('medications.item.name', NAME_NOT_SHOWN),
-    ('medications.item.dose', DOSE_NOT_SHOWN),
+    ('medications.item.dose', ANSWER_NOT_SHOWN),
     ('medications-other.item.name', NAME_NOT_SHOWN),
     ('medications-no-longer-taken.item.name', NAME_NOT_SHOWN),
     ('allergies.item.allergen', ALLERGY_NAME_NOT_SHOWN),
-    # A known gap (#1408); move this when it is fixed.
-    ('allergies.item.reaction', '\u2014'),
+    ('allergies.item.reaction', ANSWER_NOT_SHOWN),
     ('conditions.item.name', '\u2014'),
     ('allergies.no-known-allergies', '\u2014')])
 @pytest.mark.parametrize('answer', [{}, {'answer': []},
@@ -197,6 +207,6 @@ def test_only_these_get_the_words(link_id, words, answer):
 def test_the_words_claim_nothing_about_the_patient():
     """They say what the form shows, and send the clinic to the patient.
     MUTATION: leave out whom to ask -> red."""
-    for words in (DOSE_NOT_SHOWN, NAME_NOT_SHOWN, NONE_MARKED_CURRENT,
+    for words in (ANSWER_NOT_SHOWN, NAME_NOT_SHOWN, NONE_MARKED_CURRENT,
                   ALLERGY_NAME_NOT_SHOWN):
         assert words.lower().endswith('ask the patient.')

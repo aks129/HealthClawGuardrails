@@ -9,7 +9,8 @@ Unanswered leaf items are never omitted: an intake form shows the field even
 when nothing was entered. Most show a dash. A medicine's name or dose shows
 words that send the clinic to the patient, and an empty list of current
 medicines says that it does not mean the patient takes none (#1393). An
-allergy we cannot name says that there is one (#1403). The dash
+allergy we cannot name says that there is one (#1403), and a blank reaction
+sends the clinic to the patient (#1408). The dash
 matters most for `allergies.no-known-allergies` (see r6/sdc/intake.py module
 docstring): a blank there must never be mistaken for an affirmative "Yes".
 
@@ -39,7 +40,9 @@ _BLANK = "—"  # em dash — unanswered marker
 
 #: Words where a dash would read as "none on record" (#1393). The stored
 #: answers leave the same items without an answer.
-DOSE_NOT_SHOWN = "We could not show this. Please ask the patient."
+#: For a dose and for a reaction. The form does not know whether the record
+#: holds one, so it prints this also when there is none.
+ANSWER_NOT_SHOWN = "We could not show this. Please ask the patient."
 NAME_NOT_SHOWN = ("There is a medication here, but we could not show its "
                   "name. Please ask the patient.")
 ALLERGY_NAME_NOT_SHOWN = (
@@ -205,17 +208,18 @@ def _format_answer(item):
 
 def _blank(item):
     """Any medicine section, so that a new one does not print a dash, and
-    the name of an allergy. Not the no-known-allergies answer beside it.
-    A reaction we cannot name still prints a dash, which can read as "no
-    reaction" (#1408)."""
+    the name or reaction of an allergy. Not the no-known-allergies answer
+    beside them."""
     link_id = str(item.get("linkId"))
     if link_id == "allergies.item.allergen":
         return ALLERGY_NAME_NOT_SHOWN
+    if link_id == "allergies.item.reaction":
+        return ANSWER_NOT_SHOWN
     if link_id.startswith("medications"):
         if link_id.endswith(".item.name"):
             return NAME_NOT_SHOWN
         if link_id.endswith(".item.dose"):
-            return DOSE_NOT_SHOWN
+            return ANSWER_NOT_SHOWN
     return _BLANK
 
 
