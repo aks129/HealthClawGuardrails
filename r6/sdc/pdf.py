@@ -149,28 +149,37 @@ def _left_medicines_off(item):
                for ext in item.get("extension") or [])
 
 
+def _without_an_entrys_reaction(items):
+    """A recorded "no known allergy" is not an allergy, so its blank reaction
+    is a dash, not words that say we could not show one."""
+    if not any(it.get("linkId") == "allergies.item.allergen"
+               and _format_answer(it) in _ABSENCE_ENTRIES for it in items):
+        return items
+    return [
+        {**it, "answer": [{"valueString": _BLANK}]}
+        if it.get("linkId") == "allergies.item.reaction"
+        and _format_answer(it) == ANSWER_NOT_SHOWN else it for it in items]
+
+
 def _render_items(items, q_index, styles, level):
     """Render a sibling list of QR items, numbering repeated-linkId groups."""
+    items = _without_an_entrys_reaction(items)
     totals = {}
     for it in items:
         link_id = it.get("linkId")
         totals[link_id] = totals.get(link_id, 0) + 1
 
-    absence_entry = any(
-        it.get("linkId") == "allergies.item.allergen"
-        and _format_answer(it) in _ABSENCE_ENTRIES for it in items)
     elems = []
     seen = {}
     for it in items:
         link_id = it.get("linkId")
         seen[link_id] = seen.get(link_id, 0) + 1
         occurrence = seen[link_id] if totals[link_id] > 1 else None
-        elems.extend(_render_item(it, q_index, styles, level, occurrence,
-                                  absence_entry))
+        elems.extend(_render_item(it, q_index, styles, level, occurrence))
     return elems
 
 
-def _render_item(item, q_index, styles, level, occurrence, absence_entry):
+def _render_item(item, q_index, styles, level, occurrence):
     from reportlab.platypus import Paragraph, Spacer
     from reportlab.lib.units import inch
 
@@ -190,7 +199,7 @@ def _render_item(item, q_index, styles, level, occurrence, absence_entry):
                                    styles["Normal"]))
         return elems
 
-    answer_text = _format_answer(item, absence_entry)
+    answer_text = _format_answer(item)
     row = f"<b>{_html.escape(label)}:</b> {_html.escape(answer_text)}"
     return [Paragraph(row, styles["Normal"])]
 
@@ -200,7 +209,7 @@ def _heading_style(styles, level):
     return styles.get(name, styles["Heading2"])
 
 
-def _format_answer(item, absence_entry=False):
+def _format_answer(item):
     """Format a leaf QR item's answer[] into display text.
 
     Unanswered leaves (no `answer` key, or an empty one) render as the blank
@@ -210,22 +219,21 @@ def _format_answer(item, absence_entry=False):
     """
     answers = item.get("answer") or []
     if not answers:
-        return _blank(item, absence_entry)
+        return _blank(item)
     parts = [p for p in (_format_value(a) for a in answers) if p is not None]
     if not parts:
-        return _blank(item, absence_entry)
+        return _blank(item)
     return ", ".join(parts)
 
 
-def _blank(item, absence_entry=False):
+def _blank(item):
     """Any medicine section, so that a new one does not print a dash, and
     the name or reaction of an allergy. Not the no-known-allergies answer
-    beside them, and not the reaction of a recorded "no known allergy"
-    (`absence_entry`): there is no allergy there to have one."""
+    beside them."""
     link_id = str(item.get("linkId"))
     if link_id == "allergies.item.allergen":
         return ALLERGY_NAME_NOT_SHOWN
-    if link_id == "allergies.item.reaction" and not absence_entry:
+    if link_id == "allergies.item.reaction":
         return ANSWER_NOT_SHOWN
     if link_id.startswith("medications"):
         if link_id.endswith(".item.name"):
