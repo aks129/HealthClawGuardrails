@@ -7,6 +7,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Care gaps: a diabetes entry marked as ruled out, or as entered in error, no
+  longer makes the A1c check apply (#1308).
 - `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
   through `medicationReference` now goes, with the stored Medication's codes
   in `medicationCodeableConcept` and our label. Before, every such order was

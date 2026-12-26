@@ -237,8 +237,18 @@ def _counts(resource, resource_type):
     return True
 
 
+#: A Condition that says the person does not have it, or that it was filed by
+#: mistake.
+_NOT_A_DIAGNOSIS = {"refuted", "entered-in-error"}
+
+
 def _has_diabetes(conditions):
+    """Whether a Condition on file says the person has diabetes. One with no
+    `verificationStatus`, or one we cannot read, still counts: many feeds send
+    none (#1308)."""
     for c in conditions or []:
+        if _NOT_A_DIAGNOSIS.intersection(codes(c.get("verificationStatus"))):
+            continue
         for code in _codes_of(c):
             if code in _DIABETES_SNOMED:
                 return True
