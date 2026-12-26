@@ -17,6 +17,7 @@ from flask import request, jsonify
 from r6.access import TenantSource, tenant_from_request
 from r6.models import R6Resource
 from r6.audit import record_audit_event
+from r6.medication_names import with_medication_names
 from r6.redaction import apply_redaction
 from r6 import voice as voices
 from r6.brief.engine import (
@@ -228,7 +229,8 @@ def register_brief_routes(blueprint, deps):
             voice = voices.PATIENT
 
         conditions = _resources_for(tenant_id, "Condition")
-        medication_requests = _resources_for(tenant_id, "MedicationRequest")
+        medication_requests = with_medication_names(
+            _resources_for(tenant_id, "MedicationRequest"), tenant_id)
         observations = _resources_for(tenant_id, "Observation")
         encounters = _resources_for(tenant_id, "Encounter")
 

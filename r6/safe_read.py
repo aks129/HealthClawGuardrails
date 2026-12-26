@@ -57,29 +57,35 @@ def subject_reference(res, field="subject"):
 _ID = RESOURCE_ID
 _VERSION = rf"(?:/_history/{_ID})?"
 #: Each is matched in full (`fullmatch`): nothing before, nothing after, not
-#: even a trailing newline. A relative reference is exactly Patient/<id>; an
-#: absolute one is a URL whose path ENDS in /Patient/<id>.
-_RELATIVE = re.compile(rf"Patient/({_ID}){_VERSION}")
-_ABSOLUTE = re.compile(rf"https?://[^/\s?#]+(?:/[^/\s?#]+)*/Patient/({_ID}){_VERSION}")
+#: even a trailing newline. A relative reference is exactly <Type>/<id>; an
+#: absolute one is a URL whose path ENDS in /<Type>/<id>.
+_RELATIVE = re.compile(rf"([A-Za-z]+)/({_ID}){_VERSION}")
+_ABSOLUTE = re.compile(
+    rf"https?://[^/\s?#]+(?:/[^/\s?#]+)*/([A-Za-z]+)/({_ID}){_VERSION}")
 _URN_UUID = re.compile(rf"urn:uuid:({_ID})")
 
 
 def referenced_patient_id(ref):
-    """The Patient id a reference names, or None.
+    """The Patient id a reference names, or None (`referenced_id`)."""
+    return referenced_id(ref, "Patient")
+
+
+def referenced_id(ref, resource_type):
+    """The id of the `resource_type` a reference names, or None.
 
     Three forms, because real feeds use all three and an exact string test
     against `Patient/<id>` silently dropped the other two (#867):
 
-      Patient/<id>                     relative, optionally /_history/<v>
-      https://host/.../Patient/<id>    absolute; the id decides, not the host
+      <Type>/<id>                      relative, optionally /_history/<v>
+      https://host/.../<Type>/<id>     absolute; the id decides, not the host
       urn:uuid:<id>                    a bundle-local id. The Fasten ingester
                                        and the upload path keep the upstream
                                        id as the row id and store no fullUrl,
                                        so it resolves against that id.
 
-    A `urn:uuid:` names no type, so it is a Patient only when the caller
-    compares it with a Patient's id. Every tenant's rows are already scoped
-    by tenant_id; the host of an absolute URL widens nothing.
+    A `urn:uuid:` names no type, so it is one only when the caller compares
+    it with the id of a row of that type. Every tenant's rows are already
+    scoped by tenant_id; the host of an absolute URL widens nothing.
     """
     if not isinstance(ref, str):
         return None
@@ -87,13 +93,15 @@ def referenced_patient_id(ref):
     # "https://h/a/../Patient/x"), and "." or ".." is no one's id.
     if "." in ref and any(seg in (".", "..") for seg in ref.split("/")):
         return None
-    m = (_RELATIVE.fullmatch(ref) or _ABSOLUTE.fullmatch(ref)
-         or _URN_UUID.fullmatch(ref))
+    m = _RELATIVE.fullmatch(ref) or _ABSOLUTE.fullmatch(ref)
+    if m and m.group(1) != resource_type:
+        return None
+    m = m or _URN_UUID.fullmatch(ref)
     # The split above cannot see a `urn:uuid:` form, which has no "/", so
     # "urn:uuid:.." resolved to the id "..". Refuse it on the captured id,
     # which covers every form.
-    pid = m.group(1) if m else None
-    return None if pid in (".", "..") else pid
+    rid = m.group(m.lastindex) if m else None
+    return None if rid in (".", "..") else rid
 
 
 #: Where a record names the patient it is about.
