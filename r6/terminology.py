@@ -32,7 +32,9 @@ evidence about coverage. Measured against a live MEDENT import on 2026-08-04:
 so the agent named one condition and called the other 25 unreadable. A
 121-entry hand-curated map cannot cover a real EHR export.
 
-So a MISS — and only a miss — may now consult `r6/terminology_resolver.py`,
+So a MISS is looked up in a file shipped with the app (`r6/code_names.py`:
+ICD-10-CM, RxNorm and CVX), which cannot time out and says the same in every
+worker. Only a code that neither knows may consult `r6/terminology_resolver.py`,
 which is opt-in per deployment, budgeted so it cannot slow a read, and returns
 None on every failure. Read its module docstring before changing it; the three
 properties it must not lose are written down there.
@@ -52,6 +54,7 @@ from __future__ import annotations
 import collections
 import re
 
+from r6 import code_names as _code_names
 from r6 import terminology_resolver as _resolver_mod
 from r6.curatr import CODE_SHAPES
 from r6.safe_read import coding_system
@@ -458,9 +461,9 @@ def canonical_system(system: str | None) -> str:
 def lookup(system: str | None, code: str | None) -> str | None:
     """The server's label for a code, or None if we don't know it.
 
-    Static table first, then the opt-in runtime resolver on a miss. None is
-    still a valid, useful answer: the caller says "a record is here I could
-    not read" rather than inventing a name.
+    Static table first, then the file shipped with the app, then the opt-in
+    runtime resolver. None is still a valid, useful answer: the caller says
+    "a record is here I could not read" rather than inventing a name.
 
     The resolver is reached through the MODULE attribute, not a bound import,
     so a test can replace `r6.terminology_resolver.resolve` by path and have
@@ -483,7 +486,7 @@ def lookup(system: str | None, code: str | None) -> str | None:
         return label
 
     try:
-        label = _resolver_mod.resolve(*key)
+        label = _code_names.name_of(*key) or _resolver_mod.resolve(*key)
     except Exception:  # noqa: BLE001 — a label is never worth failing a read
         label = None
     # An answer that reads as an absence or status statement is never a

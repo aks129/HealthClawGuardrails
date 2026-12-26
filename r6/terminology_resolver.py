@@ -1,4 +1,5 @@
-"""Runtime resolution for codes the static label table does not carry.
+"""Runtime resolution for codes that nothing shipped with the app names:
+neither the static label table nor the file behind ``r6/code_names.py``.
 
 Why this exists
 ---------------
@@ -17,7 +18,8 @@ translate. A hand-curated table of 121 labels cannot cover a real EHR export,
 and the honest "a record is here I could not read" fallback, applied to 25 of
 26 conditions, is not a product.
 
-So the miss path — and only the miss path — now consults the public
+The file of names came later (#1364) and answers most of those codes. The
+miss path — a code neither knows, and only that — consults the public
 terminology services ``r6/curatr.py`` already talks to. RxNorm is the one
 exception: it goes to ``r6/rxnav.py``, which sends only a well-formed code
 and names only an Active concept, by rule.
@@ -199,7 +201,7 @@ def resolve(system: str, code: str) -> str | None:
     """A label for this code from a terminology service, or None.
 
     None is always a valid answer and is what every failure returns. Callers
-    treat it exactly as they treated a static-table miss.
+    treat it exactly as a code nothing shipped with the app names.
     """
     if not enabled():
         return None
