@@ -412,14 +412,15 @@ def test_the_fallback_path_evaluates_the_patient_it_resolved(
 
     # A 50yo woman: the A1c rule is gated out (no diabetes Condition), and
     # colorectal is undecided because this check does not read stool-based
-    # tests (#425) — five decide.
+    # tests (#425) — five decide. PIN MOVED: cervical and mammography now
+    # decline too when no record of one is found, so three decide.
     #
     # PIN MOVED with #425, in the PR that moved it. The property this test
     # exists for is unchanged and is asserted below: the rules read the
     # record. What moved is that one rule now declines for a reason of OURS.
     summary = json.loads(_resp_param(body, "summary")["valueString"])
-    assert summary["indeterminate"] == 1
-    assert summary["due"] + summary["up_to_date"] == 5
+    assert summary["indeterminate"] == 3
+    assert summary["due"] + summary["up_to_date"] == 3
 
     consumer = json.loads(_resp_param(body, "consumerSummary")["valueString"])
     # PIN MOVED with #436, in the PR that moved it: 5 -> 6. The five decided
@@ -428,13 +429,15 @@ def test_the_fallback_path_evaluates_the_patient_it_resolved(
     # property this test exists for is untouched — the rules read the record.
     assert len(consumer["lines"]) == 6
     assert [line["status"] for line in consumer["lines"]].count(
-        "indeterminate") == 1
+        "indeterminate") == 3
 
     # The point of #389 half two, stated directly: nothing is undecided for
     # want of demographics, because the evaluator was handed the record. The
-    # one undecided screening names our coverage, never the person.
+    # undecided screenings name our coverage, never the person.
     assert consumer["unevaluated"] == "evidence-not-read"
-    assert consumer["unevaluated_titles"] == ["Colorectal cancer screening"]
+    assert consumer["unevaluated_titles"] == [
+        "Colorectal cancer screening", "Cervical cancer screening (Pap)",
+        "Breast cancer screening (mammogram)"]
     assert "limit on the check" in consumer["unevaluated_note"]
     assert "were not available" not in r.get_data(as_text=True)
     for demographic in ("date of birth", "sex was not recorded"):

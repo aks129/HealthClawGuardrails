@@ -172,16 +172,33 @@ def test_no_cadence_is_claimed_that_the_rule_does_not_have():
             f"months, which the rule does not use (it uses {sorted(allowed)})")
 
 
+def test_the_rules_that_say_due_are_the_ones_listed():
+    """MUTATION: drop `unread_evidence` from a rule, or leave a rule out of
+    the list -> red."""
+    text = REGISTER.read_text(encoding="utf-8")
+    bullet = text.split('- The rules that still say "due"')[1].split("Their")[0]
+    assert set(re.findall(r"`([^`]+)`", bullet)) == {
+        r["id"] for r in CARE_GAP_RULES if not r.get("unread_evidence")}
+
+
 def test_every_code_that_closes_a_gap_is_listed_against_its_own_rule():
     """The column a reviewer checks hardest: what actually counts as done.
 
     MUTATION: add a code to any rule's `satisfied_by` -> red for that rule.
+    MUTATION: add "Encounter" to `_REPORTS`, or drop "Observation" from it
+    -> red, so the page and the types a rule reads cannot part.
     """
     sections = _sections()
     for rule in CARE_GAP_RULES:
         section = sections[rule["id"]][1]
         satisfied = rule["satisfied_by"]
         assert satisfied["resource"] in section, rule["id"]
+        closes = next(ln for ln in section.splitlines()
+                      if ln.startswith("| What closes the gap"))
+        read = {satisfied["resource"], *satisfied.get("also_in", ())}
+        assert {kind for kind in ("Procedure", "DiagnosticReport",
+                                  "Observation", "Immunization", *read)
+                if f"`{kind}`" in closes} == read, rule["id"]
         for code in satisfied["codes"]:
             assert f"`{code}`" in section, (
                 f"{rule['id']}: code {code} closes this gap and its section "

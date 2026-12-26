@@ -453,6 +453,9 @@ def test_the_could_not_check_line_is_no_excuse_to_stop_naming_it():
          "birthDate": "1976-01-01"}, as_of="2026-07-01")
     consumer = build_consumer_summary(results)
     assert [line["rule_id"] for line in consumer["lines"]
-            if line["status"] == "indeterminate"] == ["colorectal-screening"]
+            if line["status"] == "indeterminate"] == [
+        "colorectal-screening", "cervical-screening", "mammography"]
     assert consumer["unevaluated"] == "evidence-not-read"
-    assert consumer["unevaluated_titles"] == ["Colorectal cancer screening"]
+    assert consumer["unevaluated_titles"] == [
+        "Colorectal cancer screening", "Cervical cancer screening (Pap)",
+        "Breast cancer screening (mammogram)"]

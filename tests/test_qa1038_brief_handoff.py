@@ -99,10 +99,10 @@ def test_history_and_status_z_codes_stay_on_the_problem_list():
 
 # --- 3. due first, then undecided, on the real evaluator --------------------
 
-def test_due_lines_come_before_the_undecided_one():
-    """The evaluator emits colorectal (indeterminate) between due lines.
+def test_due_lines_come_before_the_undecided_ones():
+    """The evaluator emits three undecided screenings between due lines.
     The brief lists every due line first. MUTATION: drop the sort in
-    build_care_gaps -> colorectal is third, not last."""
+    build_care_gaps -> the flu line is last, not third."""
     consumer = build_consumer_summary(evaluate_care_gaps(
         {"resourceType": "Patient", "id": "p", "birthDate": "1970-06-01",
          "gender": "female"}, as_of=_AS_OF))
@@ -111,11 +111,13 @@ def test_due_lines_come_before_the_undecided_one():
     section = build_care_gaps({"consumer": consumer})
     assert section.status == CARE_GAPS_UNAVAILABLE
     labels = [f.label for f in section.fields]
-    assert labels[-1] == "Colorectal cancer screening", labels
-    assert len(labels) == 6
-    assert section.fields[-1].value.startswith("We could not check whether")
+    assert labels[3:] == [
+        "Colorectal cancer screening", "Cervical cancer screening (Pap)",
+        "Breast cancer screening (mammogram)"], labels
+    assert all(f.value.startswith("We could not check whether")
+               for f in section.fields[3:])
     assert all(f.value.startswith("You may be due")
-               for f in section.fields[:-1])
+               for f in section.fields[:3])
 
 
 def _page(app, svc, monkeypatch, brief):  # noqa: F811

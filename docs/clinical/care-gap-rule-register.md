@@ -31,7 +31,9 @@ them.
   that this check cannot see. This is the column that decides whether "due" is
   a safe thing to tell someone.
 - **Status** — `released` (patients see a verdict), or
-  `indeterminate by design` (the rule deliberately declines to decide).
+  `indeterminate by design` (the rule deliberately declines to decide), or
+  `indeterminate by design when none is found` (it says "up to date" when a
+  record closes the gap and declines otherwise).
 
 Section [Applies to every rule](#applies-to-every-rule) carries the limits that
 are properties of the evaluator rather than of any one rule. **Read it before
@@ -136,10 +138,10 @@ telling them to raise it with their clinician (#425, #428, #436).
 | Population | **Female**, ages 21–65 |
 | Cadence | Every 36 months |
 | Source | `uspstf`. Guideline year: **not encoded** |
-| What closes the gap | `Procedure` with code `88175`, `88164` or `88142` |
-| What is NOT read | Which test was done. The 36-month interval is applied to any match, so cytology and co-testing are not distinguished, and hysterectomy history is not read at all |
+| What closes the gap | A `Procedure`, `DiagnosticReport` or `Observation` with code `88175`, `88164` or `88142`, or one of the LOINC codes in the NLM value set "Pap Test" (`vsac-pap`): `10524-7`, `18500-9`, `19762-4`, `19764-0`, `19765-7`, `19766-5`, `19774-9`, `33717-0`, `47527-7`, `47528-5` |
+| What is NOT read | **Pap results with no standard code (or any HPV test)**, so a test filed under a clinic's own code is not seen. A report dated only by `issued` or `effectivePeriod`. What the result showed: two of these codes record whether the sample was adequate (`19764-0`) and the general category of the finding (`19762-4`), so a Pap whose sample could not be read still closes the gap. Which test was done. The 36-month interval is applied to any match, so cytology and co-testing are not distinguished, and hysterectomy history is not read at all |
 | Related eCQM | CMS124 (related, not implemented) |
-| Status | released |
+| Status | **indeterminate by design when none is found** — awaiting clinician initial: reports and results now count, and the rule no longer says "due" |
 
 ---
 
@@ -150,10 +152,10 @@ telling them to raise it with their clinician (#425, #428, #436).
 | Population | **Female**, ages 40–74 |
 | Cadence | Every 24 months |
 | Source | `uspstf`. Guideline year: **not encoded** |
-| What closes the gap | `Procedure` with code `77067`, `77066` or `77065` |
-| What is NOT read | Personal or family history, prior abnormal results, or breast density — none of which the rule reads, so the interval does not shorten for anyone |
+| What closes the gap | A `Procedure`, `DiagnosticReport` or `Observation` with code `77067`, `77066` or `77065`, or one of these LOINC codes from the NLM value set "Mammography" (`vsac-mammography`): `24605-8`, `24606-6`, `26175-0`, `26176-8`, `26177-6`, `26346-7`, `26347-5`, `26348-3`, `36319-2`, `36625-2`, `36626-0`, `36627-8`, `37774-7`, `39152-4`, `39153-2`, `39154-0`, `42168-5`, `42169-3`, `42174-3`, `46339-8`, `46342-2`, `46350-5`, `46354-7`, `46355-4`, `46356-2`, `48475-8`, `48492-3`, `69150-1`, `69259-0`, `72137-3`, `72138-1`, `72139-9`, `72140-7`, `72141-5`, `72142-3`, `86462-9`, `86463-7`, `91517-3`, `91518-1`, `91519-9`, `91520-7`, `91521-5`, `91522-3`. A one-sided or diagnostic study counts, as the CPT codes already did |
+| What is NOT read | **mammogram reports with no standard code**, so one filed under a clinic's own code is not seen. A report dated only by `issued` or `effectivePeriod`. The value set's codes for part of a study (spot, magnified, limited, single or implant views, wire placement). What the report found. Personal or family history, prior abnormal results, or breast density — none of which the rule reads, so the interval does not shorten for anyone |
 | Related eCQM | CMS125 (related, not implemented) |
-| Status | released |
+| Status | **indeterminate by design when none is found** — awaiting clinician initial: reports and results now count, and the rule no longer says "due" |
 
 ---
 
@@ -183,6 +185,13 @@ what a verdict above means.
   code system is never compared, so an identical numeric code from a different
   system would match. Encoded as such; there is no allowlist of systems.
   `text` is never read as a code.
+- A result filed only under a clinic's **own local code** is invisible to
+  every rule here. `cervical-screening` and `mammography` decline to decide
+  because of it, and `colorectal-screening` already declines for the reason in
+  its own section.
+- The rules that still say "due" when nothing is found are `bp-screening`,
+  `lipid-screening`, `diabetes-a1c` and `flu-immunization`. Their wording says
+  the person may already have had it elsewhere.
 
 **Dates**
 
@@ -205,9 +214,13 @@ what a verdict above means.
 
 - An `Immunization` closes a gap only when its `status` is `completed`:
   `not-done` and `entered-in-error` never do (#880).
+- For `cervical-screening` and `mammography`, a `DiagnosticReport` or
+  `Observation` closes the gap only when its `status` is `final`, `amended`,
+  `corrected` or `appended` and it carries no `dataAbsentReason`. It proves
+  the test was done, never what it found.
 - The `status` of every other closing record is **never checked**. A
-  `Procedure` or `Observation` marked `entered-in-error` closes the gap. This
-  applies to the six rules other than `flu-immunization`.
+  `Procedure` marked `entered-in-error` closes the gap, and so does an
+  `Observation` for the blood pressure, cholesterol and A1c rules.
 - Soft-deleted records are excluded (#422).
 
 **Whose record it is** — **awaiting clinician initial** (changed in #880)
@@ -275,8 +288,9 @@ what a verdict above means.
 2. **`diabetes-a1c` is patient-visible and has never been clinically
    reviewed** (#389, PRD 5 §3).
 3. **Resource `status` is ignored on every closing record except an
-   `Immunization`**, so an `entered-in-error` result or procedure can report a
-   patient as up to date.
+   `Immunization`, and the reports and results that close
+   `cervical-screening` and `mammography`**. An `entered-in-error` procedure,
+   blood pressure, cholesterol or A1c can report a patient as up to date.
 4. **`diabetes-a1c` decides before it knows the patient's age.** The diagnosis
    gate precedes the age gate, so an unknown date of birth yields
    `not_applicable` rather than `indeterminate`. Neither caller reaches this
@@ -293,7 +307,9 @@ Signing this page means: *these rules, these populations, these cadences, and
 these disclosed limits are what I am willing to have shown to a patient.*
 
 A rule marked `indeterminate by design` is asserting nothing about the patient
-and is released on that basis.
+and is released on that basis. That does **not** cover a rule marked
+`indeterminate by design when none is found`: it still says "up to date" when
+a record closes the gap, and that needs an initial of its own.
 
 **Reviewing clinician**
 

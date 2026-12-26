@@ -1,7 +1,7 @@
 """Care-gaps engine — pure preventive-care evaluation (no Flask/DB).
 
 Given a patient's own record (Patient + Conditions/Observations/Immunizations/
-Procedures), evaluate a small set of adult preventive-care rules and report what
+Procedures/DiagnosticReports), evaluate a small set of adult preventive-care rules and report what
 appears due. This is decision support based on published guidelines — NOT a
 directive and NOT personalized medical advice.
 
@@ -35,6 +35,16 @@ REFERENCES = {
                "(https://www2a.cdc.gov/vaccines/iis/iisstandards/vaccines.asp"
                "?rpt=cvx). Seasonal influenza codes only. Used by the "
                "flu-immunization rule's `satisfied_by` codes.",
+    "vsac-mammography": "NLM value set 'Mammography', OID "
+                        "2.16.840.1.113883.3.464.1003.108.12.1018, version "
+                        "20210304 (http://cts.nlm.nih.gov/fhir/ValueSet/"
+                        "2.16.840.1.113883.3.464.1003.108.12.1018), used by "
+                        "CMS125. The `mammography` rule's LOINC codes.",
+    "vsac-pap": "NLM value set 'Pap Test', OID "
+                "2.16.840.1.113883.3.464.1003.108.12.1017, version 20170504 "
+                "(http://cts.nlm.nih.gov/fhir/ValueSet/"
+                "2.16.840.1.113883.3.464.1003.108.12.1017), used by CMS124. "
+                "The `cervical-screening` rule's LOINC codes.",
 }
 
 #: Seasonal influenza vaccine codes in the CDC CVX table (`cdc-cvx`), active
@@ -53,10 +63,36 @@ _FLU_CVX = frozenset({
     "205", "320", "333", "338",
 })
 
+#: Mammograms in the `vsac-mammography` value set: every screening study,
+#: diagnostic study and whole-breast set of views. Its other codes are part of
+#: a study, not one (a spot, magnified, limited or single view, a view after
+#: wire placement), and are left out: one of those alone reads as "ask".
+_MAMMOGRAM_LOINC = frozenset({
+    "24605-8", "24606-6", "26175-0", "26176-8", "26177-6", "26346-7",
+    "26347-5", "26348-3", "36319-2", "36625-2", "36626-0", "36627-8",
+    "37774-7", "39152-4", "39153-2", "39154-0", "42168-5", "42169-3",
+    "42174-3", "46339-8", "46342-2", "46350-5", "46354-7", "46355-4",
+    "46356-2", "48475-8", "48492-3", "69150-1", "69259-0", "72137-3",
+    "72138-1", "72139-9", "72140-7", "72141-5", "72142-3", "86462-9",
+    "86463-7", "91517-3", "91518-1", "91519-9", "91520-7", "91521-5",
+    "91522-3",
+})
+
+#: Every code in the `vsac-pap` value set.
+_PAP_LOINC = frozenset({
+    "10524-7", "18500-9", "19762-4", "19764-0", "19765-7", "19766-5",
+    "19774-9", "33717-0", "47527-7", "47528-5",
+})
+
+#: Where a screening test arrives besides a Procedure.
+_REPORTS = ("DiagnosticReport", "Observation")
+
 # Each rule:
 #   applies: {sex: "female"|"male"|None, min_age, max_age}  (age in years, at as_of)
 #   cadence_months: expected interval; satisfied if a matching resource falls within
-#   satisfied_by: {resource, systemless codes matched on code value}
+#   satisfied_by: {resource, systemless codes matched on code value}, and
+#     optionally also_in: other types read for the same codes, where a finished
+#     report proves the test was done and nothing about what it found
 #   source: key into REFERENCES
 #   related_ecqm: the RELATED CMS eCQM id, for reconciling with certified-measure
 #     stacks (e.g. CQL/ELM-to-SQL engines). "Related" — NOT a claim this rule
@@ -123,7 +159,14 @@ CARE_GAP_RULES = [
         "id": "cervical-screening", "title": "Cervical cancer screening (Pap)",
         "applies": {"sex": "female", "min_age": 21, "max_age": 65},
         "cadence_months": 36,
-        "satisfied_by": {"resource": "Procedure", "codes": {"88175", "88164", "88142"}},
+        "satisfied_by": {"resource": "Procedure", "also_in": _REPORTS,
+                         "codes": {"88175", "88164", "88142"} | _PAP_LOINC,
+                         "code_source": "vsac-pap"},
+        # Portals often file imaging and Pap reports under a local code, which
+        # nothing here can recognise, so none found is not evidence of none
+        # done. Mammography below declines for the same reason.
+        "unread_evidence": ("Pap results with no standard code "
+                            "(or any HPV test)"),
         "source": "uspstf",
         "related_ecqm": "CMS124",
     },
@@ -131,8 +174,11 @@ CARE_GAP_RULES = [
         "id": "mammography", "title": "Breast cancer screening (mammogram)",
         "applies": {"sex": "female", "min_age": 40, "max_age": 74},
         "cadence_months": 24,
-        "satisfied_by": {"resource": "Procedure",
-                         "codes": {"77067", "77066", "77065"}},
+        "satisfied_by": {"resource": "Procedure", "also_in": _REPORTS,
+                         "codes": {"77067", "77066", "77065"}
+                                  | _MAMMOGRAM_LOINC,
+                         "code_source": "vsac-mammography"},
+        "unread_evidence": "mammogram reports with no standard code",
         "source": "uspstf",
         "related_ecqm": "CMS125",
     },
@@ -237,6 +283,21 @@ def _counts(resource, resource_type):
     return True
 
 
+#: The statuses of a finished report. `registered`, `preliminary` and
+#: `cancelled` do not show that the test was done.
+_REPORT_DONE = frozenset({"final", "amended", "corrected", "appended"})
+
+
+def _reports_done(resources):
+    """The reports and results that show their test was done. One carrying a
+    `dataAbsentReason` ("not performed") does not. What a report found is
+    never read. One dated only by `issued` or `effectivePeriod` counts as
+    undated (`_DEFAULT_DATE_FIELDS`), so it closes nothing."""
+    return [r for r in resources
+            if string_field(r, "status") in _REPORT_DONE
+            and not r.get("dataAbsentReason")]
+
+
 def _has_diabetes(conditions):
     for c in conditions or []:
         for code in _codes_of(c):
@@ -298,13 +359,15 @@ def _cadence_desc(months):
 
 
 def evaluate_care_gaps(patient, conditions=None, observations=None,
-                       immunizations=None, procedures=None, as_of=None):
+                       immunizations=None, procedures=None, reports=None,
+                       as_of=None):
     """Return a list of per-rule results. `as_of` is 'YYYY-MM-DD' (defaults handled
     by the caller; the engine requires it to be deterministic/testable)."""
     by_resource = {
         "Observation": observations or [],
         "Procedure": procedures or [],
         "Immunization": immunizations or [],
+        "DiagnosticReport": reports or [],
     }
     gender = (patient or {}).get("gender")
     age = _age_years((patient or {}).get("birthDate"), as_of)
@@ -373,9 +436,12 @@ def evaluate_care_gaps(patient, conditions=None, observations=None,
         # is never None below: the age gate above returns for `age is None`,
         # and only a banded rule with no age has no cadence.
         satisfied = rule["satisfied_by"]
-        last = _most_recent(by_resource[satisfied["resource"]],
-                            satisfied["codes"], as_of_date, cadence_months,
-                            satisfied["resource"])
+        evidence = [(satisfied["resource"], by_resource[satisfied["resource"]])]
+        evidence += [(kind, _reports_done(by_resource[kind]))
+                     for kind in satisfied.get("also_in", ())]
+        last = max(filter(None, (
+            _most_recent(rows, satisfied["codes"], as_of_date, cadence_months,
+                         kind) for kind, rows in evidence)), default=None)
         if last is not None:
             results.append({**base, "applicable": True, "status": "up_to_date",
                             "last_done": last.isoformat(),

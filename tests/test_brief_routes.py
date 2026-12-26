@@ -171,8 +171,8 @@ def test_brief_shows_the_screenings_due_for_the_sample_patient(
     MUTATION: pass patient=None in r6/brief/routes.py::_care_gap_result -> red.
     """
     # The sample record, held at 41 whichever year the suite runs. Its fixed
-    # 1985 birthDate turns 45 in 2030, where colorectal screening goes
-    # undecided (#428) and the section would flip to unavailable.
+    # 1985 birthDate turns 45 in 2030, where colorectal screening joins the
+    # undecided ones (#428).
     resources = _built_in_resources()
     patient = next(r for r in resources if r["resourceType"] == "Patient")
     patient["birthDate"] = _birth_date_for_age(41)
@@ -182,14 +182,16 @@ def test_brief_shows_the_screenings_due_for_the_sample_patient(
     r = client.get(_URL, headers=tenant_headers)
     assert r.status_code == 200
     gaps = _section(r.get_json(), "care-gaps")
-    assert _sub(gaps, "status") == CARE_GAPS_OK, _sub(gaps, "reason")
-    assert _sub(gaps, "reason") is None
+    # Partial for a reason of ours: the sample holds no mammogram or Pap, and
+    # neither rule calls that due.
+    assert _sub(gaps, "cause") == "evidence-not-read", _sub(gaps, "reason")
 
     shown = {json.loads(f["valueString"])["sourceId"] for f in _fields(gaps)}
     # Lipid screening is not due: the sample records carry a recent
     # cholesterol panel (the dated lab series in r6/seed.py).
     assert shown == {"cervical-screening", "mammography", "flu-immunization"}
-    assert shown == _due_rule_ids_from_the_operation(client, tenant_headers)
+    assert _due_rule_ids_from_the_operation(client, tenant_headers) == {
+        "flu-immunization"}
 
     # The Patient row reaches the rules unredacted; nothing of it may reach
     # the brief. Name, address, phone and MRN are all on the seeded row.

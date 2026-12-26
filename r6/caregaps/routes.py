@@ -5,7 +5,7 @@ Registered on r6_blueprint (under /r6/fhir). Read-shaped: tenant-read-
 authenticated + AuditEvent (PHI-free detail). Evaluates preventive-care gaps
 for ?subject=Patient/<id>, or for the tenant's own Patient when no subject is
 supplied, against the tenant's stored Conditions, Observations, Immunizations,
-and Procedures. The `subjectResolution` parameter reports which of those
+Procedures, and DiagnosticReports. The `subjectResolution` parameter reports which of those
 happened, and names the failure when neither could.
 """
 import logging
@@ -293,7 +293,8 @@ def register_caregaps_routes(blueprint, deps):
                 patient, conditions=_for("Condition"),
                 observations=_for("Observation"),
                 immunizations=_for("Immunization"),
-                procedures=_for("Procedure"), as_of=as_of)
+                procedures=_for("Procedure"),
+                reports=_for("DiagnosticReport"), as_of=as_of)
 
         summary = build_caregaps_summary(results)
         # An explicit flag a client can branch on without knowing the reason
