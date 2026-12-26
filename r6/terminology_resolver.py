@@ -34,7 +34,8 @@ Three properties this must never lose
    request (``PER_REQUEST_MAX_LOOKUPS``) and by wall clock
    (``PER_REQUEST_BUDGET_SECONDS``); past either, misses stay misses and are
    resolved on a later request. A partially-labelled answer now beats a
-   complete one after a timeout.
+   complete one after a timeout. A service that fails is not asked again for
+   ``PAUSE_SECONDS``, for any system it serves.
 
 3. **It cannot leak PHI.** Only ``(system, code)`` is sent. No tenant, no
    patient, no agent id, no free text. A code's meaning is a property of the
@@ -91,6 +92,25 @@ RESOLVABLE_SYSTEMS = frozenset({
     "http://snomed.info/sct",
     "http://loinc.org",
 })
+
+# Which service r6/curatr.py and r6/rxnav.py ask for each system.
+_SERVICES = {
+    "http://hl7.org/fhir/sid/icd-10-cm": "NLM Clinical Tables",
+    "http://hl7.org/fhir/sid/icd-10": "NLM Clinical Tables",
+    "http://www.nlm.nih.gov/research/umls/rxnorm": "RxNav",
+    "http://snomed.info/sct": "tx.fhir.org",
+    "http://loinc.org": "tx.fhir.org",
+}
+
+# A failure is not an answer and is not cached, so without a pause every read
+# during an outage would wait for its timeout. The service is paused for
+# a minute. The code that failed waits longer, so that one code a service
+# never answers for cannot keep that service paused. About ten such codes
+# still could: each pauses it for one minute in ten. The cost: a good code
+# that is asked for when the service fails has no live name for ten minutes.
+PAUSE_SECONDS = 60.0
+CODE_PAUSE_SECONDS = 600.0
+_PAUSED_UNTIL: dict[str | tuple[str, str], float] = {}
 
 # (system, code) -> label, or None for a resolved miss. Negative entries are
 # cached too: an unknown code must not be re-queried on every message.
@@ -171,6 +191,10 @@ def _budget_take() -> bool:
     return True
 
 
+def _paused(what: str | tuple[str, str]) -> bool:
+    return time.monotonic() < _PAUSED_UNTIL.get(what, 0.0)
+
+
 def resolve(system: str, code: str) -> str | None:
     """A label for this code from a terminology service, or None.
 
@@ -183,9 +207,9 @@ def resolve(system: str, code: str) -> str | None:
         return None
     if system not in RESOLVABLE_SYSTEMS:
         return None
-    # An RxNorm code that is not shaped like one is never sent, never spends
-    # the budget and is never kept: free text arrives in code slots.
-    if system == _RXNORM and not _rxnav_mod.is_rxcui(code):
+    # What is not shaped like a code is never sent, never spends the budget
+    # and is never kept: free text arrives in code slots.
+    if not _curatr_mod.fits_system(system, code):
         return None
 
     key = (system, code)
@@ -193,10 +217,11 @@ def resolve(system: str, code: str) -> str | None:
         if key in _CACHE:
             return _CACHE[key]
 
-    if not _budget_allows():
+    if _paused(_SERVICES[system]) or _paused(key) or not _budget_allows():
         # Not cached as a miss: the code is unresolved because we ran out of
-        # room, not because the terminology server said no. Caching it here
-        # would make one slow request poison the label forever.
+        # room, or the service or this code is paused, not because the
+        # terminology server said no. Caching it here would make one slow
+        # request poison the label forever.
         return None
 
     _budget_spend()
@@ -211,14 +236,27 @@ def resolve(system: str, code: str) -> str | None:
             label = concept.label if concept is not None else None
         else:
             result = _engine()._lookup_code(system, code)
-            if isinstance(result, dict) and result.get("valid"):
+            if not isinstance(result, dict) or "valid" not in result:
+                # curatr's None: a timeout or an error, not "no such code".
+                raise _rxnav_mod.Unavailable
+            if result["valid"]:
                 display = result.get("display")
                 if isinstance(display, str) and display.strip():
                     label = display.strip()[:512]
-    except Exception:  # noqa: BLE001 — a label is never worth failing a read
-        # The system only: a code slot can hold free text.
-        logger.debug("terminology lookup failed (system %s)",
-                     system, exc_info=True)
+    except _rxnav_mod.NoRoom:
+        return None     # our budget ended, not the service: no pause
+    except Exception as exc:  # noqa: BLE001 — never worth failing a read
+        # Not the code, which stays out of the logs, nor a traceback: the
+        # error can quote the URL. Each failed request logs one line.
+        logger.info("terminology lookup failed (system %s, %s); %s is "
+                    "paused for %d seconds", system, type(exc).__name__,
+                    _SERVICES[system], int(PAUSE_SECONDS))
+        now = time.monotonic()
+        with _CACHE_LOCK:
+            for what in [w for w, t in _PAUSED_UNTIL.items() if t <= now]:
+                del _PAUSED_UNTIL[what]
+            _PAUSED_UNTIL[_SERVICES[system]] = now + PAUSE_SECONDS
+            _PAUSED_UNTIL[key] = now + CODE_PAUSE_SECONDS
         return None
 
     with _CACHE_LOCK:
@@ -235,3 +273,4 @@ def reset_cache() -> None:
     """Drop the process cache. For tests and for a deliberate refresh."""
     with _CACHE_LOCK:
         _CACHE.clear()
+        _PAUSED_UNTIL.clear()
