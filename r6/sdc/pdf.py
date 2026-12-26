@@ -18,6 +18,15 @@ is a draft — not a medical record.
 import html as _html
 import io
 
+#: Words where a dash would read as "none on record" (#1393). The stored
+#: answers leave the same items without an answer.
+DOSE_NOT_SHOWN = "We could not show this. Please ask the patient."
+NAME_NOT_SHOWN = ("There is a medicine here, but we could not show its name. "
+                  "Please ask the patient.")
+NONE_MARKED_CURRENT = (
+    "No medicine is marked as current on this form. This does not mean that "
+    "the patient takes none. Please ask the patient.")
+
 _BLANK = "—"  # em dash — unanswered marker
 
 
@@ -132,6 +141,9 @@ def _render_item(item, q_index, styles, level, occurrence):
     if _is_group(item):
         heading_style = _heading_style(styles, level)
         elems = [Spacer(1, 0.12 * inch), Paragraph(_html.escape(label), heading_style)]
+        if item.get("linkId") == "medications" and not item.get("item"):
+            elems.append(Paragraph(_html.escape(NONE_MARKED_CURRENT),
+                                   styles["Normal"]))
         elems.extend(_render_items(item.get("item") or [], q_index, styles, level + 1))
         return elems
 
@@ -149,16 +161,28 @@ def _format_answer(item):
     """Format a leaf QR item's answer[] into display text.
 
     Unanswered leaves (no `answer` key, or an empty one) render as the blank
-    marker — they must never be silently dropped or mistaken for a default
-    value (see r6/sdc/intake.py on `allergies.no-known-allergies`).
+    marker, or as words for a medicine's name or dose — they must never be
+    silently dropped or mistaken for a default value (see r6/sdc/intake.py on
+    `allergies.no-known-allergies`).
     """
     answers = item.get("answer") or []
     if not answers:
-        return _BLANK
+        return _blank(item)
     parts = [p for p in (_format_value(a) for a in answers) if p is not None]
     if not parts:
-        return _BLANK
+        return _blank(item)
     return ", ".join(parts)
+
+
+def _blank(item):
+    """Any medicine section, so that a new one does not print a dash."""
+    link_id = str(item.get("linkId"))
+    if link_id.startswith("medications"):
+        if link_id.endswith(".item.name"):
+            return NAME_NOT_SHOWN
+        if link_id.endswith(".item.dose"):
+            return DOSE_NOT_SHOWN
+    return _BLANK
 
 
 def _format_value(answer):

@@ -92,7 +92,7 @@ Check "I have no known allergies" if that is true for you, to continue.
                data-row-index="{{ loop.index0 }}">
             <div class="me-3">
               <div class="fw-bold">{{ med.name }}</div>
-              {% if med.dose %}<div class="text-muted small">{{ med.dose }}</div>{% endif %}
+              <div class="text-muted small">{% if med.dose %}{{ med.dose }}{% else %}Dose not shown. The form asks the clinic to check it.{% endif %}</div>
               <div class="text-muted small">{% if voice == 'sample' %}from the sample records{% else %}from your records{% endif %}</div>
             </div>
             <div class="btn-group" role="group" aria-label="Still taking {{ med.name }}?">

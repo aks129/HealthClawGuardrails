@@ -7,6 +7,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: the PDF no longer prints a dash for a medicine's dose or for a
+  medicine we cannot name, which read as "none on record". It says in words
+  that we could not show it and to ask the patient, and so does an empty list
+  of current medicines (#1393).
 - `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
   through `medicationReference` now goes, with the stored Medication's codes
   in `medicationCodeableConcept` and our label. Before, every such order was
