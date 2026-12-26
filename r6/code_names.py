@@ -8,7 +8,8 @@ how current the names are. It holds no SNOMED CT and no LOINC.
 
 A missing or damaged file is never worth failing a read: codes are then named
 as they were before there was a file (r6/terminology.py), and it is logged
-once.
+once. The review page of a form then has only our own table, since it never
+asks the live service (tests/actions/test_review_fixed_names.py).
 """
 
 from __future__ import annotations
