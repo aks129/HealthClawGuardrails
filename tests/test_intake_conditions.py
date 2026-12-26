@@ -6,14 +6,19 @@ every row, most of them reading only "Condition". Synthetic records only.
 """
 
 import json
+import re
 
 import pytest
 
 from models import db
 from r6.models import R6Resource
 from r6.redaction import apply_redaction
-from r6.sdc.populate import one_row_per_condition
-from tests.approval_helpers import propose_headers
+from r6.sdc.populate import (
+    POPULATED_ROW_SOURCE_URL,
+    _condition_codes,
+    one_row_per_condition,
+)
+from tests.approval_helpers import approval_headers, propose_headers
 
 _ICD10 = "http://hl7.org/fhir/sid/icd-10-cm"
 _SNOMED = "http://snomed.info/sct"
@@ -35,7 +40,7 @@ def _condition(cid, *codes, **extra):
 
 def _rows(*conditions):
     out = one_row_per_condition([apply_redaction(c) for c in conditions])
-    assert _CANARY not in json.dumps(out)
+    assert _CANARY not in str(out)
     return [(r.get("id"), (r.get("code") or {}).get("text")) for r in out]
 
 
@@ -52,6 +57,23 @@ def test_entries_merge_only_when_every_code_matches(other):
     assert len(_rows(_condition("a", "I10"), _condition("b", *other))) == 2
 
 
+@pytest.mark.extension
+@pytest.mark.parametrize("a,b", [
+    (("I10",), ("I10",)), (("I10",), ("E11.9",)), (("I10",), (" I10 ",)),
+    (("I10", (_SNOMED, "38341003")), ((_SNOMED, "38341003"), "I10")),
+    (("I10",), ("I10", (_SNOMED, "38341003"))),
+    (("I10",), ("I10", ("", "x"))), (((_NULL, "UNK"),), ((_NULL, "UNK"),))])
+def test_the_form_never_merges_what_the_brief_keeps_apart(a, b):
+    """The two rules live apart until #1301 lands; the form's may only be
+    the stricter one."""
+    from r6.brief.engine import _identity
+    a, b = _condition("a", *a), _condition("b", *b)
+    if _condition_codes(a) and _condition_codes(a) == _condition_codes(b):
+        assert _identity(a) == _identity(b) is not None
+    else:
+        assert len(one_row_per_condition([a, b])) == 2
+
+
 def test_a_screening_visit_is_not_a_condition():
     """MUTATION: drop the is_encounter_concept test -> red."""
     assert _rows(_condition("a", "Z12.11"), _condition("b", "I10")) == [
@@ -60,24 +82,25 @@ def test_a_screening_visit_is_not_a_condition():
 
 
 def test_those_without_a_name_are_one_last_row_with_the_count():
-    """MUTATION: keep the first record's id on the row -> red."""
     assert _rows(_condition("a", "Q99.98"), _condition("a2", "Q99.98"),
                  _condition("b", "Q99.97"), _condition("c", "I10")) == [
-        ("c", _HTN), (None, "2 conditions on record, names not shown")]
+        ("c", _HTN), ("a", "2 conditions on record, names not shown")]
 
 
-def test_one_without_a_name_keeps_its_source():
+def test_one_without_a_name_is_counted_too():
     assert _rows(_condition("a", "Q99.98")) == [
         ("a", "1 condition on record, name not shown")]
 
 
 def test_entries_that_say_only_that_a_code_is_missing_are_each_counted():
+    """MUTATION: drop the _NO_CODE_SYSTEMS test -> red."""
     assert _rows(_condition("a", (_NULL, "UNK")), _condition("b", (_NULL, "UNK")),
                  _condition("c")) == [
-        (None, "3 conditions on record, names not shown")]
+        ("a", "3 conditions on record, names not shown")]
 
 
 def test_what_the_form_leaves_out_is_not_counted():
+    """MUTATION: drop the _condition_included test -> red."""
     old = _condition("a", "Q99.98",
                      clinicalStatus={"coding": [{"code": "resolved"}]})
     others = [{"resourceType": "Observation", "id": "o"},
@@ -95,7 +118,9 @@ def test_one_with_no_readable_code_is_counted(code):
 
 def test_the_review_page_lists_each_once_and_records_the_same(
         app, client, tenant_id, tenant_headers, auth_headers):
-    """MUTATION: pass content.resources as they are in _draft_qr -> red."""
+    """MUTATION: pass content.resources as they are in _draft_qr -> red.
+    MUTATION: do so for the submit only -> red.
+    MUTATION: cite only the first record on the count row -> red."""
     rows = [{"resourceType": "Patient", "id": "p1", "birthDate": "1970-01-01"},
             *[_condition(f"c{n}", "I10") for n in range(5)],
             _condition("s", "Z12.11"),
@@ -119,3 +144,22 @@ def test_the_review_page_lists_each_once_and_records_the_same(
     assert page.count(_HTN) == 1
     assert page.count("2 conditions on record, names not shown") == 1
     assert 'name="condition-1"' in page and 'name="condition-2"' not in page
+
+    digest = re.search(r'name="draft_digest" value="([^"]*)"', page)
+    answer = client.post(
+        f"/r6/actions/{action_id}/review",
+        json={"nka": True, "condition-0": "confirm", "condition-1": "confirm",
+              "draft_digest": digest.group(1) if digest else ""},
+        headers=approval_headers(app, auth_headers, action_id))
+    assert answer.status_code == 200, answer.get_data(as_text=True)
+    with app.app_context():
+        stored = json.loads(R6Resource.query.filter_by(
+            resource_type="QuestionnaireResponse").one().resource_json)
+    [group] = [g for g in stored["item"] if g["linkId"] == "conditions"]
+    assert [(row["item"][0]["answer"][0]["valueString"],
+             [e["valueReference"]["reference"] for e in row["extension"]
+              if e["url"] == POPULATED_ROW_SOURCE_URL])
+            for row in group["item"]] == [
+        (_HTN, ["Condition/c0"]),
+        ("2 conditions on record, names not shown",
+         ["Condition/u1", "Condition/u2"])]

@@ -184,9 +184,10 @@ _NO_CODE_SYSTEMS = ("/v3-NullFlavor", "/data-absent-reason")
 
 def _condition_codes(resource):
     """Every (system, code) of a Condition as one set, or None when none of
-    them says what it is. One we cannot read stays in the set as it is, so
-    it keeps two entries apart instead of making them look alike."""
-    codings = [(canonical_system(c.get("system")), str(c.get("code") or ""))
+    them says what it is. One we cannot read stays in the set, so it usually
+    keeps two entries apart."""
+    codings = [(canonical_system(c.get("system")),
+                str(c.get("code") or "").strip())
                for c in map(as_dict, as_list(
                    as_dict(resource.get("code")).get("coding")))]
     if any(system and code and not system.endswith(_NO_CODE_SYSTEMS)
@@ -195,17 +196,30 @@ def _condition_codes(resource):
     return None
 
 
+#: The records a count row stands for. Not a string, so no stored record can
+#: carry it.
+_STANDS_FOR = object()
+
+
 def one_row_per_condition(resources):
     """`resources` with the Conditions a form should list once each (#1364).
 
     A portal files one problem again at every visit, so a form listed it up
     to five times. Two entries are one condition only when ALL their codes
-    match, the brief's rule (#1038): when in doubt both are listed. An entry
-    coded only as an examination or a screening is not a condition and is
-    left out. Those we cannot name become one last row that says how many,
-    so the person and the clinic know that they are on record. Conditions
-    the form leaves out anyway, and other resources, pass through.
-    `resources` must be redacted: only then is a name the server's own.
+    match. That is stricter than the brief's rule (`_identity` in
+    r6/brief/engine.py), which leaves out a coding it cannot read: a form
+    goes to a clinic, so in doubt it lists both. Clinical status does not
+    count here, because the form shows only the name.
+
+    An entry coded only as an examination or a screening is not a condition
+    and is left out. Those we cannot name become one last row that says how
+    many, so the person and the clinic know that they are on record; it
+    cites each of them. Conditions the form leaves out anyway, and other
+    resources, pass through.
+
+    `resources` must be redacted, since only then is a name the server's
+    own, and must hold one patient's Conditions: entries are compared and
+    counted without looking at whose they are.
     """
     out, seen, unnamed = [], set(), []
     for resource in resources:
@@ -220,14 +234,10 @@ def one_row_per_condition(resources):
         seen.add(coded)
         (out if _condition_name(resource) else unnamed).append(resource)
     if unnamed:
-        one = len(unnamed) == 1
-        row = dict(unnamed[0], code={"text": (
-            "1 condition on record, name not shown" if one else
-            f"{len(unnamed)} conditions on record, names not shown")})
-        if not one:
-            # It stands for several records, so it points at none of them.
-            row.pop("id", None)
-        out.append(row)
+        text = ("1 condition on record, name not shown" if len(unnamed) == 1
+                else f"{len(unnamed)} conditions on record, names not shown")
+        out.append({**unnamed[0], "code": {"text": text},
+                    _STANDS_FOR: unnamed})
     return out
 
 
@@ -449,8 +459,9 @@ def _populate_list_group(item, resource_type, subject, context, observations,
 #: (_index_answers reads answers). The review page carries rows verbatim
 #: into the reviewed response, so it survives to whatever extracts it: a
 #: marked row IS a stored resource and is never written again as a new one;
-#: only an unsourced row is new. A row from a resource without an id
-#: carries no marker. The marker is caller-visible and forgeable, which is
+#: only an unsourced row is new. A row that counts several resources
+#: (one_row_per_condition) carries one marker for each. A row from a resource
+#: without an id carries no marker. The marker is caller-visible and forgeable, which is
 #: harmless while nothing writes from it (#679 commits nothing); a future
 #: PUT must check the reference exists, in this tenant, for this subject.
 POPULATED_ROW_SOURCE_URL = (
@@ -458,12 +469,13 @@ POPULATED_ROW_SOURCE_URL = (
 
 
 def _row_with_source(row, resource_type, resource):
-    rid = resource.get("id")
-    if isinstance(rid, str) and rid:
-        row["extension"] = [{
-            "url": POPULATED_ROW_SOURCE_URL,
-            "valueReference": {"reference": "%s/%s" % (resource_type, rid)},
-        }]
+    rids = [r.get("id") for r in resource.get(_STANDS_FOR, [resource])]
+    markers = [{
+        "url": POPULATED_ROW_SOURCE_URL,
+        "valueReference": {"reference": "%s/%s" % (resource_type, rid)},
+    } for rid in rids if isinstance(rid, str) and rid]
+    if markers:
+        row["extension"] = markers
     return row
 
 
