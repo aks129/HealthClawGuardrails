@@ -24,10 +24,14 @@ from r6.sdc.populate import MEDICINES_LEFT_OFF_URL
 
 #: Under the medicine list, for the clinic, when some orders are not in it.
 #: Fixed words and no names: the person saw the names on the review page.
+#: "Not asked about them" keeps these apart from a medicine the person says
+#: they stopped, which is printed right after (test_intake_no_longer_taken.py::
+#: test_one_the_person_stopped_is_not_called_an_order_not_to_use).
 MEDICINES_LEFT_OFF = (
-    "Some medicines on record are not in this list. Each is one of these: an "
-    "order not to use the medicine, a suggestion, a plan or report we cannot "
-    "confirm, or an order we could not read. Please ask the patient which "
+    "Some medicine entries on record were left off this list, and the patient "
+    "was not asked about them. Each is one of these: an order not to use the "
+    "medicine, a suggestion, a plan or report we cannot confirm, or an order "
+    "we could not read. Please ask the patient which "
     "medicines they take and which they were told not to take.")
 
 _BLANK = "—"  # em dash — unanswered marker
