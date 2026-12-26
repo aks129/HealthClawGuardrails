@@ -207,14 +207,17 @@ def test_a_code_another_worker_stored_first_is_no_failure(
     """MUTATION: drop the IntegrityError branch in _finish -> red."""
     from sqlalchemy.exc import IntegrityError
 
+    saves = []
+
     def _taken(*_a):
+        saves.append(1)
         raise IntegrityError("", {}, Exception())
 
     monkeypatch.setattr(terminology_labels, "_save", _taken)
     terminology_labels.later((ICD10, "L40.9"), "Name")
     with caplog.at_level("WARNING"):
         terminology_labels.drain()
-    assert caplog.records == []
+    assert caplog.records == [] and len(saves) == 1
 
 
 def test_a_fault_of_ours_in_the_thread_is_not_taken_for_an_outage(
@@ -232,8 +235,11 @@ def test_a_fault_of_ours_in_the_thread_is_not_taken_for_an_outage(
     (ICD10, _CANARY), (terminology.LOINC, _CANARY), (terminology.LOINC, "718"),
     (terminology.SNOMED, "12"), (terminology.RXNORM, "x")])
 def test_what_is_not_shaped_like_a_code_is_never_sent(
-        app, service, system, code):
+        app, service, monkeypatch, system, code):
     """MUTATION: drop the well_formed check in resolve -> red."""
+    # RxNorm goes to rxnav, not through the stand-in service.
+    monkeypatch.setattr(rxnav, "fetch", lambda code, **_k:
+                        service.calls.append(code))
     with app.test_request_context("/"):
         assert terminology_resolver.resolve(system, code) is None
     assert service.calls == [] and terminology_resolver._PAUSED_UNTIL == {}

@@ -35,7 +35,7 @@ Three properties this must never lose
    (``PER_REQUEST_BUDGET_SECONDS``); past either, misses stay misses and are
    resolved on a later request. A partially-labelled answer now beats a
    complete one after a timeout. The clock is read before each request, so
-   the ceiling is the budget plus one timeout (5s at most). The intake
+   the ceiling is the budget plus one timeout (about 5s). The intake
    review is the one exception (``settle_names``): 4s plus one timeout, for
    the page and again for the submit. Reading the stored names, at most
    once in 30 seconds in a process, is outside these limits.
@@ -67,8 +67,9 @@ connection, and also resolves the codes a read had no budget for.
 
 The thread changes what a service can observe. It asks for one imported
 record's new codes together, and up to three times for a code the service did
-not answer for. A code that was answered is asked for once per deployment,
-where before it was once per process.
+not answer for. A code it named is asked for once per deployment, where before
+it was once per process. "No name" is not stored, so that code is still asked
+for once per process.
 """
 
 from __future__ import annotations

@@ -48,7 +48,8 @@ class TerminologyLabel(db.Model):
 
 
 #: The shape of a code in each system. Free text arrives in code slots, so
-#: only a well-formed code is ever sent, queued or stored.
+#: only a well-formed code is ever sent, queued or stored. That leaves out a
+#: real code in the wrong case, such as "l40.9".
 _ICD10 = re.compile(r"[A-Z][0-9][0-9A-Z](?:\.?[0-9A-Z]{1,4})?")
 _SHAPES = {
     "http://hl7.org/fhir/sid/icd-10-cm": _ICD10,
