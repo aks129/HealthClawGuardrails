@@ -63,19 +63,31 @@ def test_entries_merge_only_when_every_code_matches(other):
     (("I10", (_SNOMED, "38341003")), ((_SNOMED, "38341003"), "I10")),
     (("I10",), ("I10", (_SNOMED, "38341003"))),
     (("I10", (_ICD10, 0)), ("I10", (_ICD10, None))),
-    (("I10",), ("I10", ("", "x"))), (((_NULL, "UNK"),), ((_NULL, "UNK"),))])
+    (("I10",), ("I10", ("", "x"))), (((_NULL, "UNK"),), ((_NULL, "UNK"),)),
+    (((_ICD10, True),), ((_ICD10, True),)), (((_ICD10, {}),), ((_ICD10, {}),))])
 def test_the_form_never_merges_codes_the_brief_keeps_apart(a, b):
     """The two rules live apart until #1301 lands. On codes the form's may
     only be the stricter one. Drop this, and the private import, when they
     are one.
     MUTATION: have the brief's _codings stop trimming codes -> red.
-    MUTATION: have _condition_codes keep only the first code -> red."""
+    MUTATION: have _condition_codes keep only the first code -> red.
+    MUTATION: drop `readable` in _condition_codes -> red."""
     from r6.brief.engine import _identity
     a, b = _condition("a", *a), _condition("b", *b)
     if _condition_codes(a) and _condition_codes(a) == _condition_codes(b):
         assert _identity(a) == _identity(b) is not None
     else:
+        # Not redacted, so each has its text as a name and is its own row.
         assert len(one_row_per_condition([a, b])) == 2
+
+
+def test_which_entry_stands_for_a_merge_does_not_depend_on_the_order():
+    """The two orders of the codes give two names.
+    MUTATION: do not sort in one_row_per_condition -> red."""
+    a = _condition("a", "I10", (_SNOMED, "38341003"))
+    b = _condition("b", (_SNOMED, "38341003"), "I10")
+    assert _rows(a, b) == _rows(b, a) == [("a", _HTN)]
+    assert _rows(b) != [("b", _HTN)]
 
 
 def test_spaces_around_a_code_do_not_make_a_second_row():
@@ -86,7 +98,10 @@ def test_spaces_around_a_code_do_not_make_a_second_row():
 
 @pytest.mark.extension
 def test_clinical_status_parts_entries_in_the_brief_and_not_on_the_form():
-    """The form shows only the name, so two rows would read the same."""
+    """The form shows only the name, so two rows would read the same. Drop
+    this too when #1301 lands.
+    MUTATION: compare clinical status in one_row_per_condition -> red.
+    MUTATION: drop status from the key in _first_of_each -> red."""
     from r6.brief.engine import _first_of_each
     a, b = _condition("a", "I10"), _condition(
         "b", "I10", clinicalStatus={"coding": [{"code": "recurrence"}]})

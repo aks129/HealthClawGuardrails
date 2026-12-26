@@ -186,14 +186,16 @@ def _condition_codes(resource):
     """Every (system, code) of a Condition as one set, or None when none of
     them says what it is. One we cannot read stays in the set, so it usually
     keeps two entries apart."""
-    codings = [(canonical_system(c.get("system")),
-                "" if c.get("code") is None else str(c["code"]).strip())
-               for c in map(as_dict, as_list(
-                   as_dict(resource.get("code")).get("coding")))]
-    if any(system and code and not system.endswith(_NO_CODE_SYSTEMS)
-           for system, code in codings):
-        return frozenset(codings)
-    return None
+    codings, says_what = set(), False
+    for c in map(as_dict, as_list(as_dict(resource.get("code")).get("coding"))):
+        system, code = canonical_system(c.get("system")), c.get("code")
+        readable = isinstance(code, (str, int)) and not isinstance(code, bool)
+        code = "" if code is None else str(code).strip()
+        codings.add((system, code))
+        if readable and system and code \
+                and not system.endswith(_NO_CODE_SYSTEMS):
+            says_what = True
+    return frozenset(codings) if says_what else None
 
 
 #: The records a count row stands for. Not a string, so no stored record can
@@ -218,12 +220,17 @@ def one_row_per_condition(resources):
     cites each of them. Conditions the form leaves out anyway, and other
     resources, pass through.
 
+    Conditions are taken by id. Which entry stands for a merge, and so its
+    name, must not depend on the order of the read: the page and the submit
+    each read again.
+
     `resources` must be redacted, since only then is a name the server's
     own, and must hold one patient's Conditions: entries are compared and
     counted without looking at whose they are.
     """
     out, seen, unnamed = [], set(), []
-    for resource in resources:
+    for resource in sorted(resources, key=lambda r: (
+            str(r.get("id")) if r.get("resourceType") == "Condition" else "")):
         if resource.get("resourceType") != "Condition" \
                 or not _condition_included(resource):
             out.append(resource)
@@ -415,8 +422,9 @@ def _populate_list_group(item, resource_type, subject, context, observations,
     repeating group, never a default answer for a sibling item (see module
     docstring's safety invariant).
 
-    ROW COUNT EQUALS RECORD COUNT, always. A repeat is emitted for every
-    matching resource even when not one of its leaves resolves — an
+    ROW COUNT EQUALS RECORD COUNT, always, for the records given; the intake
+    review merges Conditions first (`one_row_per_condition`). A repeat is
+    emitted for every matching resource even when not one of its leaves resolves — an
     unlabelled allergen is a row with no answer and an issue, never a
     dropped row. A patient with three allergies seeing two is a false
     negative on an allergy list, and an allergy section that renders empty
