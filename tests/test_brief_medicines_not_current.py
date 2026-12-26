@@ -14,7 +14,7 @@ from r6.brief.engine import (
     build_medications,
 )
 from r6.models import R6Resource, db
-from r6.voice import SAMPLE
+from r6.voice import PATIENT, SAMPLE
 
 pytestmark = pytest.mark.extension
 
@@ -33,9 +33,9 @@ NOT_STATED = "This record doesn't say if this is a current medicine."
 CURRENT = ('Metformin 500 mg', DOSE_NOT_LISTED)
 #: fields of the order -> its name and its sentence
 APART = [
-    ({'doNotPerform': True}, 'Do not take: Penicillin', NOT_TO_USE),
+    ({'doNotPerform': True}, 'Order not to use: Penicillin', NOT_TO_USE),
     ({'doNotPerform': True, 'intent': 'plan', 'reportedBoolean': True},
-     'Do not take: Penicillin', NOT_TO_USE),
+     'Order not to use: Penicillin', NOT_TO_USE),
     ({'doNotPerform': 'yes'}, "We can't tell: Penicillin",
      "We couldn't read whether this is an order to use the medicine or an "
      'order not to use it. Check with a pharmacist or doctor.'),
@@ -75,7 +75,7 @@ def test_an_order_not_to_use_comes_before_the_other_notes():
         _order(intent='plan'), _order(intent='proposal'),
         _order(doNotPerform=True))]
     assert [label.split(':')[0] for label in labels] == [
-        'Do not take', 'Only planned', 'Planned or reported']
+        'Order not to use', 'Only planned', 'Planned or reported']
 
 
 @pytest.mark.parametrize('fields', [
@@ -141,7 +141,34 @@ def test_a_medicine_we_cannot_read_keeps_its_row(field, odd):
     order[field] = odd
     assert _rows(order) == [(MEDICINE_UNNAMED, DOSE_NOT_LISTED)]
     assert _rows(dict(order, doNotPerform=True)) == [
-        ("Do not take: a medicine we can't name", NOT_TO_USE)]
+        ("Order not to use: a medicine we can't name", NOT_TO_USE)]
+
+
+DISAGREE = (' The records disagree: this medicine is listed, and there is also '
+            'an order not to use it. The strength may differ.')
+ASK = ' Ask a pharmacist or doctor before you take it or stop it.'
+
+
+@pytest.mark.parametrize('voice,ask', [(PATIENT, ASK), (SAMPLE, '')])
+@pytest.mark.parametrize('code,name', [
+    ('29046', 'Lisinopril'), ('314076', 'Lisinopril 10 mg')])
+def test_both_orders_say_that_the_records_disagree(code, name, voice, ask):
+    """One brings the other with it, and a page may show names alone.
+    MUTATION: leave it out of the name or of the sentence -> red.
+    MUTATION: keep the advice on sample records -> red."""
+    against = ('Order not to use: Lisinopril (records disagree)',
+               'There is an order on record not to use this.'
+               + ('' if voice == SAMPLE else CHECK) + DISAGREE + ask)
+    assert _rows(_order('29046', doNotPerform=True), _order(code),
+                 _order('861007'), voice=voice) == [
+        (name + ' (records disagree)', DOSE_NOT_LISTED + DISAGREE + ask),
+        CURRENT, against]
+
+
+def test_an_order_on_hold_is_not_shown_so_nothing_disagrees():
+    """MUTATION: compare with paused orders too -> red."""
+    assert _rows(_order(status='on-hold'), _order(doNotPerform=True)) == [
+        ('Order not to use: Penicillin', NOT_TO_USE)]
 
 
 def test_the_sample_sentences_ask_nothing_of_the_reader():
@@ -164,7 +191,7 @@ def test_the_brief_opens_and_never_calls_one_current(
     stopped the whole brief. MUTATION: do not pass the voice -> red."""
     records = [{'resourceType': 'Patient', 'id': 'p1'},
                _order('861007', 'm', status='active'),
-               _order(rid='s', status=['active'])]
+               _order('36567', rid='s', status=['active'])]
     # A malformed field of any other kind, through redaction and naming.
     records += [_order(rid='o%d' % i, medicationCodeableConcept=odd,
                        medicationReference=odd, dosageInstruction=odd,
@@ -192,10 +219,10 @@ def test_the_brief_opens_and_never_calls_one_current(
     rows = [(f['label'], f['value']) for f in (
         json.loads(e['valueString']) for e in section['extension'])]
     assert sorted(label for label, _ in rows) == sorted(
-        ['Metformin 500 mg', 'Penicillin'] + [MEDICINE_UNNAMED] * len(ODD)
+        ['Metformin 500 mg', 'Simvastatin'] + [MEDICINE_UNNAMED] * len(ODD)
         + ["We can't tell: Penicillin"] * (len(ODD) - 2)
         + [label for _, label, _ in APART])
     assert CURRENT in rows
-    assert ('Penicillin', UNCLEAR + ('' if sample else CHECK)) in rows
+    assert ('Simvastatin', UNCLEAR + ('' if sample else CHECK)) in rows
     for advice in (TELL, CHECK):
         assert any(advice in value for _, value in rows) is not sample
