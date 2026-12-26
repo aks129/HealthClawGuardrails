@@ -1,0 +1,171 @@
+"""The visit brief on records shaped as a real portal sends them (#1364).
+
+A visit's vitals share a day with its labs, so sorted by date they took all
+ten places and no laboratory result was shown; a height came twice, in two
+units; a visit planned for a past day still read "Planned"; and most
+conditions repeated "Recorded, name unavailable". Synthetic records only.
+"""
+
+import pytest
+
+from r6.brief import engine
+from r6.brief.engine import (
+    PLANNED_DAY_PASSED,
+    UNLABELLED,
+    build_visits,
+    generate_brief,
+    today_everywhere,
+)
+
+pytestmark = pytest.mark.extension
+
+_LOINC = "http://loinc.org"
+_ICD10 = "http://hl7.org/fhir/sid/icd-10-cm"
+LABS = [("2345-7", 95), ("2160-0", 0.9), ("718-7", 14)]
+
+
+def _obs(oid, code, value, unit, category=None, when="2026-05-01T09:00:00Z"):
+    out = {"resourceType": "Observation", "id": oid, "status": "final",
+           "code": {"coding": [{"system": _LOINC, "code": code}]},
+           "effectiveDateTime": when,
+           "valueQuantity": {"value": value, "code": unit}}
+    if category:
+        out["category"] = [{"coding": [{"code": category}]}]
+    return out
+
+
+def _lab(code, value, when="2026-05-01T08:00:00Z"):
+    return _obs(f"lab-{code}-{when}", code, value, "mg/dL", "laboratory", when)
+
+
+def _vital(code, value, unit, oid=None, when="2026-05-01T09:00:00Z",
+           category="vital-signs"):
+    return _obs(oid or f"v-{code}", code, value, unit, category, when)
+
+
+def _results(observations):
+    return generate_brief([], [], observations, [], {}).labs
+
+
+def test_labs_come_before_the_same_visits_vitals():
+    """MUTATION: call build_labs(observations) in generate_brief -> red."""
+    vitals = [_vital(code, 70 + n, "%", oid=f"v{n}") for n, code in enumerate(
+        ["8867-4", "9279-1", "8310-5", "39156-5", "59408-5", "8480-6",
+         "8462-4", "8302-2", "29463-7", "9843-4"])]
+    ids = [f.source_id for f in _results(
+        vitals + [_lab(c, v) for c, v in LABS])]
+    assert [i.startswith("lab-") for i in ids[:3]] == [True] * 3
+    assert len(ids) == 13 and not any(i.startswith("lab-") for i in ids[3:])
+
+
+def test_a_vital_with_no_category_is_known_by_its_code():
+    ids = [f.source_id for f in _results([
+        _vital("8867-4", 70, "%", category=None), _lab("2345-7", 95)])]
+    assert ids == ["lab-2345-7-2026-05-01T08:00:00Z", "v-8867-4"]
+
+
+def test_a_reading_the_lab_took_is_a_lab():
+    rows = _results([_vital("2708-6", 97, "%", category="laboratory"),
+                     _vital("59408-5", 98, "%")])
+    assert len(rows) == 2
+
+
+def test_each_vital_is_one_line_whatever_its_unit_or_code():
+    """MUTATION: key _latest_vitals on the record -> red."""
+    rows = _results([
+        _vital("8302-2", 70, "[in_i]", "h-in"),
+        _vital("8302-2", 178, "cm", "h-cm", when="2026-05-01T09:01:00Z"),
+        _vital("3137-7", 177, "cm", "h-old", when="2020-01-01"),
+        _vital("29463-7", 80, "kg", "w-kg", when="2026-05-01T09:01:00Z"),
+        _vital("29463-7", 176, "[lb_av]", "w-lb")])
+    assert {f.source_id for f in rows} == {"h-cm", "w-kg"}
+
+
+def test_of_one_days_readings_the_one_we_can_show_is_kept():
+    [row] = _results([
+        _vital("8302-2", 70, "[in_i]", "shown"),
+        _vital("8302-2", 17, "hands", "odd", when="2026-05-01T09:05:00Z")])
+    assert row.source_id == "shown" and "70 in" in row.value
+
+
+def test_other_records_only_fill_the_places_labs_leave():
+    survey = [_obs(f"s{n}", "44261-6", n, "%", "survey") for n in range(12)]
+    rows = _results(survey + [_lab(c, v) for c, v in LABS])
+    assert [f.source_id[:3] for f in rows] == ["lab"] * 3 + [
+        f"s{n}"[:3] for n in range(7)]
+    many = [_lab("2345-7", 90 + n, f"2026-04-{n + 1:02}") for n in range(12)]
+    assert len(_results(survey + many)) == 10
+
+
+def test_an_odd_category_is_not_fatal():
+    for category in ("laboratory", [None], [{"coding": "x"}], {"a": 1}):
+        assert len(_results([dict(_lab("2345-7", 95), category=category)])) == 1
+
+
+# --- visits -------------------------------------------------------------------
+
+@pytest.fixture
+def june_first(monkeypatch):
+    monkeypatch.setattr(engine, "today_everywhere", lambda: "2026-06-01")
+
+
+def _visit(status="planned", **when):
+    return {"resourceType": "Encounter", "id": "e1", "status": status, **when}
+
+
+@pytest.mark.parametrize("when", [
+    {"period": {"start": "2026-05-31T10:00:00Z"}},
+    {"period": {"start": "2026-05-30", "end": "2026-05-31"}},
+    {"plannedStartDate": "2026-05-31"}, {"period": {"start": "2025"}}])
+def test_a_planned_visit_whose_day_passed_says_so(june_first, when):
+    [row] = build_visits([_visit(**when)])
+    assert row.value == PLANNED_DAY_PASSED
+
+
+@pytest.mark.parametrize("when", [
+    {"period": {"start": "2026-06-01"}}, {"period": {"start": "2026-07-01"}},
+    {"period": {"start": "2026-05-31", "end": "2026-06-02"}},
+    {"period": {"start": "2026"}}, {"period": {"start": "soon"}}, {},
+    {"meta": {"lastUpdated": "2020-01-01"}}])
+def test_one_still_to_come_or_with_no_day_stays_planned(june_first, when):
+    [row] = build_visits([_visit(**when)])
+    assert row.value == "Planned"
+
+
+def test_a_finished_visit_is_unchanged(june_first):
+    [row] = build_visits(
+        [_visit("finished", period={"start": "2026-05-01"})])
+    assert row.value == "Finished"
+
+
+def test_the_brief_asks_with_todays_date():
+    past, now = _visit(period={"start": "2020-01-01"}), today_everywhere()
+    rows = generate_brief([], [], [], [
+        past, dict(_visit(period={"start": now}), id="e2")], {}).visits
+    assert [f.value for f in rows] == ["Planned", PLANNED_DAY_PASSED]
+
+
+# --- conditions we cannot name ------------------------------------------------
+
+def _condition(cid, code):
+    return {"resourceType": "Condition", "id": cid,
+            "clinicalStatus": {"coding": [{"code": "active"}]},
+            "code": {"coding": [{"system": _ICD10, "code": code}]}}
+
+
+def test_conditions_we_cannot_name_are_one_line_with_the_count():
+    """MUTATION: drop count_unnamed from generate_brief -> red."""
+    rows = generate_brief([
+        _condition("a", "Q99.98"), _condition("named", "I10"),
+        _condition("b", "Q99.97"), _condition("c", "Q99.96")],
+        [], [], [], {}).problems
+    assert [(f.source_id, f.label) for f in rows] == [
+        ("named", "High blood pressure (essential hypertension)"),
+        ("", "3 conditions we can't name")]
+    assert UNLABELLED not in str(rows)
+
+
+def test_one_condition_we_cannot_name_still_has_its_line():
+    [row] = generate_brief([_condition("a", "Q99.98")], [], [], [], {}).problems
+    assert (row.label, row.source_id) == ("1 condition we can't name", "a")
+    assert "doctor" in row.value
