@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from r6 import terminology
 from r6.condition_names import join_same_name
@@ -674,12 +674,17 @@ _END_DATE = re.compile(r"(?:19|2[0-9])[0-9]{2}(?:-[0-9]{2}(?:-[0-9]{2})?)?")
 def _has_ended(statement: dict, as_of: str) -> bool:
     """effectivePeriod.end is before `as_of`, compared at the precision the
     record gives: an end of "2026" has not passed during 2026. The day is
-    the one written, whatever its time zone, so it can be a day out. An end
-    that is not a date (`_END_DATE`, with a month and day that exist) says
-    nothing, so the medicine stays listed."""
+    the one written, whatever its time zone, so it can be a day out. Only
+    its first ten characters are read. If they are not a date (`_END_DATE`,
+    on a day that exists) they say nothing, so the medicine stays listed."""
     end = string_field(statement.get("effectivePeriod"), "end")[:10]
-    return bool(_END_DATE.fullmatch(end) and _date_display(end)
-                and end < as_of[:len(end)])
+    if not _END_DATE.fullmatch(end):
+        return False
+    try:
+        date.fromisoformat(end + "-01-01"[len(end) - 4:])
+    except ValueError:
+        return False
+    return end < as_of[:len(end)]
 
 
 #: MedicationStatement adherence codes (R5 and R6, where `status` says only

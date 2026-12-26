@@ -199,12 +199,13 @@ def test_a_status_that_does_not_tell_reads_as_it_does_on_an_order(
     (None, True), (["x"], True),
     ("01/05/2025", True), ("1", True), ("201", True), ("0000", True),
     ("02026", True), ("2025-13", True), ("2025-1-1", True),
-    ("0001-01-01", True)])
+    ("0001-01-01", True), ("2025-01-32", True), ("2025-01-00", True),
+    ("2025-02-30", True), ("2024-02-29", False), ("2025-02", False)])
 def test_a_reported_medicine_that_has_ended_is_left_out(end, listed):
     """An end that is not a FHIR date, or is a placeholder year, does not say
     the medicine has ended.
     MUTATION: drop the shape check -> red. MUTATION: allow any year -> red.
-    MUTATION: drop the check that the month and day exist -> red."""
+    MUTATION: take any month and day -> red. MUTATION: days up to 31 -> red."""
     fields = build_medication_statements(
         [_statement("m1", effectivePeriod={"start": "2020", "end": end})],
         "2026-06-01")
