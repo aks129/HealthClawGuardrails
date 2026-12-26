@@ -752,30 +752,47 @@ ALLERGIES_NONE_LISTED = ("None are listed in these records. That does not "
                          "mean there are none. Tell the clinic about any "
                          "allergy.")
 
+#: An allergy with no code, or one whose code we cannot name. The record may
+#: name it in words, which are upstream text and never shown. Not UNKNOWN:
+#: under "Allergies" that reads as "it is not known if there are any".
+ALLERGY_UNNAMED = "An allergy we can't name"
+#: After the status of such an allergy.
+ALLERGY_NAME_NOT_SHOWN = "The name isn't shown here."
+#: Added to that for the person whose records they are.
+ALLERGY_TELL = " If you know what it is, tell the clinic."
+
 #: clinicalStatus as (sort order, word). One with no status, or a status we
 #: do not know, sorts between the current allergies and the past ones.
 _ALLERGY_STATUS = {"active": (0, "Active"), "inactive": (2, "Inactive"),
                    "resolved": (2, "Resolved")}
 
 
-def build_allergies(allergies: list[dict]) -> list[BriefField]:
+def build_allergies(allergies: list[dict],
+                    voice: str = PATIENT) -> list[BriefField]:
     """Every allergy on file, current ones first, or the one line that says
     none are listed here.
 
     Hiding an allergy is the unsafe mistake, so one that is past, has no
     status or cannot be named is still listed. Left out: an entry refuted or
     made in error, and one coded only as an absence ("no known allergy"),
-    which is no allergy and is never repeated as a fact.
+    which is no allergy and is never repeated as a fact. One the record
+    calls unconfirmed says so beside its status.
     """
     rows = []
     for a in allergies:
-        if (_only_absences(a) or set(codes(a.get("verificationStatus")))
-                & _NOT_THE_PERSONS):
+        verification = codes(a.get("verificationStatus"))
+        if _only_absences(a) or set(verification) & _NOT_THE_PERSONS:
             continue
         status = next(iter(codes(a.get("clinicalStatus"))), "")
         rank, word = _ALLERGY_STATUS.get(status, (1, "Status not listed"))
+        if "unconfirmed" in verification:
+            word += ", not confirmed"
+        name = _concept_label(a.get("code"))
+        if not name:
+            word += ". " + ALLERGY_NAME_NOT_SHOWN
+            word += "" if voice == SAMPLE else ALLERGY_TELL
         rows.append((rank, BriefField(
-            label=_concept_text(a.get("code")),
+            label=name or ALLERGY_UNNAMED,
             value=word,
             source_type="AllergyIntolerance",
             source_id=a.get("id", ""),
@@ -1124,7 +1141,8 @@ def generate_brief(
         lab_trends=build_lab_trends(lab_trends or []),
         care_gaps=gaps.fields,
         visits=build_visits(encounters, today),
-        allergies=([] if allergies is None else build_allergies(allergies)),
+        allergies=([] if allergies is None
+                   else build_allergies(allergies, voice)),
         immunizations=build_immunizations(immunizations or []),
         medication_statements=build_medication_statements(
             medication_statements or [],

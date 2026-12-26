@@ -14,6 +14,9 @@ import json
 import pytest
 
 from r6.brief.engine import (
+    ALLERGY_NAME_NOT_SHOWN,
+    ALLERGY_TELL,
+    ALLERGY_UNNAMED,
     ALLERGIES_NONE_LISTED,
     DATE_NOT_SHOWN,
     DOSE_NOT_LISTED,
@@ -107,8 +110,7 @@ def test_a_refuted_or_mistaken_allergy_is_left_out(verification):
 
 def test_an_allergy_is_never_hidden_for_its_status_or_its_code():
     """Hiding an allergy is the unsafe mistake: a past one, one with no
-    status and one we cannot name are all listed, current ones first. A code
-    we hold but cannot name stays apart from no code at all."""
+    status and one we cannot name are all listed, current ones first."""
     fields = build_allergies([
         _allergy("past", clinical="resolved"),
         _allergy("bare", clinical=None),
@@ -118,11 +120,12 @@ def test_an_allergy_is_never_hidden_for_its_status_or_its_code():
          "code": "x", "clinicalStatus": {"coding": []},
          "verificationStatus": ["x"]},
     ])
+    unnamed = ". " + ALLERGY_NAME_NOT_SHOWN + ALLERGY_TELL
     assert [(f.source_id, f.label, f.value) for f in fields] == [
-        ("odd", UNLABELLED, "Active"),
+        ("odd", ALLERGY_UNNAMED, "Active" + unnamed),
         ("bare", "Allergy to penicillin", "Status not listed"),
-        ("nocode", UNKNOWN, "Status not listed"),
-        ("junk", UNKNOWN, "Status not listed"),
+        ("nocode", ALLERGY_UNNAMED, "Status not listed" + unnamed),
+        ("junk", ALLERGY_UNNAMED, "Status not listed" + unnamed),
         ("past", "Allergy to penicillin", "Resolved"),
     ]
 
@@ -135,6 +138,45 @@ def test_a_past_allergy_says_so_and_comes_after_a_current_one(clinical, word):
                               _allergy("now")])
     assert [(f.source_id, f.value) for f in fields] == [
         ("now", "Active"), ("past", word)]
+
+
+@pytest.mark.parametrize("code", [
+    {"text": _CANARY}, {"coding": [
+        {"system": _SNOMED, "code": "999999999999", "display": _CANARY}]},
+    None], ids=["words only", "no name for the code", "nothing"])
+def test_an_allergy_we_cannot_name_says_so_and_what_to_do(code):
+    """Never the record's own words, and never "Unknown", which under
+    "Allergies" reads as "it is not known if there are any".
+    MUTATION: name it from `text` or `display` -> red. MUTATION: keep the
+    old names -> red. MUTATION: ask the sample person to tell -> red."""
+    allergy = dict(_allergy("a1"), code=code)
+    for voice, value in (
+            (PATIENT, "Active. The name isn't shown here. If you know what "
+                      "it is, tell the clinic."),
+            (SAMPLE, "Active. The name isn't shown here.")):
+        [field] = build_allergies([allergy], voice)
+        assert (field.label, field.value) == (
+            "An allergy we can't name", value)
+
+
+@pytest.mark.parametrize("clinical,value", [
+    ("active", "Active, not confirmed"),
+    ("inactive", "Inactive, not confirmed"),
+    ("resolved", "Resolved, not confirmed"),
+    (None, "Status not listed, not confirmed")])
+def test_an_unconfirmed_allergy_says_so_whatever_its_status(clinical, value):
+    """MUTATION: leave out "not confirmed" -> red."""
+    allergy = _allergy("a1", clinical=clinical, verification="unconfirmed")
+    assert [f.value for f in build_allergies([allergy])] == [value]
+    [unnamed] = build_allergies([dict(allergy, code=None)], SAMPLE)
+    assert unnamed.value == f"{value}. {ALLERGY_NAME_NOT_SHOWN}"
+
+
+@pytest.mark.parametrize("verification", ["confirmed", "presumed", None])
+def test_only_an_unconfirmed_allergy_says_it_is_not_confirmed(verification):
+    """MUTATION: say it of every allergy that is not confirmed -> red."""
+    [field] = build_allergies([_allergy("a1", verification=verification)])
+    assert field.value == "Active"
 
 
 def test_a_caller_that_did_not_read_allergies_claims_nothing():
@@ -473,13 +515,15 @@ def test_a_reported_medicine_is_named_by_the_medication_it_points_at(
     assert _CANARY not in r.get_data(as_text=True)
 
 
-def test_the_route_words_a_reported_medicine_for_the_sample_person(
+def test_the_route_words_the_sections_for_the_sample_person(
         app, client, tenant_id, tenant_headers, monkeypatch):
     """MUTATION: leave the voice out -> red."""
     monkeypatch.setattr("r6.internal_auth.internal_secret_presented",
                         lambda: True)
-    _store(app, tenant_id, _statement("m1", "unknown"))
+    _store(app, tenant_id, _statement("m1", "unknown"),
+           dict(_allergy("a1"), code={"text": _CANARY}))
     r = client.get(_URL, headers=tenant_headers, query_string={
-        "include": "medication-statements", "voice": SAMPLE})
+        "include": _ALL, "voice": SAMPLE})
     said = r.get_data(as_text=True)
     assert MEDICINE_NOT_STATED in said and CHECK_WITH.strip() not in said
+    assert ALLERGY_NAME_NOT_SHOWN in said and ALLERGY_TELL not in said
