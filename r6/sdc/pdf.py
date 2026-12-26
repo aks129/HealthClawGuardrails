@@ -23,11 +23,11 @@ _BLANK = "—"  # em dash — unanswered marker
 #: Words where a dash would read as "none on record" (#1393). The stored
 #: answers leave the same items without an answer.
 DOSE_NOT_SHOWN = "We could not show this. Please ask the patient."
-NAME_NOT_SHOWN = ("There is a medicine here, but we could not show its name. "
-                  "Please ask the patient.")
+NAME_NOT_SHOWN = ("There is a medication here, but we could not show its "
+                  "name. Please ask the patient.")
 NONE_MARKED_CURRENT = (
-    "No medicine is marked as current on this form. This does not mean that "
-    "the patient takes none. Please ask the patient.")
+    "No medication is marked as current on this form. This does not mean "
+    "that the patient takes none. Please ask the patient.")
 
 
 def render_questionnaire_response_pdf(questionnaire_response, questionnaire=None, *,
