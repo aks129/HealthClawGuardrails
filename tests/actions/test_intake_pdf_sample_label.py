@@ -17,7 +17,8 @@ from flask import render_template
 from models import db
 from r6 import voice as voices
 from r6.actions.rails.form_fill import FormFillExecutor
-from r6.models import RECORD_SOURCE_SYSTEM, R6Resource
+from r6.models import (
+    RECORD_SOURCE_SYSTEM, AuditEventRecord, R6Resource)
 from r6.sample_records import SAMPLE_PATIENT_ID, is_sample_patient
 from r6.sdc.documents import get_document_pdf_bytes
 from r6.sdc.intake import intake_questionnaire
@@ -149,6 +150,41 @@ def test_a_public_demo_tenant_holds_samples_only(app, tenant_id):
     _store_patient(app, 'persona-1', None, tenant=tenant_id)
     with app.app_context():
         assert is_sample_patient(tenant_id, 'persona-1')
+
+
+def _patient_reads(tenant=PRIVATE):
+    db.session.rollback()  # committed rows only
+    return AuditEventRecord.query.filter_by(
+        tenant_id=tenant, resource_type='Patient', event_type='read').all()
+
+
+def test_the_patient_read_behind_the_label_is_audited(app, monkeypatch):
+    """One row, committed with the form, naming no one.
+    MUTATION: drop the audit call -> red."""
+    _store_patient(app, 'person-1', 'upload')
+    _finished_form(app, monkeypatch, 'person-1')
+    with app.app_context():
+        [row] = _patient_reads()
+        assert (row.resource_id, row.outcome) == ('person-1', 'success')
+        assert row.detail == 'intake pdf; sample check, record channel only'
+
+
+def test_no_form_is_made_when_the_read_cannot_be_audited(app, monkeypatch):
+    """MUTATION: swallow an audit failure -> red."""
+    from r6 import sample_records
+
+    def fail(**kwargs):
+        raise RuntimeError('audit store down')
+    monkeypatch.setattr(sample_records, 'audit', fail)
+    monkeypatch.setenv('PUBLIC_BASE_URL', BASE_URL)
+    _store_patient(app, 'person-1', 'upload')
+    with app.app_context():
+        qr_id = _persist_qr(PRIVATE, _reviewed_qr(subject_id='person-1'))
+        result = FormFillExecutor().execute(_reviewed_action(PRIVATE, qr_id))
+        assert result.status == 'failed'
+        assert R6Resource.query.filter_by(
+            tenant_id=PRIVATE, resource_type='DocumentReference',
+            is_deleted=False).count() == 0
 
 
 def test_no_patient_is_not_called_a_sample(app):

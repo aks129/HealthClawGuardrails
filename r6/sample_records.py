@@ -14,6 +14,7 @@ reads as the sample.
 """
 
 from models import db
+from r6.access import audit
 from r6.models import R6Resource
 from r6.runtime_config import is_public_tenant
 
@@ -29,7 +30,10 @@ def is_sample_patient(tenant_id, patient_id) -> bool:
     Elsewhere the recorded channel decides. Where there is none, the seed's
     own id does: rewriting the sample clears its channel, and a sample seeded
     before the channel existed never had one. A deleted row still counts, so
-    a delete between the review and the PDF does not drop the label."""
+    a delete between the review and the PDF does not drop the label.
+
+    The read of the Patient row adds its AuditEvent to the caller's
+    transaction, so the caller must commit."""
     if is_public_tenant(tenant_id):
         return True
     if not patient_id:
@@ -37,6 +41,9 @@ def is_sample_patient(tenant_id, patient_id) -> bool:
     # The channel column alone: no content of the record is read.
     source = db.session.query(R6Resource.source).filter_by(
         tenant_id=tenant_id, resource_type='Patient', id=patient_id).scalar()
+    audit(tenant=tenant_id, event_type='read', resource_type='Patient',
+          resource_id=patient_id,
+          detail='intake pdf; sample check, record channel only')
     if source is not None:
         return source == 'sample'
     return patient_id == SAMPLE_PATIENT_ID
