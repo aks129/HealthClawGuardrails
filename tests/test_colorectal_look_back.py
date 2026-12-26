@@ -53,6 +53,17 @@ def test_the_rule_reads_the_codes_these_tests_name():
     assert rule["satisfied_by"]["codes"] == {SIGMOIDOSCOPY, *COLONOSCOPIES}
 
 
+def test_an_interval_of_its_own_is_only_for_a_code_the_rule_reads():
+    """A code listed there alone would close the gap, and neither
+    `satisfied_by` nor the register would say so.
+
+    MUTATION: add "45331" to the 60-month list alone -> red.
+    """
+    for rule in CARE_GAP_RULES:
+        for test in rule.get("code_cadences") or ():
+            assert test["codes"] <= rule["satisfied_by"]["codes"], rule["id"]
+
+
 @pytest.mark.parametrize("months", [0, 59, 60])
 def test_a_sigmoidoscopy_counts_for_five_years_and_says_five(months):
     """MUTATION: state the rule's own interval on the row -> red."""

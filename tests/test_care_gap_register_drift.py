@@ -167,6 +167,7 @@ def test_a_code_with_its_own_cadence_is_stated_beside_it():
     assert ruled, "no rule carries code_cadences: this test asserts nothing"
     for rule in ruled:
         for test in rule["code_cadences"]:
+            assert test["codes"], f"{rule['id']}: an entry names no code"
             for code in test["codes"]:
                 assert re.search(
                     rf"`{code}`[^.|\n]*\b{test['cadence_months']} months\b",

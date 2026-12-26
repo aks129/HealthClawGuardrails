@@ -13,7 +13,8 @@ next reader trusts.
 
 Generated against the rule table as of this document's commit. The code is the
 source of truth: `tests/test_caregaps_evaluate.py` pins the cadences and bands,
-and `tests/test_care_gap_register_drift.py` fails if this page stops matching
+`tests/test_colorectal_look_back.py` pins the colorectal intervals, and
+`tests/test_care_gap_register_drift.py` fails if this page stops matching
 them.
 
 ---
@@ -254,6 +255,8 @@ what a verdict above means.
   to decide. The sentence is true of the records that were read, but the rule
   reaches it without ever establishing the person's age.
 - A rule with a sex requirement and no sex on file → `indeterminate`.
+- One more row carries no cadence: `colorectal-screening` when a sigmoidoscopy
+  on file has run out and nothing else counts (#1395, section 4).
 - A patient the operation could not resolve at all → **no rules are evaluated**,
   the result set is empty, and the audit records `evaluated=0` (#542). Nothing
   in this register is asserted about someone who was never identified.
@@ -321,7 +324,8 @@ and is released on that basis.
 - Date: ______________________________
 - Confirms the values on this page were transcribed from
   `r6/caregaps/evaluate.py`, that the cadences and bands are pinned by
-  `tests/test_caregaps_evaluate.py`, and that this page is held to those
+  `tests/test_caregaps_evaluate.py` and `tests/test_colorectal_look_back.py`,
+  and that this page is held to those
   values by `tests/test_care_gap_register_drift.py`:
   ______________________________
 - Signature: ______________________________

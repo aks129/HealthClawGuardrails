@@ -292,9 +292,9 @@ def _satisfying(rule, resources, as_of_date, cadence_months):
         f[0].year * 12 + f[0].month + f[1], f[0]))
 
 
-def _has_expired_own_cadence(rule, resources, as_of_date):
-    """Whether a test with an interval of its own is on file at any past date.
-    Asked only once nothing counts, so the test found has run out."""
+def _own_cadence_test_on_file(rule, resources, as_of_date):
+    """Whether a test with an interval of its own is on file at any past date,
+    whether or not it still counts."""
     return any(_most_recent(resources, t["codes"], as_of_date, float("inf"),
                             rule["satisfied_by"]["resource"])
                for t in rule.get("code_cadences") or ())
@@ -408,8 +408,9 @@ def evaluate_care_gaps(patient, conditions=None, observations=None,
         satisfied = rule["satisfied_by"]
         rows = by_resource[satisfied["resource"]]
         counts = _satisfying(rule, rows, as_of_date, cadence_months)
-        if counts is None and _has_expired_own_cadence(rule, rows, as_of_date):
-            # "Every 10 years", said to someone 7 years after a sigmoidoscopy,
+        if counts is None and _own_cadence_test_on_file(rule, rows, as_of_date):
+            # Nothing counts, so the one on file has run out. "Every 10
+            # years", said to someone 7 years after a sigmoidoscopy,
             # reads as three years to go. Which test comes next is not known,
             # so the row states no interval.
             base["cadence"] = None
