@@ -1896,7 +1896,11 @@ _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      # audit and the save's audit row, through the kernel.
                      # Its gate is the internal secret; no tenant, no
                      # step-up site.
-                     'r6/actions/caller_settings.py'}
+                     'r6/actions/caller_settings.py',
+                     # The sample check behind the intake PDF label: audit
+                     # only, for its Patient read, inside the form-fill
+                     # rail's transaction. A new module.
+                     'r6/sample_records.py'}
 
 
 def test_no_request_handler_has_adopted_the_kernel():
