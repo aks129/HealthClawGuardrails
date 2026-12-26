@@ -5,9 +5,11 @@ tree (groups -> repeating groups -> leaf items with answer[]) and lays it
 out with reportlab, mirroring the SimpleDocTemplate/Paragraph/Spacer
 pattern used by r6/smbp/report.py::render_pdf. No DB, no Flask.
 
-Unanswered leaf items are rendered as a blank field (not omitted) — an
-intake form shows the field even when nothing was entered, which matters
-most for `allergies.no-known-allergies` (see r6/sdc/intake.py module
+Unanswered leaf items are never omitted: an intake form shows the field even
+when nothing was entered. Most show a dash. A medicine's name or dose shows
+words that send the clinic to the patient, and an empty list of current
+medicines says that it does not mean the patient takes none (#1393). The dash
+matters most for `allergies.no-known-allergies` (see r6/sdc/intake.py module
 docstring): a blank there must never be mistaken for an affirmative "Yes".
 
 Every rendered form carries a provenance footer stating the form was

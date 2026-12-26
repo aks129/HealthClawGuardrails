@@ -15,12 +15,14 @@ from r6.actions.models import ProposedAction
 from r6.models import R6Resource
 from r6.sdc.pdf import (
     DOSE_NOT_SHOWN,
+    MEDICINES_LEFT_OFF,
     NAME_NOT_SHOWN,
     NONE_MARKED_CURRENT,
     _format_answer,
     render_questionnaire_response_pdf,
 )
 from r6.stepup import generate_step_up_token
+from tests.actions.test_intake_left_off_medicines import DO_NOT, _order
 from tests.actions.test_review_flow import (
     MED_A,
     MED_B,
@@ -110,6 +112,14 @@ def test_an_empty_list_does_not_say_the_patient_takes_none(
     """MUTATION: print the heading alone -> red."""
     _, group, section = deliver(meds, *answers)
     assert group['item'] == [] and section == NONE_MARKED_CURRENT
+
+
+def test_an_empty_list_with_orders_left_off_says_both(deliver):
+    """That it is not a list of none, then why some orders are not in it
+    (#1386). MUTATION: print one in place of the other -> red."""
+    _, group, section = deliver([_order(**DO_NOT)])
+    assert group['item'] == []
+    assert section == NONE_MARKED_CURRENT + ' ' + MEDICINES_LEFT_OFF
 
 
 def test_a_list_with_a_medicine_in_it_does_not_say_it_is_empty(deliver):
