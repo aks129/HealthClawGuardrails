@@ -46,6 +46,7 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
+from r6.medication_standing import LISTED, PAST, PAUSED, standing, status_note
 from r6.safe_read import (as_dict, as_list, codes, codings, is_number,
                           string_field)
 from r6.sdc.expressions import build_context, evaluate
@@ -148,7 +149,11 @@ def _condition_name(resource):
 
 
 #: Not a set: a stored status can be a value that a set cannot hold.
+#: An order with another status is listed with MEDICINE_STATUS_UNCLEAR.
 _ACTIVE_MEDICATION_STATUSES = ("active", "on-hold")
+#: The same for the intent. A plan is listed only when marked as reported.
+_LISTED_INTENTS = ("order", "original-order", "reflex-order", "filler-order",
+                   "instance-order", "plan")
 _EXCLUDED_VERIFICATION_STATUSES = {"entered-in-error", "refuted"}
 _ACTIVE_CONDITION_CLINICAL_STATUSES = {"active", "recurrence", "relapse"}
 _CONFIRMED_CONDITION_VERIFICATION_STATUSES = {"confirmed", "provisional", "differential"}
@@ -159,16 +164,23 @@ def _status_codes(resource, field):
 
 
 def _medication_request_included(resource):
-    """A status we cannot read is listed, since leaving it off would say
-    nothing. The review asks "Still taking?" of each row; a caller of
-    $populate is told on the row (MEDICINE_STATUS_UNCLEAR_URL). Not listed
-    when the order may be one NOT to use the medicine. A missing status, and
-    `doNotPerform` on an order we can read, are #1300."""
-    status = resource.get("status")
-    if status is None or isinstance(status, str):
-        return status in _ACTIVE_MEDICATION_STATUSES
-    return resource.get("doNotPerform") is None \
-        or resource["doNotPerform"] is False
+    """An order on hold, or whose status is missing or unreadable, is listed
+    (r6/medication_standing.py), since leaving it off would say nothing. The
+    review asks "Still taking?" of each row; a caller of $populate is told on
+    the row (MEDICINE_STATUS_UNCLEAR_URL)."""
+    return standing(resource) in (LISTED, PAUSED)
+
+
+def medicines_left_off(content_resources, subject):
+    """[(standing, name or None, status note)] for each of the subject's orders that is
+    not a row of the medicine list, in the order given. The caller must say
+    so: a list with a hole in it looks complete (#1300)."""
+    subject_ref = _reference(subject)
+    return [(standing(r), _medication_name(r), status_note(r))
+            for r in content_resources or []
+            if r.get("resourceType") == "MedicationRequest"
+            and _references_subject(r, "subject", subject_ref)
+            and not _medication_request_included(r)]
 
 
 def _allergy_intolerance_included(resource):
@@ -372,9 +384,25 @@ def _populate_item(item, subject, context, observations, issues,
             children.extend(_populate_item(
                 child, subject, context, observations, issues,
                 content_resources, warned, nested))
-        if not children:
+        # A medicine list that leaves an order off says so on its group. An
+        # order the record itself calls past is not a hole in the list.
+        # Only for a list that sits directly in a group, as on the intake
+        # form: a list anywhere else has no group of its own to mark.
+        left_off = any(
+            child.get("repeats")
+            and _list_group_resource_type(child) == "MedicationRequest"
+            for child in item.get("item", [])) and any(
+            why != PAST for why, *_ in medicines_left_off(
+                content_resources, subject))
+        if not children and not left_off:
             return []
-        return [{"linkId": link_id, "item": children}]
+        group = {"linkId": link_id}
+        if children:
+            group["item"] = children
+        if left_off:
+            group["extension"] = [{"url": MEDICINES_LEFT_OFF_URL,
+                                   "valueBoolean": True}]
+        return [group]
 
     answer_value, value_key, source = _resolve_answer(
         item, item_type, context, observations, issues, link_id, warned,
@@ -485,14 +513,20 @@ POPULATED_ROW_SOURCE_URL = (
     "http://healthclaw.io/fhir/StructureDefinition/populated-row-source")
 
 
-#: On the row of a medicine whose status is not one that says it is current.
+#: On the group that holds a medicine list: some orders on record are not in
+#: it. The page names them; the PDF prints one fixed sentence.
+MEDICINES_LEFT_OFF_URL = (
+    "http://healthclaw.io/fhir/StructureDefinition/medicines-left-off")
+
+#: On the row of a medicine whose status or intent does not say whether it is
+#: current: missing, malformed or not recognised.
 #: The review page asks the person about every row; $populate has nobody to
 #: ask, and the row stands under "Current medications".
 MEDICINE_STATUS_UNCLEAR_URL = (
     "http://healthclaw.io/fhir/StructureDefinition/medicine-status-unclear")
 MEDICINE_STATUS_UNCLEAR = (
-    "The record does not give a status we can read, so this may not be a "
-    "current medicine. Ask the person before you rely on it.")
+    "The record does not say whether this is a current medicine. Ask the "
+    "person before you rely on it.")
 
 
 def _row_with_source(row, resource_type, resource):
@@ -502,7 +536,8 @@ def _row_with_source(row, resource_type, resource):
         "valueReference": {"reference": "%s/%s" % (resource_type, rid)},
     } for rid in rids if isinstance(rid, str) and rid]
     if resource_type == "MedicationRequest" \
-            and resource.get("status") not in _ACTIVE_MEDICATION_STATUSES:
+            and (resource.get("status") not in _ACTIVE_MEDICATION_STATUSES
+                 or resource.get("intent") not in _LISTED_INTENTS):
         markers.append({"url": MEDICINE_STATUS_UNCLEAR_URL,
                         "valueString": MEDICINE_STATUS_UNCLEAR})
     if markers:
