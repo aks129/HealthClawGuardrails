@@ -85,7 +85,7 @@ def test_the_file_agrees_with_what_rxnav_answered():
     MUTATION: drop has_ingredient from the build script's links -> red."""
     recorded = json.loads(
         (ROOT / "tests/fixtures/rxnav_concepts.json").read_text())
-    checked = 0
+    checked = set()
     for code, concept in recorded.items():
         if concept["tty"] == "SBD":
             continue    # the fixture does not hold a brand's generic
@@ -94,8 +94,17 @@ def test_the_file_agrees_with_what_rxnav_answered():
             # A pack lists its ingredients in no fixed order.
             names = [sorted(re.split(" / | pack$", n)) for n in names]
         assert names[0] == names[1], code
-        checked += 1
-    assert checked > 20
+        checked.add(concept["tty"])
+    assert {"IN", "SCD", "BPCK"} <= checked
+
+
+@pytest.mark.parametrize("code,name", [
+    ("750149", "azithromycin pack"),                   # one branded part
+    ("754509", "aprepitant pack"),                     # branded parts only
+    ("846101", "doxycycline / salicylic acid pack")])  # branded and generic
+def test_a_pack_with_branded_parts_names_every_ingredient(code, name):
+    """MUTATION: have the build script skip the branded parts -> red."""
+    assert code_names.name_of(RXNORM, code) == name
 
 
 def _all(sql):
@@ -185,6 +194,7 @@ def _ignored_by(line):
     "*.sqlite*", "*.sqlite3", "**/data/", "data", "/r6/data", "r6/", "r6/**",
     "r6/data/*.sqlite3"])
 def test_the_ignore_check_sees_each_way_to_leave_the_file_out(line):
+    """MUTATION: compare the whole path only, not its folders -> red."""
     assert _ignored_by(line) and not _ignored_by(f"# {line}")
 
 
