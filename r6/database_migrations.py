@@ -52,6 +52,7 @@ def register_model_metadata() -> None:
     import r6.fasten.models  # noqa: F401
     import r6.models  # noqa: F401
     import r6.shl_links  # noqa: F401
+    import r6.terminology_labels  # noqa: F401
     import r6.wearables.models  # noqa: F401
     # The durable run queue, then the conversation tables its foreign keys
     # name. Last, in this order: where the extension used to import them.

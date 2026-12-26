@@ -52,6 +52,7 @@ from __future__ import annotations
 import collections
 import re
 
+from r6 import terminology_labels as _labels_mod
 from r6 import terminology_resolver as _resolver_mod
 from r6.safe_read import coding_system
 
@@ -665,6 +666,26 @@ def unlabelled_codes(limit: int = 50) -> list[tuple[tuple[str, str], int]]:
 
 def reset_unlabelled() -> None:
     _MISSES.clear()
+
+
+def name_soon(obj) -> None:
+    """Have the codes in a newly imported record named in the background, so
+    the first page that shows it need not wait for them (#1364). Only the
+    codes: nothing else in the record is read. Off when lookups are off."""
+    if not _resolver_mod.enabled():
+        return
+    if isinstance(obj, list):
+        for item in obj:
+            name_soon(item)
+    elif isinstance(obj, dict):
+        code = obj.get("code")
+        if isinstance(code, str) and not is_absence_coding(obj):
+            key = (canonical_system(obj.get("system")), code.strip())
+            if key not in _LABELS:
+                _labels_mod.later(key)
+        for value in obj.values():
+            if isinstance(value, (dict, list)):
+                name_soon(value)
 
 
 def label_codings(obj):

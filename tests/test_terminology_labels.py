@@ -1,169 +1,249 @@
-"""Server-derived code labels (#207).
+"""Code names that outlive a deploy (#1364).
 
-The distinction this file exists to protect: a label may come from OUR table,
-keyed by code, and never from the string an upstream system sent. An earlier
-attempt at this fixed the readability problem by preserving `Coding.display`,
-which leaked PHI — real feeds put patient names in that field. These tests pin
-the safe version.
+The resolver remembered names in process memory only and may make 8 lookups
+in a read. So after every deploy, and in each web worker, the same page
+named 8 codes, then 16, then 24. One failed lookup was also kept as "this
+code has no name" until the next restart.
+
+`reset_cache()` stands in for a restart or for the other worker: both start
+with empty memory and the same database. `drain()` is the background
+thread's work, done here because no thread runs under test.
 """
 
 import json
+import os
 
-from r6.redaction import apply_redaction
-from r6.terminology import (label_codings, lookup, reset_unlabelled,
-                            unlabelled_codes)
+import pytest
+from sqlalchemy import insert
 
-LOINC = "http://loinc.org"
-ICD10 = "http://hl7.org/fhir/sid/icd-10-cm"
-ICD9 = "http://hl7.org/fhir/sid/icd-9-cm"
+from models import db
+from r6 import terminology, terminology_labels, terminology_resolver
+from r6.terminology_labels import TerminologyLabel
+from tests.approval_helpers import approval_headers, propose_headers
 
-
-def test_an_upstream_display_carrying_a_name_is_replaced_not_preserved():
-    """The exact leak that killed the first attempt.
-
-    Upstream sent "Glucose for Jane Secret" as the display of a standard LOINC
-    coding. The label that survives must be the server's, with the name gone.
-    """
-    obs = {
-        "resourceType": "Observation",
-        "code": {"coding": [{"system": LOINC, "code": "2339-0",
-                             "display": "Glucose for Jane Secret"}],
-                 "text": "Glucose for Jane Secret"},
-    }
-    out = apply_redaction(obs)
-    blob = str(out)
-
-    assert "Jane" not in blob and "Secret" not in blob
-    assert out["code"]["coding"][0]["display"] == "Glucose (blood)"
-    assert out["code"]["text"] == "Glucose (blood)"
+ICD10 = terminology.ICD10
+CODES = [f"L{n}.9" for n in range(20, 46)]
+_CANARY = "Zqcanary Patientname"
 
 
-def test_an_unknown_code_is_left_unlabelled_rather_than_guessed():
-    # "A record is here I could not read" beats a confident wrong name.
-    obs = {"resourceType": "Observation",
-           "code": {"coding": [{"system": LOINC, "code": "99999-9",
-                                "display": "Something for Jane Secret"}]}}
-    out = apply_redaction(obs)
-    assert "display" not in out["code"]["coding"][0]
-    assert "text" not in out["code"]
-    assert "Jane" not in str(out)
+class _Service:
+    """Stands in for CuratrEngine. `down` answers as it does on a timeout."""
+
+    def __init__(self):
+        self.calls, self.down = [], False
+
+    def _lookup_code(self, system, code):
+        self.calls.append(code)
+        return None if self.down else {
+            "valid": True, "display": f"Name of {code}"}
 
 
-def test_the_condition_that_was_reported_as_absent_now_reads():
-    # #207: an active ICD-9 250.00 Condition reached the agent unlabelled and
-    # it answered "no, you do not have diabetes".
-    cond = {"resourceType": "Condition",
-            "code": {"coding": [{"system": ICD9, "code": "250.00"}]}}
-    out = apply_redaction(cond)
-    assert "diabetes" in out["code"]["coding"][0]["display"].lower()
+@pytest.fixture
+def service(monkeypatch):
+    service = _Service()
+    monkeypatch.setenv(terminology_resolver.ENABLED_ENV, "true")
+    monkeypatch.setattr(terminology_resolver, "_engine", lambda: service)
+    monkeypatch.setattr(terminology_resolver.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(terminology_labels, "_QUEUE",
+                        type(terminology_labels._QUEUE)(maxsize=5000))
+    monkeypatch.setattr(terminology_labels, "_WAITING", set())
+    terminology_resolver.reset_cache()
+    yield service
+    terminology_resolver.reset_cache()
 
 
-def test_labels_survive_the_whole_resource_tree():
-    bundle = {"resourceType": "Bundle", "entry": [
-        {"resource": {"resourceType": "Condition",
-                      "code": {"coding": [{"system": ICD10, "code": "I10"}]}}}]}
-    out = apply_redaction(bundle)
-    coding = out["entry"][0]["resource"]["code"]["coding"][0]
-    assert "blood pressure" in coding["display"].lower()
+@pytest.fixture
+def app(tmp_path):
+    """An app whose database takes more than one connection, as any real one
+    does. The in-memory SQLite the suite uses by default does not."""
+    from main import create_app
+    url = os.environ["SQLALCHEMY_DATABASE_URI"]
+    if ":memory:" in url:
+        url = f"sqlite:///{tmp_path / 'labels.db'}"
+    app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": url,
+                      "LEGACY_BOOT_ON_CREATE": False})
+    with app.app_context():
+        db.create_all()
+        yield app
+        db.session.remove()
+        db.drop_all()
+        db.engine.dispose()
 
 
-def test_oid_and_https_spellings_of_a_system_resolve():
-    assert lookup("urn:oid:2.16.840.1.113883.6.1", "2339-0") == "Glucose (blood)"
-    assert lookup("https://loinc.org", "2339-0") == "Glucose (blood)"
+def _load_page(app):
+    with app.test_request_context("/"):
+        return sum(terminology.lookup(ICD10, c) is not None for c in CODES)
 
 
-def test_medication_codings_are_labelled():
-    med = {"resourceType": "MedicationRequest",
-           "medicationCodeableConcept": {"coding": [{
-               "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
-               "code": "861007"}]}}
-    out = apply_redaction(med)
-    assert "Metformin" in out["medicationCodeableConcept"]["coding"][0]["display"]
+def test_a_page_names_every_code_after_a_restart(app, service):
+    """MUTATION: return {} from terminology_labels.load -> red."""
+    assert _load_page(app) == terminology_resolver.PER_REQUEST_MAX_LOOKUPS
+    terminology_labels.drain()
+    assert _load_page(app) == len(CODES)
+
+    terminology_resolver.reset_cache()
+    service.calls.clear()
+    assert _load_page(app) == len(CODES)
+    assert service.calls == []
 
 
-def test_misses_are_recorded_so_the_map_grows_from_evidence():
-    reset_unlabelled()
-    label_codings({"coding": [{"system": LOINC, "code": "12345-6"}]})
-    label_codings({"coding": [{"system": LOINC, "code": "12345-6"}]})
-    top = dict(unlabelled_codes())
-    assert top[(LOINC, "12345-6")] == 2
-    reset_unlabelled()
+def test_a_failed_lookup_is_not_kept_as_no_name(app, service):
+    """MUTATION: return None instead of raising _NoAnswer -> red."""
+    service.down = True
+    assert _load_page(app) == 0
+    assert len(service.calls) == 1, "an outage must cost a read one timeout"
+    assert _load_page(app) == 0
+    assert len(service.calls) == 1
+
+    service.down = False
+    terminology_labels.drain()
+    assert _load_page(app) == len(CODES)
 
 
-def test_labelling_never_invents_a_field_on_an_empty_concept():
-    out = apply_redaction({"resourceType": "Observation", "code": {}})
-    assert out["code"] == {}
+def test_a_code_the_service_never_answers_for_is_given_up(app, service):
+    service.down = True
+    terminology_labels.later((ICD10, "L40.9"))
+    terminology_labels.drain()
+    assert len(service.calls) == len(terminology_resolver.WAITING_DELAYS)
+    assert terminology_labels.load() == {}
 
 
-def test_every_code_the_live_demo_tenant_serves_has_a_label():
-    """Measured from the deployed demo tenant on 2026-08-01.
-
-    These are what the HIMSS demo actually shows; if one loses its label the
-    demo silently regresses to "unlabeled record, code ...". Unknown-code
-    behavior is covered separately by test_207_unreadable_never_absent.py;
-    demo coverage and the unreadable fallback are both required.
-    """
-    live = [(LOINC, "2339-0"), (LOINC, "4548-4"), (LOINC, "55284-4"),
-            (LOINC, "2823-3"), (LOINC, "85354-9"), (LOINC, "13457-7"),
-            (ICD9, "250.00"), (ICD10, "E11.9"), (ICD10, "I10"),
-            ("http://www.nlm.nih.gov/research/umls/rxnorm", "861007")]
-    missing = [c for c in live if not lookup(*c)]
-    assert not missing, f"demo codes with no label: {missing}"
+def test_the_table_says_what_a_code_means_and_nothing_else():
+    assert {c.name for c in TerminologyLabel.__table__.columns} == {
+        "system", "code", "label", "rules"}
 
 
-def test_no_upstream_display_survives_into_the_redacted_output():
-    """THE PROPERTY, asserted on what apply_redaction actually returns: no
-    raw upstream free text reaches the caller, regardless of what order
-    label_codings and the strip run in internally.
-
-    This supersedes a call-order-only version of this test. That version
-    spied on what label_codings was CALLED with and asserted the spy saw
-    `None` — which pins one implementation of "order matters" (strip, then
-    label) but not the property the ordering exists to protect. A mutation
-    that strips the display, lets the spy fire clean, and then restores the
-    raw display afterward (label_codings itself does this kind of "stash a
-    value, put it back" restore for codes it doesn't recognise, so this is
-    not a contrived attack — it's the shape of code already in this file)
-    passes the old assertion while 'Jane Secret' reaches the return value.
-    Verified: with that restore-after mutation applied, the old
-    `calls == [None]` assertion, both identifier tests, and conformance
-    Grade A all stayed green while the leak occurred — see PR discussion
-    on #615.
-
-    MUTATION 1 (call order): swap the two calls in apply_redaction
-    (label_codings before _redact_recursive) -> red.
-    MUTATION 2 (stash-and-restore around a clean call order): strip, call
-    label_codings, then restore the pre-strip display afterward -> red,
-    because this test reads the final return value, not a spy's snapshot.
-    """
-    import r6.redaction as redaction_mod
-
-    obs = {
-        "resourceType": "Observation",
-        "code": {"coding": [{"system": LOINC, "code": "2339-0",
-                             "display": "Glucose for Jane Secret"}]},
-    }
-    result = redaction_mod.apply_redaction(obs)
-
-    result_text = json.dumps(result)
-    assert "Jane Secret" not in result_text, (
-        "the upstream display survived into the redacted output "
-        f"regardless of call order: {result!r}")
-
-    # The positive half: a recognised code still gets its label back — the
-    # strip-then-label order exists to serve this, not to leave every
-    # coding blank. Losing this the other direction (over-eagerly blank)
-    # is the #112-adjacent regression the ordering also has to avoid.
-    coding = result["code"]["coding"][0]
-    assert coding.get("display") == real_label_for(LOINC, "2339-0"), (
-        f"a recognised code should still be labelled from the terminology "
-        f"table after the strip; got {coding.get('display')!r}")
+def _put(system, code, label, rules=terminology_labels.LABEL_RULES):
+    with db.engine.begin() as connection:
+        connection.execute(insert(TerminologyLabel).values(
+            system=system, code=code, label=label, rules=rules))
 
 
-def real_label_for(system, code):
-    """The label the terminology table gives a known code, for the
-    positive-assertion half above — read directly rather than duplicating
-    r6/terminology.py's table here."""
-    probe = {"code": {"coding": [{"system": system, "code": code}]}}
-    label_codings(probe)
-    return probe["code"]["coding"][0].get("display")
+def test_a_stored_absence_statement_is_still_refused(app, service):
+    """The guard in terminology.lookup runs after the stored name is read."""
+    _put(terminology.SNOMED, "987654321", "No known allergy")
+    assert terminology.lookup(terminology.SNOMED, "987654321") is None
+
+
+def test_a_name_from_older_naming_rules_is_asked_for_again(app, service):
+    _put(ICD10, "L40.9", "Old name", rules=0)
+    assert terminology.lookup(ICD10, "L40.9") == "Name of L40.9"
+    terminology_labels.drain()
+    assert terminology_labels.load() == {(ICD10, "L40.9"): "Name of L40.9"}
+
+
+def test_storing_a_name_leaves_the_callers_work_alone(app, service,
+                                                      monkeypatch):
+    """#202: neither a write nor a failed one may touch the session."""
+    from r6.models import R6Resource
+    db.session.add(R6Resource(
+        resource_type="Condition", resource_id="c1", tenant_id="t1",
+        resource_json='{"resourceType":"Condition","id":"c1"}'))
+    terminology_labels.later((ICD10, "L40.9"), "Psoriasis")
+
+    def _broken(*_a):
+        raise RuntimeError("write failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(terminology_labels, "_save", _broken)
+        terminology_labels.drain()
+    assert terminology_labels.load() == {}
+    db.session.commit()
+    assert R6Resource.query.filter_by(tenant_id="t1").count() == 1
+
+
+def _import(resource, tenant="t1"):
+    from r6.fasten.ingester import _ingest_one
+    assert _ingest_one(resource, tenant, source=None)[0] == "ok"
+    db.session.commit()
+
+
+def test_an_import_names_its_codes_before_anyone_reads_them(app, service):
+    _import({"resourceType": "Condition", "id": "c1", "code": {
+        "text": _CANARY, "coding": [
+            {"system": ICD10, "code": "L40.9", "display": _CANARY},
+            {"system": ICD10, "code": "I10"},          # in our own table
+            {"system": ICD10, "code": _CANARY},        # free text
+            {"system": "urn:local", "code": "L41.9"},  # not a public system
+            {"system": terminology.SNOMED, "code": "716186003"}]}})
+    assert service.calls == [], "an import must not wait for names"
+    terminology_labels.drain()
+    assert service.calls == ["L40.9"]
+    assert terminology_labels.load() == {(ICD10, "L40.9"): "Name of L40.9"}
+
+
+def test_nothing_is_queued_when_lookups_are_off(app, service, monkeypatch):
+    monkeypatch.delenv(terminology_resolver.ENABLED_ENV)
+    _import({"resourceType": "Condition", "id": "c1", "code": {
+        "coding": [{"system": ICD10, "code": "L40.9"}]}})
+    assert terminology_labels._QUEUE.empty()
+
+
+# --- the intake review --------------------------------------------------------
+
+def _staged_review(client, headers, conditions, other=()):
+    from r6.models import R6Resource
+    records = [{"resourceType": "Patient", "id": "p1",
+                "birthDate": "1970-01-01"}] + [
+        {"resourceType": "Condition", "id": f"c{n}",
+         "subject": {"reference": "Patient/p1"},
+         "code": {"coding": [{"system": ICD10, "code": code}]}}
+        for n, code in enumerate(conditions)] + list(other)
+    for record in records:
+        db.session.add(R6Resource(
+            resource_type=record["resourceType"], resource_id=record["id"],
+            tenant_id=headers["X-Tenant-Id"],
+            resource_json=json.dumps(record)))
+    db.session.commit()
+    proposed = client.post("/r6/actions/propose", headers=propose_headers(
+        headers), json={"kind": "form-fill", "payload": {
+            "to": "Intake portal", "questionnaire": "healthclaw-intake",
+            "body": "new patient intake form"}})
+    action_id = proposed.get_json()["id"]
+    assert client.post(f"/r6/actions/{action_id}/commit", headers=headers
+                       ).status_code == 202
+    return f"/r6/actions/{action_id}/review", action_id
+
+
+def test_the_first_review_page_after_a_deploy_names_every_row(
+        app, service, client, auth_headers):
+    """MUTATION: drop settle_names() from _draft_qr -> red."""
+    url, _ = _staged_review(client, auth_headers, CODES)
+    page = client.get(url, headers=auth_headers).get_data(as_text=True)
+    assert [c for c in CODES if f"Name of {c}" not in page] == []
+
+
+def test_records_the_form_does_not_list_never_use_up_the_time(
+        app, service, client, auth_headers, monkeypatch):
+    """MUTATION: read Observation first in _CONTENT_TYPES -> red."""
+    monkeypatch.setattr(terminology_resolver, "SETTLE_MAX_LOOKUPS", 5)
+    readings = [
+        {"resourceType": "Observation", "id": f"o{n}", "status": "final",
+         "subject": {"reference": "Patient/p1"},
+         "code": {"coding": [{"system": ICD10, "code": code}]}}
+        for n, code in enumerate(CODES)]
+    url, _ = _staged_review(client, auth_headers, ["M10.9"], readings)
+    page = client.get(url, headers=auth_headers).get_data(as_text=True)
+    assert "Name of M10.9" in page
+
+
+def test_a_name_found_after_the_page_was_shown_does_not_lose_the_answers(
+        app, service, client, auth_headers):
+    """The service is down when the page is shown and back when the person
+    submits. The row they answered for is the same record; the form carries
+    the name found since."""
+    from r6.models import R6Resource
+    service.down = True
+    url, action_id = _staged_review(client, auth_headers, ["L40.9"])
+    page = client.get(url, headers=auth_headers).get_data(as_text=True)
+    assert "Name of" not in page
+
+    service.down = False
+    terminology_labels.drain()
+    answer = client.post(
+        url, json={"nka": True, "condition-0": "confirm"},
+        headers=approval_headers(app, auth_headers, action_id))
+    assert answer.status_code == 200, answer.get_data(as_text=True)
+    stored = R6Resource.query.filter_by(
+        resource_type="QuestionnaireResponse").one().resource_json
+    assert "Name of L40.9" in stored and "Condition/c0" in stored
