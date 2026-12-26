@@ -67,7 +67,8 @@ from r6.models import R6Resource
 from r6.redaction import apply_redaction
 from r6.safe_read import as_dict, patient_named
 from r6.sdc.intake import intake_questionnaire
-from r6.sdc.populate import POPULATED_ROW_SOURCE_URL, populate_questionnaire
+from r6.sdc.populate import (POPULATED_ROW_SOURCE_URL, one_row_per_condition,
+                             populate_questionnaire)
 from r6.terminology import ABSENCE_CONCEPTS, absence_text, is_absence_coding
 from r6 import voice as voices
 from r6.access import Scope, require_grant, require_open_tenant
@@ -514,7 +515,8 @@ def _draft_qr(action, tenant_id):
     patient = _load_patient(tenant_id, subject_ref)
     content = _gather_content(tenant_id, patient, subject_ref)
     qr, _issues = populate_questionnaire(questionnaire, patient,
-                                         content.resources)
+                                         one_row_per_condition(
+                                             content.resources))
     return questionnaire, patient, qr, content
 
 

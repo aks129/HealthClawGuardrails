@@ -326,6 +326,8 @@ def _load_stored(resource_type, resource_id, tenant_id):
 # MedicationRequest/AllergyIntolerance/Condition feed r6/sdc/populate.py's
 # list-resource population (medications/allergies/conditions repeating
 # groups on the intake Questionnaire); Observation feeds item.code matching.
+# Every Condition is listed here, repeats too: only the intake review uses
+# one_row_per_condition (#1364).
 _AUTO_LOADED_RESOURCE_TYPES = [
     ("Observation", "subject"),
     ("MedicationRequest", "subject"),
