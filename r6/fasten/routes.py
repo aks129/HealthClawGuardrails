@@ -382,9 +382,21 @@ def _handle_export_failed(payload: dict) -> None:
         _refuse_import(tenant_id, task_id, 'other connection')
         return
     if job:
-        job.status = 'failed'
-        job.failure_reason = failure_reason
-        job.completed_at = datetime.now(timezone.utc)
+        # The event may name no connection, or one whose row is gone; the
+        # job still knows whose it is.
+        tenant_id = job.tenant_id
+        # In the UPDATE, not on the loaded row: the ingest thread may finish
+        # the job after it was read above (#1349).
+        failed = (FastenJob.query
+                  .filter(FastenJob.id == job.id,
+                          FastenJob.status != 'complete')
+                  .update({'status': 'failed',
+                           'failure_reason': failure_reason,
+                           'completed_at': datetime.now(timezone.utc)},
+                          synchronize_session=False))
+        if not failed:
+            _refuse_import(tenant_id, task_id, 'already complete')
+            return
 
     add_audit_event(
         event_type='fasten_import_failed',
