@@ -35,6 +35,7 @@ from r6.audit import add_audit_event
 from r6.fasten.models import connection_revoked, tenant_closed
 from r6.log_safety import loggable_id
 from r6.models import RECORD_SOURCES, R6Resource, RecordLocked
+from r6.terminology import name_soon
 from r6.resource_ids import RESOURCE_ID_PATTERN as _RESOURCE_ID_PATTERN
 from r6.reused_patient_id import (REFUSED_CODE, REFUSED_MESSAGE,
                                   STOPPED_PARTWAY_MESSAGE, ReusedPatientId,
@@ -698,6 +699,7 @@ def _ingest_one(resource: dict, tenant_id: str,
         detail=(f'{detail}; tombstone lifted on re-ingest' if revived
                 else detail),
     )
+    name_soon(resource)
 
     return 'ok', resource_id
 

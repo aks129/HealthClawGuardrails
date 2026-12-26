@@ -70,6 +70,7 @@ from r6.sdc.populate import POPULATED_ROW_SOURCE_URL, populate_questionnaire
 from r6.terminology import ABSENCE_CONCEPTS, absence_text, is_absence_coding
 from r6 import voice as voices
 from r6.access import Scope, require_grant, require_open_tenant
+from r6.terminology_resolver import settle_names
 
 logger = logging.getLogger(__name__)
 
@@ -77,12 +78,14 @@ _MED_ACTIONS = ('yes', 'no', 'remove')
 _ITEM_ACTIONS = ('confirm', 'remove')
 
 # Where each list resource references its patient (R4 is inconsistent —
-# AllergyIntolerance uses `patient`, everything else `subject`).
+# AllergyIntolerance uses `patient`, everything else `subject`). Observation
+# is last: the form lists none, and naming them first could use up the time
+# the listed rows need (#1364).
 _CONTENT_TYPES = (
-    ('Observation', 'subject'),
     ('MedicationRequest', 'subject'),
     ('AllergyIntolerance', 'patient'),
     ('Condition', 'subject'),
+    ('Observation', 'subject'),
 )
 
 # The intake content has three states, not two: rows we found, a record we
@@ -505,7 +508,12 @@ def _draft_qr(action, tenant_id):
     items this page does not list. Propose refuses any other name; this also
     covers an action staged before it did.
 
-    Raises WhoseFormUnclear before anything is drafted."""
+    Raises WhoseFormUnclear before anything is drafted.
+
+    The submit drafts the rows again. A name found in between would differ
+    from the one the person saw, so names are settled first (#1364). That
+    narrows the gap; it does not close it when the service was down."""
+    settle_names()
     questionnaire = intake_questionnaire()
     subject_ref = (action.payload.get('subject') or {}).get('reference') \
         if isinstance(action.payload.get('subject'), dict) else None
