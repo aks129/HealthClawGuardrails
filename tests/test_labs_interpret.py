@@ -176,3 +176,11 @@ def test_one_sided_resource_range_defined_side_still_works():
     # and a value inside BOTH the lab's low and the table's high is normal
     r = interpret_observation(_obs("2823-3", 4.2, ref=ref))
     assert r["flag"] == "N"
+
+
+def test_ldl_with_no_method_stated_is_scored_like_calculated_ldl():
+    """LOINC 2089-1, the code many labs send for LDL.
+    MUTATION: drop "2089-1" from LOINC_RANGES -> red."""
+    got = interpret_observation(_obs("2089-1", 160, unit="mg/dL"))
+    assert (got["analyte"], got["flag"]) == ("LDL cholesterol", "H")
+    assert interpret_observation(_obs("2089-1", 130, unit="mg/dL"))["flag"] == "N"
