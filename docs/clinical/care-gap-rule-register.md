@@ -114,9 +114,9 @@ register most needs an initial against.
 | Field | As encoded |
 | --- | --- |
 | Population | Any sex, ages 45–75 |
-| Cadence | Every 120 months (colonoscopy interval, taken as a conservative upper bound) |
+| Cadence | **Colonoscopy: every 120 months. Flexible sigmoidoscopy (`45330`): every 60 months.** **Awaiting clinician initial** (changed in #1395) |
 | Source | `uspstf`. Guideline year: **not encoded** |
-| What closes the gap | `Procedure` with code `45378`, `45380`, `45385`, `44388` or `45330` |
+| What closes the gap | `Procedure` with code `45378`, `45380` or `45385` (colonoscopy), `44388` (colonoscopy through a stoma) or `45330` (flexible sigmoidoscopy) |
 | What is NOT read | **stool-based tests (FIT or Cologuard)** — accepted by USPSTF on their own schedules, and arriving as lab `Observation`s rather than `Procedure`s. This rule reads neither |
 | Related eCQM | CMS130 (related, not implemented) |
 | Status | **indeterminate by design** |
@@ -126,6 +126,17 @@ reports "due". A patient screening exactly as advised with annual FIT would
 have matched nothing and been told they were overdue. Instead it reports
 `indeterminate` and says what was not read, and the patient still gets a line
 telling them to raise it with their clinician (#425, #428, #436).
+
+With both tests on file, the one that covers the person for longer decides, and
+the date and interval shown are that test's. When the sigmoidoscopy on file has
+run out and nothing else counts, the answer is `indeterminate` and states **no
+interval**: "every 10 years" would tell that person they have years to go.
+
+Two limits. USPSTF also accepts a sigmoidoscopy every 10 years **with a yearly
+FIT**; this rule reads no FIT, so a person on that schedule gets the same
+"could not check" answer once the sigmoidoscopy is over 5 years old. And a
+colonoscopy counts for its full interval whatever it found and whether or not
+it was completed: neither is read.
 
 ---
 

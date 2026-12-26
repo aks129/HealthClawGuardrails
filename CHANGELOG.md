@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Care gaps: a flexible sigmoidoscopy (`45330`) now counts as colorectal
+  screening for 5 years, as USPSTF recommends, not for the 10 years of a
+  colonoscopy. After that, with nothing newer, the answer is that we can't
+  tell, and it states no interval. With both on file, the one that covers the
+  person for longer decides (#1395).
 - One record with a malformed field no longer stops the intake form. The
   field reads as absent and the record is still listed. A medicine whose
   status cannot be read is listed too, so the person is asked about it, unless
