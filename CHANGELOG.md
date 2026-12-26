@@ -14,6 +14,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   medicine and condition had its name. Sources, versions and notices are in
   `THIRD_PARTY_NOTICES.md` and on the About page. The visit brief now names
   medicines before conditions when it has to ask the live service (#1364).
+- A code goes to a public code service only when it has the format of its code
+  system. Before, the Curatr quality scan sent whatever stood in the code
+  slot, and the name lookup did so for ICD-10 and LOINC. The scan reports such
+  an entry as "Unreadable code", without repeating the text (#1380).
 - `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
   through `medicationReference` now goes, with the stored Medication's codes
   in `medicationCodeableConcept` and our label. Before, every such order was
