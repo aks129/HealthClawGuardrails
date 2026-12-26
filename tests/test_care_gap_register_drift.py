@@ -155,6 +155,27 @@ def test_every_age_band_is_stated_against_the_cadence_it_actually_carries():
                 "as correct")
 
 
+def test_a_code_with_its_own_cadence_is_stated_beside_it():
+    """A rule may give one test its own interval (#1395). Both numbers being
+    somewhere in the section would pass with the two swapped, so each code
+    and its months sit in one clause, as for the age bands above.
+
+    MUTATION: swap the two cadences in the colorectal Cadence row -> red.
+    """
+    sections = _sections()
+    ruled = [r for r in CARE_GAP_RULES if r.get("code_cadences")]
+    assert ruled, "no rule carries code_cadences: this test asserts nothing"
+    for rule in ruled:
+        for test in rule["code_cadences"]:
+            assert test["codes"], f"{rule['id']}: an entry names no code"
+            for code in test["codes"]:
+                assert re.search(
+                    rf"`{code}`[^.|\n]*\b{test['cadence_months']} months\b",
+                    sections[rule["id"]][1]), (
+                    f"{rule['id']}: {code} is not stated beside its "
+                    f"{test['cadence_months']} months")
+
+
 def test_no_cadence_is_claimed_that_the_rule_does_not_have():
     """The reverse: a stale month figure left behind after a cadence moved.
 
@@ -165,7 +186,9 @@ def test_no_cadence_is_claimed_that_the_rule_does_not_have():
     for rule in CARE_GAP_RULES:
         section = sections[rule["id"]][1]
         allowed = {rule["cadence_months"]}
-        allowed |= {b["cadence_months"] for b in rule.get("cadence_bands") or ()}
+        allowed |= {b["cadence_months"] for key in
+                    ("cadence_bands", "code_cadences")
+                    for b in rule.get(key) or ()}
         claimed = {int(n) for n in re.findall(r"\b(\d+) months\b", section)}
         assert claimed <= allowed, (
             f"{rule['id']}: register states {sorted(claimed - allowed)} "
