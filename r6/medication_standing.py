@@ -1,0 +1,80 @@
+"""Does an order say that the person takes a medicine now? (#1300, #1379)
+
+One rule for every page that lists current medicines. It reads the record's
+own flags and never its text.
+
+Why `intent: plan` is not simply "planned": US Core's Medication List page
+(https://hl7.org/fhir/us/core/medication-list.html) uses it for REPORTED
+medicines, the over-the-counter and self-prescribed ones among them, and asks
+clients to read `intent=order,plan` for a list of active medicines.
+"""
+
+from r6.safe_read import subject_reference
+
+#: May be listed as a current medicine.
+LISTED = "listed"
+#: Finished, called off, made in error, or a draft.
+PAST = "past"
+#: An order NOT to use the medicine.
+DO_NOT_TAKE = "do-not-take"
+#: `doNotPerform` is there and is neither true nor false.
+UNREADABLE = "unreadable"
+#: A proposal, or one option among others.
+ONLY_PLANNED = "only-planned"
+#: A plan with no sign that it reports a medicine the person takes.
+NOT_CONFIRMED = "not-confirmed"
+
+_TELL = " Tell the clinic if you take it."
+#: What a page says of an order it does not list as current: a heading, a
+#: sentence, and one more for the person whose records they are. In the order
+#: they are shown. PAST has none: it names no medicine.
+WORDS = {
+    DO_NOT_TAKE: ("Do not take", "There is an order on record not to use "
+                  "this. Check with a pharmacist or doctor.", ""),
+    UNREADABLE: ("We can't tell", "We couldn't read if this is an order to "
+                 "use the medicine or an order not to use it. Check with a "
+                 "pharmacist or doctor.", ""),
+    ONLY_PLANNED: ("Only planned", "This was suggested, not prescribed.",
+                   _TELL),
+    NOT_CONFIRMED: ("Planned or reported", "This is not a prescription we "
+                    "can confirm.", _TELL),
+}
+
+#: "ended" is R6.
+_PAST_STATUSES = frozenset({"ended", "stopped", "completed", "cancelled",
+                            "entered-in-error", "draft"})
+_REPORTERS = ("Patient", "RelatedPerson")
+
+
+def _is_reported(order):
+    """The record marks itself as a report of a medicine, not an order."""
+    if order.get("reportedBoolean") is True or order.get("reported") is True:
+        return True
+    if subject_reference(order, "reportedReference"):
+        return True
+    requester = subject_reference(order, "requester") or ""
+    return any(f"/{kind}/" in f"/{requester}" for kind in _REPORTERS)
+
+
+def standing(order):
+    """What a MedicationRequest says, as one of the words above.
+
+    Status first: a stopped order is past, reported or not. Then the flag:
+    an order not to use a medicine is that whatever its intent. A status or
+    an intent that is missing, or that we do not recognise, does not take an
+    order off the list; the page asks the person instead.
+    """
+    status = order.get("status")
+    if isinstance(status, str) and status in _PAST_STATUSES:
+        return PAST
+    not_to_use = order.get("doNotPerform")
+    if not_to_use is True:
+        return DO_NOT_TAKE
+    if not_to_use is not None and not_to_use is not False:
+        return UNREADABLE
+    intent = order.get("intent")
+    if intent in ("proposal", "option"):
+        return ONLY_PLANNED
+    if intent == "plan" and not _is_reported(order):
+        return NOT_CONFIRMED
+    return LISTED
