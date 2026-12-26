@@ -106,7 +106,8 @@ _SERVICES = {
 # during an outage would wait for its timeout. The service is paused for
 # a minute. The code that failed waits longer, so that one code a service
 # never answers for cannot keep that service paused. About ten such codes
-# still could: each pauses it for one minute in ten.
+# still could: each pauses it for one minute in ten. The cost: a good code
+# that is asked for when the service fails has no live name for ten minutes.
 PAUSE_SECONDS = 60.0
 CODE_PAUSE_SECONDS = 600.0
 _PAUSED_UNTIL: dict[str | tuple[str, str], float] = {}
@@ -218,7 +219,7 @@ def resolve(system: str, code: str) -> str | None:
 
     if _paused(_SERVICES[system]) or _paused(key) or not _budget_allows():
         # Not cached as a miss: the code is unresolved because we ran out of
-        # room or the service is paused, not because the terminology server
+        # room, or the service or this code is paused, not because the terminology server
         # said no. Caching it here would make one slow request poison the
         # label forever.
         return None
@@ -245,8 +246,8 @@ def resolve(system: str, code: str) -> str | None:
     except _rxnav_mod.NoRoom:
         return None     # our budget ended, not the service: no pause
     except Exception as exc:  # noqa: BLE001 — never worth failing a read
-        # Not the code or a traceback: a code slot can hold free text, and
-        # the error can quote the URL. Each process logs its own pauses.
+        # Not the code, which stays out of the logs, nor a traceback: the
+        # error can quote the URL. Each failed request logs one line.
         logger.info("terminology lookup failed (system %s, %s); %s is "
                     "paused for %d seconds", system, type(exc).__name__,
                     _SERVICES[system], int(PAUSE_SECONDS))

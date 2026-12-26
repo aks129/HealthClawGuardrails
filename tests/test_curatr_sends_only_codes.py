@@ -100,5 +100,5 @@ def test_a_system_we_do_not_look_up_is_reported_as_before(sent):
 
 def test_the_formats_are_the_ones_the_name_lookup_uses():
     """MUTATION: change one of a pair -> red."""
-    assert CODE_SHAPES[SNOMED].pattern == terminology._SNOMED_CODE.pattern
+    assert terminology._SNOMED_CODE is CODE_SHAPES[SNOMED]
     assert CODE_SHAPES[RXNORM].pattern == rxnav._RXCUI.pattern
