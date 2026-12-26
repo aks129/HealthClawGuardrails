@@ -117,12 +117,13 @@ DOSE_NOT_LISTED = "How to take it isn't shown here."
 #: An order whose status is missing, malformed, or not one FHIR defines.
 #: Shown, never dropped: a list with a hole in it looks complete (#1297).
 MEDICINE_UNCLEAR = ("We couldn't read all of this record, so we can't tell if "
-                    "this is a current medicine. Check with a pharmacist or "
-                    "doctor.")
+                    "this is a current medicine.")
 #: An order whose status is "unknown": the record was read, and it says the
 #: source does not know.
 MEDICINE_NOT_STATED = ("This record doesn't say if this is a current "
-                       "medicine. Check with a pharmacist or doctor.")
+                       "medicine.")
+#: Added to either of those two for the person whose records they are.
+CHECK_WITH = " Check with a pharmacist or doctor."
 #: Added to an order that is set apart when its status is not "active".
 ORDER_ON_HOLD = " The record says the order is on hold."
 ORDER_MAY_HAVE_ENDED = " We can't tell if the order still applies."
@@ -608,9 +609,11 @@ def build_medications(medication_requests: list[dict],
         if why == LISTED:
             # Dosage.text is free text from the source system, with no code
             # to label it by, so it is not shown (#884 QA F3).
-            value = (MEDICINE_NOT_STATED if status == "unknown"
-                     else DOSE_NOT_LISTED if status == "active"
-                     else MEDICINE_UNCLEAR)
+            value = DOSE_NOT_LISTED
+            if status != "active":
+                value = (MEDICINE_NOT_STATED if status == "unknown"
+                         else MEDICINE_UNCLEAR)
+                value += "" if voice == SAMPLE else CHECK_WITH
             rows = current
         else:
             heading, value, tell = WORDS[why]

@@ -10,8 +10,6 @@ import pytest
 
 from r6.brief.engine import (
     DOSE_NOT_LISTED,
-    MEDICINE_NOT_STATED,
-    MEDICINE_UNCLEAR,
     MEDICINE_UNNAMED,
     build_medications,
 )
@@ -28,6 +26,10 @@ NOT_TO_USE = ('There is an order on record not to use this. Check with a '
 ODD = [5, 'x', True, None, [], ['x'], {}, {'coding': 5}, {'coding': 'x'},
        {'coding': True}, {'coding': [5]}, {'coding': None},
        {'coding': {'code': 'x'}}]
+CHECK = ' Check with a pharmacist or doctor.'
+UNCLEAR = ("We couldn't read all of this record, so we can't tell if this is "
+           'a current medicine.')
+NOT_STATED = "This record doesn't say if this is a current medicine."
 CURRENT = ('Metformin 500 mg', DOSE_NOT_LISTED)
 #: fields of the order -> its name and its sentence
 APART = [
@@ -87,12 +89,13 @@ def test_one_that_may_be_current_keeps_its_plain_name(fields):
 
 
 @pytest.mark.parametrize('status,value', [
-    ('unknown', MEDICINE_NOT_STATED), (None, MEDICINE_UNCLEAR),
-    ('', MEDICINE_UNCLEAR), ('nonsense', MEDICINE_UNCLEAR),
-    (['active'], MEDICINE_UNCLEAR), ({'code': 'active'}, MEDICINE_UNCLEAR),
-    (5, MEDICINE_UNCLEAR)], ids=repr)
+    ('unknown', NOT_STATED), (None, UNCLEAR),
+    ('', UNCLEAR), ('nonsense', UNCLEAR),
+    (['active'], UNCLEAR), ({'code': 'active'}, UNCLEAR),
+    (5, UNCLEAR)], ids=repr)
 def test_a_status_that_does_not_tell_keeps_the_row_and_says_so(status, value):
     """MUTATION: drop it -> red. MUTATION: drop either sentence -> red."""
+    value += CHECK
     assert _rows(_order(status=status)) == [('Penicillin', value)]
     if status is None:
         order = _order()
@@ -145,9 +148,11 @@ def test_the_sample_sentences_ask_nothing_of_the_reader():
     """The headings are the same in both voices.
     MUTATION: drop the voice -> red.
     MUTATION: keep the advice in the sentence itself -> red."""
-    values = [value for _, value in _rows(
-        *(_order(**fields) for fields, *_ in APART), voice=SAMPLE)]
-    assert len(values) == len(APART)
+    values = [value for _, value in _rows(*(
+        _order(**dict(fields, status=status))
+        for fields in [{}] + [fields for fields, *_ in APART]
+        for status in ('active', 'unknown', None)), voice=SAMPLE)]
+    assert len(values) == 3 * (len(APART) + 1)
     assert not [v for v in values if {'you', 'check', 'tell'} & set(
         v.replace("can't tell", '').lower().split())]
 
@@ -165,6 +170,9 @@ def test_the_brief_opens_and_never_calls_one_current(
                        medicationReference=odd, dosageInstruction=odd,
                        intent=odd, requester=odd, reportedReference=odd)
                 for i, odd in enumerate(ODD)]
+    records += [_order(rid='f%d' % i, doNotPerform=odd, reported=odd,
+                       reportedBoolean=odd)
+                for i, odd in enumerate(ODD) if odd not in (True, None)]
     records += [_order(rid='a%d' % i, **fields)
                 for i, (fields, *_) in enumerate(APART)]
     with app.app_context():
@@ -185,6 +193,9 @@ def test_the_brief_opens_and_never_calls_one_current(
         json.loads(e['valueString']) for e in section['extension'])]
     assert sorted(label for label, _ in rows) == sorted(
         ['Metformin 500 mg', 'Penicillin'] + [MEDICINE_UNNAMED] * len(ODD)
+        + ["We can't tell: Penicillin"] * (len(ODD) - 2)
         + [label for _, label, _ in APART])
-    assert CURRENT in rows and ('Penicillin', MEDICINE_UNCLEAR) in rows
-    assert any(TELL in value for _, value in rows) is not sample
+    assert CURRENT in rows
+    assert ('Penicillin', UNCLEAR + ('' if sample else CHECK)) in rows
+    for advice in (TELL, CHECK):
+        assert any(advice in value for _, value in rows) is not sample
