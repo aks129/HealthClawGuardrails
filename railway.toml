@@ -13,7 +13,7 @@
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
-watchPatterns = ["**/*.py", "templates/**", "static/**", "pyproject.toml"]
+watchPatterns = ["**/*.py", "templates/**", "static/**", "r6/data/**", "pyproject.toml"]
 
 [deploy]
 healthcheckPath = "/r6/fhir/health"

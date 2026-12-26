@@ -358,7 +358,8 @@ def about():
     Terms section 13, so every reader who needed to know who stands behind the
     guardrails had to open the legal page to find out.
     """
-    return render_template('about.html')
+    from r6.code_names import sources
+    return render_template('about.html', code_name_sources=sources())
 
 
 @web_blueprint.route('/security')

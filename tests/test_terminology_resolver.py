@@ -71,8 +71,9 @@ def test_disabled_by_default_makes_no_call(monkeypatch):
 def test_enabled_resolves_a_code_the_static_table_lacks(monkeypatch):
     rec = _Recorder({"valid": True, "display": "Psoriasis, unspecified"})
     _install(monkeypatch, rec)
-    assert terminology.lookup(ICD10, "L40.9") == "Psoriasis, unspecified"
-    assert rec.calls == [(ICD10, "L40.9")]
+    # L40.7 is not a real code, so the file of names lacks it too.
+    assert terminology.lookup(ICD10, "L40.7") == "Psoriasis, unspecified"
+    assert rec.calls == [(ICD10, "L40.7")]
 
 
 def test_the_static_table_still_wins_and_makes_no_call(monkeypatch):
@@ -90,7 +91,7 @@ def test_an_exception_is_swallowed_and_reads_as_unlabelled(monkeypatch):
     on a patient's chat message.
     """
     _install(monkeypatch, _Recorder(raises=RuntimeError("tx down")))
-    assert terminology.lookup(ICD10, "L40.9") is None
+    assert terminology.lookup(ICD10, "L40.7") is None
 
 
 def test_a_malformed_response_reads_as_unlabelled(monkeypatch):

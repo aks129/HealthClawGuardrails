@@ -21,7 +21,7 @@ pytestmark = pytest.mark.extension
 
 ICD10 = "http://hl7.org/fhir/sid/icd-10-cm"
 ICD9 = "http://hl7.org/fhir/sid/icd-9-cm"
-UNKNOWN_CODE = "Q99.9"
+UNKNOWN_CODE = "Q99.7"
 
 
 def _condition(system: str, code: str, **coding_fields) -> dict:

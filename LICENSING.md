@@ -26,4 +26,6 @@ Commercial questions or partnership interest: **license@healthclaw.io**.
 Contributions are DCO-signed (`git commit -s`) so licensing stays clean —
 see [CONTRIBUTING.md](CONTRIBUTING.md). Vendored components keep their own
 licenses and notices (e.g. `src/ktc/` is MIT from
-jmandel/kill-the-clipboard-skill).
+jmandel/kill-the-clipboard-skill). The names of codes in `r6/data/` have
+their own sources and terms: see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
