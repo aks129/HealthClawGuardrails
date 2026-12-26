@@ -7,6 +7,75 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Names for ICD-10-CM, RxNorm and CVX codes now ship with the app, in
+  `r6/data/code_names.sqlite3`. They are used after our own wording and before
+  the live lookup, which still answers for other codes when it is switched on.
+  Before, a page could need several reloads after a deploy until every
+  medicine and condition had its name. Sources, versions and notices are in
+  `THIRD_PARTY_NOTICES.md` and on the About page. The visit brief now names
+  medicines before conditions when it has to ask the live service (#1364).
+- Intake form: a medicine the person answers "Not anymore" about is no longer
+  printed under "Current medications". The form lists it under "Medications
+  the patient says they no longer take", and the page says so. The PDF's note
+  about orders left off the list now says the patient was not asked about
+  them, so it is not read as covering those medicines (#1382).
+- Care gaps: a flexible sigmoidoscopy (`45330`) now counts as colorectal
+  screening for 5 years, as USPSTF recommends, not for the 10 years of a
+  colonoscopy. After that, with nothing newer, the answer is that we can't
+  tell, and it states no interval. With both on file, the one that covers the
+  person for longer decides (#1395).
+- Intake form: the PDF no longer prints a dash for a medicine's dose or for a
+  medicine we cannot name, which read as "none on record". It says in words
+  that we could not show it and to ask the patient, and so does an empty list
+  of current medicines (#1393).
+- Care gaps: a diabetes entry marked as ruled out, or as entered in error, no
+  longer makes the A1c check apply, there or in the visit brief (#1308).
+- When the live service for code names fails or times out, the code is asked
+  for again later. Before, the failure was kept as "no name" until the next
+  restart. After a failure that service is paused for 60 seconds, and the code
+  that failed for 10 minutes. A failed lookup no longer writes the code to the
+  debug log (#1364, #1373).
+- The visit brief and the intake review show one row for a condition sent
+  twice, once coded in ICD-10-CM and once in SNOMED CT, when the name and the
+  statuses are the same. Rows with different words stay apart. A row that
+  stands for several records cites all of them, so confirming or removing it
+  on the form covers each one (#1364).
+- Intake form: an order not to use a medicine, a proposal, and a plan that is
+  not marked as reported are no longer listed as current medicines. The review
+  page names them apart, and the PDF tells the clinic that some orders are not
+  in the list. An order with no status is listed for the person to answer. The
+  page also says when past orders are not shown. A medicine that is listed and
+  also has an order not to use it shows in both places (#1300, #1379).
+- One record with a malformed field no longer stops the intake form. The
+  field reads as absent and the record is still listed. A medicine whose
+  status cannot be read is listed too, so the person is asked about it, unless
+  the order may be one not to use it, and `$populate` says on its row that it
+  may not be current. It says the same when the intent is missing or not
+  recognised. `$populate` reads stored patient references and
+  readings the same way, and a reading whose value is not of the type it
+  claims gives no answer (#1373, #1300, #1307).
+- Visit brief: an order not to use a medicine reads "Order not to use: ...", a
+  proposal "Only planned: ...", and a plan that is not marked as reported
+  "Planned or reported: ...". None reads as a current medicine. Each says
+  when the order is on hold or may no longer apply. A medicine with one order
+  to use it and one not to has a row for each. An order whose status is missing or malformed keeps its row and
+  says so, and no malformed field of an order stops the brief (#1293, #1379).
+- A code goes to a public code service only when it has the format of its code
+  system. Before, the Curatr quality scan sent whatever stood in the code
+  slot, and the name lookup did so for ICD-10 and LOINC. The scan reports such
+  an entry as "Unreadable code", without repeating the text (#1380).
+- `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
+  through `medicationReference` now goes, with the stored Medication's codes
+  in `medicationCodeableConcept` and our label. Before, every such order was
+  kept home. An order is still kept home, and counted in `X-Records-Held`,
+  when its Medication is not on file, is not coded, was marked entered in
+  error, has a status we cannot read or carries a modifier, or is coded only
+  outside RxNorm (unless the order arrived with its own profile claim).
+- Intake form: once a form is being made or is finished, its PDF and the
+  answers the person approved cannot be rewritten. A PUT on either answers 403,
+  `Bundle/$ingest-context` answers 400, a file upload reports the entry as
+  `locked_record`, and other imports count it as refused. The name in the PDF title comes from the approved answers, so a
+  later rename does not change it (#1171).
 - Imports: a Patient that would replace a stored one under the same id is
   refused when it came from a different recorded source, or when its details
   do not show the same person (#1321). None of that import is stored, except

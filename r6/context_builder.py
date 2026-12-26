@@ -125,6 +125,8 @@ class ContextBuilder:
                         # Raises: the whole bundle is refused (#1321). This
                         # route records no channel, so only details compare.
                         refuse_reused_id(existing, resource, None)
+                    # Raises RecordLocked for an approved form's records
+                    # (#1171); the route answers 400 and audits it.
                     existing.update_resource(resource_json)
                     # A re-ingest of a tombstoned (tenant, type, id) revives
                     # it, as r6/fasten/ingester.py does (#509 defect 2), and

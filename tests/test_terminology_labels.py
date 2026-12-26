@@ -95,14 +95,17 @@ def test_labelling_never_invents_a_field_on_an_empty_concept():
     assert out["code"] == {}
 
 
-def test_every_code_the_live_demo_tenant_serves_has_a_label():
+def test_every_code_the_live_demo_tenant_serves_has_a_label(monkeypatch):
     """Measured from the deployed demo tenant on 2026-08-01.
 
     These are what the HIMSS demo actually shows; if one loses its label the
     demo silently regresses to "unlabeled record, code ...". Unknown-code
     behavior is covered separately by test_207_unreadable_never_absent.py;
     demo coverage and the unreadable fallback are both required.
+    MUTATION: delete the (ICD10, "I10") row -> red. The shipped file is left
+    out, since it would name that code in other words.
     """
+    monkeypatch.setattr("r6.code_names.name_of", lambda *_a: None)
     live = [(LOINC, "2339-0"), (LOINC, "4548-4"), (LOINC, "55284-4"),
             (LOINC, "2823-3"), (LOINC, "85354-9"), (LOINC, "13457-7"),
             (ICD9, "250.00"), (ICD10, "E11.9"), (ICD10, "I10"),

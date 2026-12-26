@@ -62,11 +62,15 @@ from r6.actions.routes import _error, _tenant_or_none, actions_blueprint
 from r6.audit import add_audit_event, record_audit_event
 from r6.internal_auth import internal_secret_presented
 from r6.actions.vocabulary import MEDICINE_UNNAMED
+from r6.medication_names import with_medication_names
+from r6.medication_standing import PAST, WORDS
 from r6.models import R6Resource
 from r6.redaction import apply_redaction
 from r6.safe_read import as_dict, patient_named
 from r6.sdc.intake import intake_questionnaire
-from r6.sdc.populate import POPULATED_ROW_SOURCE_URL, populate_questionnaire
+from r6.sdc.populate import (MEDICINES_LEFT_OFF_URL, POPULATED_ROW_SOURCE_URL,
+                             medicines_left_off, one_row_per_condition,
+                             populate_questionnaire)
 from r6.terminology import ABSENCE_CONCEPTS, absence_text, is_absence_coding
 from r6 import voice as voices
 from r6.access import Scope, require_grant, require_open_tenant
@@ -485,6 +489,7 @@ def _gather_content(tenant_id, patient, subject_ref=None):
                 # page must not report as "none found".
                 unanchored = True
 
+    content = with_medication_names(content, tenant_id)
     if unanchored:
         return IntakeContent(resources=content,
                              reason=CONTENT_REASON_UNANCHORED)
@@ -512,7 +517,8 @@ def _draft_qr(action, tenant_id):
     patient = _load_patient(tenant_id, subject_ref)
     content = _gather_content(tenant_id, patient, subject_ref)
     qr, _issues = populate_questionnaire(questionnaire, patient,
-                                         content.resources)
+                                         one_row_per_condition(
+                                             content.resources))
     return questionnaire, patient, qr, content
 
 
@@ -640,6 +646,24 @@ def _is_absence_entry(row, absence_refs):
     return _leaf_value(row, 'allergies.item.allergen') in _ABSENCE_ENTRY_TEXTS
 
 
+def _left_off_view(resources, patient, sample):
+    """What the page says of the orders that are not on the form (#1300): a
+    note per standing, with each name once (and what its status leaves in
+    doubt), and how many records when there are several; and whether any order is past, which names no medicine."""
+    names = {}
+    for why, name, note in medicines_left_off(resources, patient):
+        counts = names.setdefault(why, {})
+        key = (name or "A medicine we can't name", note)
+        counts[key] = counts.get(key, 0) + 1
+    notes = [{'why': why, 'heading': heading,
+              'says': says if sample else says + tell,
+              'names': [name + (' (%d records)' % n if n > 1 else '')
+                        + (': ' + note if note else '')
+                        for (name, note), n in names[why].items()]}
+             for why, (heading, says, tell) in WORDS.items() if why in names]
+    return {'left_off_notes': notes, 'past_orders': PAST in names}
+
+
 def _view_rows(draft_qr, absence_refs=frozenset()):
     """Build the template's per-item view model from the draft QR."""
     meds = []
@@ -703,7 +727,7 @@ def review_form(action_id):
         if voice != voices.PATIENT and not internal_secret_presented():
             voice = voices.PATIENT
         try:
-            _questionnaire, _patient, draft_qr, content = _draft_qr(
+            _questionnaire, patient, draft_qr, content = _draft_qr(
                 action, tenant_id)
         except WhoseFormUnclear:
             # Approved before the second record arrived: a form was made, so
@@ -733,7 +757,9 @@ def review_form(action_id):
             template, context = 'action_review.html', dict(
                 action_id=action_id, demographics=demographics,
                 meds=meds, allergies=allergies, conditions=conditions,
-                record_readable=content.resolved, record_reason=content.reason)
+                record_readable=content.resolved, record_reason=content.reason,
+                **_left_off_view(content.resources, patient,
+                                 voice == voices.SAMPLE))
         if voice == voices.SAMPLE:
             context.update(voice=voice, sample_banner=voices.SAMPLE_BANNER)
     else:
@@ -1010,14 +1036,18 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
                        allergy_rows, allergy_decisions, nka_affirmed,
                        condition_rows, condition_decisions):
     """Assemble the completed QuestionnaireResponse: the shown demographics,
-    only kept meds/allergies/conditions included, and the NKA boolean set
-    ONLY from the explicit attestation.
+    only kept allergies/conditions included, and the NKA boolean set ONLY
+    from the explicit attestation. A medicine answered "yes" is under
+    `medications`, "no" under `medications-no-longer-taken`, and "remove" is
+    left out.
 
     Built item by item from fixed ids (#1170), never by copying a draft
     group: a group copied whole carried any leaf the draft held, including
     one the page never listed, into the answers the person approved. Each
-    item keeps its linkId, its answer and the "from your records" marker,
-    and no text — the PDF prefers an item's own text over the label."""
+    item keeps its answer and the "from your records" marker, and no text —
+    the PDF prefers an item's own text over the label. It keeps its linkId
+    too, except a medicine answered "no": _no_longer_taken gives that row the
+    ids of its own section, and delivery refuses the form without them."""
     from r6.actions.models import _utcnow
 
     items = []
@@ -1032,9 +1062,24 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
     allergy_rows = [_fixed_row(row) for row in allergy_rows]
     condition_rows = [_fixed_row(row) for row in condition_rows]
     kept_meds = [row for row, decision in zip(med_rows, med_decisions)
-                 if decision != 'remove']
+                 if decision == 'yes']
     meds_group = {'linkId': 'medications', 'item': list(kept_meds)}
     items.append(meds_group)
+    left_off = [ext for group in draft_qr.get('item', [])
+                if group.get('linkId') == 'medications'
+                for ext in group.get('extension') or []
+                if ext.get('url') == MEDICINES_LEFT_OFF_URL]
+    if left_off:
+        meds_group['extension'] = left_off
+
+    # Not under "Current medications", and not left out (#1382). Held by
+    # tests/actions/test_intake_no_longer_taken.py::
+    # test_not_anymore_is_listed_apart_and_not_as_current.
+    no_longer_taken = [_no_longer_taken(row) for row, decision
+                       in zip(med_rows, med_decisions) if decision == 'no']
+    if no_longer_taken:
+        items.append({'linkId': 'medications-no-longer-taken',
+                      'item': no_longer_taken})
 
     kept_allergies = [row for row, decision in zip(allergy_rows,
                                                    allergy_decisions)
@@ -1069,6 +1114,16 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
         qr['subject'] = {'reference': 'Patient/%s' % subject['id']}
         qr['source'] = {'reference': 'Patient/%s' % subject['id']}
     return qr
+
+
+def _no_longer_taken(row):
+    """A medicine row under the ids of the "no longer take" section, by name
+    only. Redaction removes the directions, so the dose is always blank, and
+    asking the clinic about the dose of a medicine the person stopped adds
+    nothing."""
+    return dict(row, linkId='medications-no-longer-taken.item', item=[
+        dict(leaf, linkId='medications-no-longer-taken.item.name')
+        for leaf in row['item'] if leaf['linkId'] == 'medications.item.name'])
 
 
 def _source_marker(item):
