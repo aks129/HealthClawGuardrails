@@ -87,9 +87,13 @@ def rxnorm(path):
         step = ("contains" if tty in ("GPCK", "BPCK")
                 else "consists_of" if tty in ("SCD", "SBD")
                 else "has_ingredient")
-        # An SBDC says a brand's plain components (SCDC) again. Any other
-        # part we do not know would be left out of the name without a word.
-        parts = links[rxcui][step] - branded - {rxcui}
+        # An SBDC is a component under a brand name: use the plain ones
+        # (SCDC) it stands for. A part we do not know, or an SBDC that leads
+        # to no plain one, would be left out of the name without a word.
+        parts = set()
+        for part in links[rxcui][step] - {rxcui}:
+            plain = links[part]["tradename_of"] if part in branded else None
+            parts |= plain or {part}
         if not parts or not parts <= concepts.keys():
             sys.exit(f"{tty} {rxcui} in a pack: a part or its ingredient is "
                      "not in the file, so the name would leave one out")

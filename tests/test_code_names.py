@@ -85,7 +85,7 @@ def test_a_brand_is_named_by_its_generic_and_a_brand_name_alone_never():
 
 def test_the_file_agrees_with_what_rxnav_answered():
     """The recorded answers of the live service, by the same rule.
-    MUTATION: drop has_ingredient from the build script's links -> red."""
+    MUTATION: have the build script keep the RxNorm name of a brand -> red."""
     recorded = json.loads(
         (ROOT / "tests/fixtures/rxnav_concepts.json").read_text())
     checked = set()
@@ -110,15 +110,15 @@ def test_a_pack_with_branded_parts_names_every_ingredient(code, name):
     assert code_names.name_of(RXNORM, code) == name
 
 
-def _release(tmp_path, without=()):
+def _release(tmp_path, without=(), unlinked=(), also=()):
     """A made-up RxNorm release: a pack (1) of a plain medicine (2) and a
-    brand (3), whose component is also there under the brand name (6)."""
+    brand (3), whose component (5) is also there under the brand name (6)."""
     concepts = {"1": "GPCK", "2": "SCD", "3": "SBD", "4": "SCDC", "5": "SCDC",
                 "6": "SBDC", "7": "IN", "8": "IN"}
     links = [("1", "contains", "2"), ("1", "contains", "3"),
              ("2", "consists_of", "4"), ("3", "consists_of", "5"),
              ("3", "consists_of", "6"), ("4", "has_ingredient", "7"),
-             ("5", "has_ingredient", "8")]
+             ("6", "tradename_of", "5"), ("5", "has_ingredient", "8"), *also]
 
     def _row(fields):
         return "|".join(fields.get(n, "") for n in range(18)) + "|\n"
@@ -130,12 +130,17 @@ def _release(tmp_path, without=()):
                   16: "O" if c in without else "N"})
             for c, tty in concepts.items()))
         z.writestr("rrf/RXNREL.RRF", "".join(
-            _row({4: a, 7: rela, 0: b, 10: "RXNORM"}) for a, rela, b in links))
+            _row({4: a, 7: rela, 0: b, 10: "RXNORM"})
+            for a, rela, b in links if (a, b) not in unlinked))
     return path
 
 
-def test_the_build_names_every_ingredient_of_a_pack(tmp_path):
-    _version, names = build_code_names.rxnorm(_release(tmp_path))
+@pytest.mark.parametrize("unlinked", [(), [("3", "5")]])
+def test_the_build_names_every_ingredient_of_a_pack(tmp_path, unlinked):
+    """Also when a brand has its component under the brand name only.
+    MUTATION: leave out components under a brand name -> red."""
+    _version, names = build_code_names.rxnorm(
+        _release(tmp_path, unlinked=unlinked))
     assert names["1"] == "name7 / name8 pack"
 
 
@@ -146,6 +151,16 @@ def test_the_build_stops_when_a_part_of_a_pack_is_not_current(
     MUTATION: skip a part that is not in the list -> red."""
     with pytest.raises(SystemExit, match="would leave one out"):
         build_code_names.rxnorm(_release(tmp_path, without=missing))
+
+
+def test_the_build_stops_when_a_branded_component_has_no_plain_one(tmp_path):
+    """The brand (3) also has a plain component (4) of another ingredient, so
+    it would get a name, but without the ingredient of 6.
+    MUTATION: leave out components under a brand name -> red."""
+    path = _release(tmp_path, unlinked=[("3", "5"), ("6", "5")],
+                    also=[("3", "consists_of", "4")])
+    with pytest.raises(SystemExit, match="would leave one out"):
+        build_code_names.rxnorm(path)
 
 
 def _all(sql):
