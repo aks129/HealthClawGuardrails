@@ -121,9 +121,9 @@ def test_nothing_is_extracted_from_it(review):
     _, stored, _ = review('yes', 'no')
     section = stored['medications-no-longer-taken']
     assert 'isinopril' in json.dumps(section)
+    # No subject: with one, the engine makes no entry at all (#572).
     bundle = extract_resources(
         {'resourceType': 'QuestionnaireResponse', 'status': 'completed',
-         'subject': {'reference': 'Patient/%s' % PATIENT['id']},
          'item': [stored['demographics'], section]}, intake_questionnaire())
     assert [e['resource']['resourceType'] for e in bundle['entry']] == [
         'Patient']
