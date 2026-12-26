@@ -24,9 +24,8 @@ from dataclasses import dataclass, field
 
 from r6 import terminology
 from r6.labs.interpret import LOINC_RANGES
-from r6.medication_standing import (ASK_FIRST, LISTED, PAST, PAUSED,
-                                    RECORDS_DISAGREE, WORDS, disputed,
-                                    standing, status_note)
+from r6.medication_standing import (LISTED, PAST, PAUSED, WORDS, standing,
+                                    status_note)
 from r6.safe_read import as_dict, as_list, codes, codings, is_number
 from r6.voice import PATIENT, SAMPLE
 
@@ -596,12 +595,10 @@ def build_medications(medication_requests: list[dict],
     Left off: an order the record calls past, and one on hold that is
     otherwise an ordinary order. An order whose status we cannot read keeps
     its row, and says so. A listed medicine that another order says not to
-    use has a row for each, and both say that the records disagree.
+    use has a row for each.
     """
     current = []
     apart = {why: [] for why in WORDS}
-    in_dispute = disputed(medication_requests, lambda m: _concept_label(
-        m.get("medicationCodeableConcept")))
     for m in medication_requests:
         why = standing(m)
         status = m.get("status")
@@ -626,10 +623,6 @@ def build_medications(medication_requests: list[dict],
                 name = "a medicine we can't name"
             name = f"{heading}: {name}"
             rows = apart[why]
-        if id(m) in in_dispute:
-            name += " (records disagree)"
-            value += " " + RECORDS_DISAGREE
-            value += "" if voice == SAMPLE else ASK_FIRST
         rows.append(BriefField(
             label=name,
             value=value,

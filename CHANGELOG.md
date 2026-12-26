@@ -11,8 +11,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   proposal "Only planned: ...", and a plan that is not marked as reported
   "Planned or reported: ...". None reads as a current medicine. Each says
   when the order is on hold or may no longer apply. A medicine with one order
-  to use it and one not to shows both, and each says that the records
-  disagree. An order whose status is missing or malformed keeps its row and
+  to use it and one not to has a row for each. An order whose status is missing or malformed keeps its row and
   says so, and no malformed field of an order stops the brief (#1293, #1379).
 - `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
   through `medicationReference` now goes, with the stored Medication's codes

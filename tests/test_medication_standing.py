@@ -9,16 +9,15 @@ reported medicines. Synthetic data only.
 import pytest
 
 from r6.medication_standing import (
-    NOT_TO_USE,
     LISTED,
     MAY_HAVE_ENDED,
     NOT_CONFIRMED,
+    NOT_TO_USE,
     ON_HOLD,
     ONLY_PLANNED,
     PAST,
     PAUSED,
     UNREADABLE,
-    disputed,
     standing,
     status_note,
 )
@@ -141,49 +140,3 @@ def test_the_text_of_an_order_decides_nothing(words):
         intent='order', medicationCodeableConcept=concept, statusReason=concept,
         note=[{'text': words}], text={'div': words},
         dosageInstruction=[{'text': words}])) == LISTED
-
-
-RX = 'http://www.nlm.nih.gov/research/umls/rxnorm'
-NULL = 'http://terminology.hl7.org/CodeSystem/v3-NullFlavor'
-
-
-def _coded(code, system=RX, **fields):
-    return _order(intent='order', medicationCodeableConcept={
-        'coding': [{'system': system, 'code': code}]}, **fields)
-
-
-@pytest.mark.parametrize('one,label,other,label2,same', [
-    (_coded('1'), None, _coded('1'), None, True),
-    (_coded('1'), None, _coded('1', 'urn:oid:2.16.840.1.113883.6.88'), None,
-     True),
-    (_coded('1'), 'Lisinopril 10 mg', _coded('2'), 'Lisinopril', True),
-    (_coded('1'), 'Lisinopril', _coded('2'), 'Losartan', False),
-    (_coded('1'), 'Vitamin B12', _coded('2'), 'Vitamin B6', False),
-    (_coded('1'), None, _coded('1', 'urn:x'), None, False),
-    (_coded('UNK', NULL), None, _coded('UNK', NULL), None, False),
-    (_coded('1', None), None, _coded('1', None), None, False),
-    (_order(), None, _order(), None, False),
-    (_order(medicationCodeableConcept=5), None,
-     _order(medicationCodeableConcept={'coding': [5, {'code': ['x']}]}), None,
-     False)], ids=repr)
-def test_a_listed_order_and_one_not_to_use_the_same_medicine(
-        one, label, other, label2, same):
-    """MUTATION: compare codes without their system -> red.
-    MUTATION: take a code that says "missing", or that has no system, as a
-    medicine -> red.
-    MUTATION: cut a name at any digit -> red."""
-    other = dict(other, doNotPerform=True)
-    names = {id(one): label, id(other): label2}
-    found = disputed([one, other], lambda o: names[id(o)])
-    assert found == ({id(one), id(other)} if same else set())
-
-
-def test_only_an_order_that_is_shown_as_current_is_disputed():
-    """MUTATION: compare with past, planned or paused orders -> red."""
-    against = _coded('1', doNotPerform=True)
-    paused = _coded('1', status='on-hold')
-    orders = [against, paused, _coded('1', status='stopped'),
-              dict(_coded('1'), intent='proposal')]
-    assert disputed(orders, lambda o: None) == set()
-    assert disputed(orders, lambda o: None, (LISTED, PAUSED)) == {
-        id(against), id(paused)}

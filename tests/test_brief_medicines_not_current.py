@@ -14,15 +14,17 @@ from r6.brief.engine import (
     build_medications,
 )
 from r6.models import R6Resource, db
-from r6.voice import PATIENT, SAMPLE
+from r6.voice import SAMPLE
 
 pytestmark = pytest.mark.extension
 
 RXNORM = 'http://www.nlm.nih.gov/research/umls/rxnorm'
 PLANTED = 'Planted Upstream Person'
 TELL = ' Tell the clinic if you take it.'
-NOT_TO_USE = ('There is an order on record not to use this. Check with a '
-              'pharmacist or doctor.')
+NOT_TO_USE = ('There is an order on record not to use this. If this medicine '
+              "is also listed elsewhere on this page, your records don't "
+              'agree. Ask a pharmacist or doctor before you take it or stop '
+              'it.')
 ODD = [5, 'x', True, None, [], ['x'], {}, {'coding': 5}, {'coding': 'x'},
        {'coding': True}, {'coding': [5]}, {'coding': None},
        {'coding': {'code': 'x'}}]
@@ -144,30 +146,12 @@ def test_a_medicine_we_cannot_read_keeps_its_row(field, odd):
         ("Order not to use: a medicine we can't name", NOT_TO_USE)]
 
 
-DISAGREE = (' The records disagree: this medicine is listed, and there is also '
-            'an order not to use it. The strength may differ.')
-ASK = ' Ask a pharmacist or doctor before you take it or stop it.'
-
-
-@pytest.mark.parametrize('voice,ask', [(PATIENT, ASK), (SAMPLE, '')])
-@pytest.mark.parametrize('code,name', [
-    ('29046', 'Lisinopril'), ('314076', 'Lisinopril 10 mg')])
-def test_both_orders_say_that_the_records_disagree(code, name, voice, ask):
-    """One brings the other with it, and a page may show names alone.
-    MUTATION: leave it out of the name or of the sentence -> red.
-    MUTATION: keep the advice on sample records -> red."""
-    against = ('Order not to use: Lisinopril (records disagree)',
-               'There is an order on record not to use this.'
-               + ('' if voice == SAMPLE else CHECK) + DISAGREE + ask)
-    assert _rows(_order('29046', doNotPerform=True), _order(code),
-                 _order('861007'), voice=voice) == [
-        (name + ' (records disagree)', DOSE_NOT_LISTED + DISAGREE + ask),
-        CURRENT, against]
-
-
-def test_an_order_on_hold_is_not_shown_so_nothing_disagrees():
-    """MUTATION: compare with paused orders too -> red."""
-    assert _rows(_order(status='on-hold'), _order(doNotPerform=True)) == [
+def test_an_order_and_one_not_to_use_the_same_medicine_both_show():
+    """Which of the two is right is not ours to say.
+    MUTATION: leave either one out -> red.
+    MUTATION: drop the sentence on records that don't agree -> red."""
+    assert _rows(_order(doNotPerform=True), _order()) == [
+        ('Penicillin', DOSE_NOT_LISTED),
         ('Order not to use: Penicillin', NOT_TO_USE)]
 
 
@@ -180,7 +164,7 @@ def test_the_sample_sentences_ask_nothing_of_the_reader():
         for fields in [{}] + [fields for fields, *_ in APART]
         for status in ('active', 'unknown', None)), voice=SAMPLE)]
     assert len(values) == 3 * (len(APART) + 1)
-    assert not [v for v in values if {'you', 'check', 'tell'} & set(
+    assert not [v for v in values if {'you', 'your', 'check', 'ask', 'tell'} & set(
         v.replace("can't tell", '').lower().split())]
 
 
