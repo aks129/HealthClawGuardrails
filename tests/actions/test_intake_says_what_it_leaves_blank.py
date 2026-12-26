@@ -24,7 +24,7 @@ from r6.sdc.pdf import (
     render_questionnaire_response_pdf,
 )
 from r6.stepup import generate_step_up_token
-from r6.terminology import SNOMED
+from r6.terminology import SNOMED, absence_text
 from tests.actions.test_intake_left_off_medicines import DO_NOT, _order
 from tests.actions.test_review_flow import (
     MED_A,
@@ -59,16 +59,17 @@ UNNAMED_ALLERGY = {
 def deliver(app, client, tenant_id, tenant_headers, auth_headers, monkeypatch):
     """Answer for each medicine; return the page, the stored medicine group
     and the text of the PDF's medicine section, or those of the allergies
-    when the answer for one is given."""
+    when answers for those are given."""
     monkeypatch.setenv('PUBLIC_BASE_URL', 'https://example.test')
 
-    def _deliver(records, *answers, allergy=None):
+    def _deliver(records, *answers, allergies=()):
         _seed(app, tenant_id, [PATIENT, *records])
         action_id = _staged_form_fill(client, tenant_headers, auth_headers)
         html = _get(client, auth_headers, action_id).get_data(as_text=True)
         r = _post(client, _person(client, auth_headers, action_id), action_id,
                   {**{'med-%d' % i: a for i, a in enumerate(answers)},
-                   **({'allergy-0': allergy} if allergy else {'nka': 'true'})})
+                   **({'allergy-%d' % i: a for i, a in enumerate(allergies)}
+                     or {'nka': 'true'})})
         assert r.status_code == 200, r.get_data(as_text=True)
         r = client.post(
             '/r6/actions/%s/confirm' % action_id, json={}, headers={
@@ -87,7 +88,7 @@ def deliver(app, client, tenant_id, tenant_headers, auth_headers, monkeypatch):
         for shown in (html, json.dumps(stored), text):
             assert PLANTED not in shown
         section, between = (
-            ('allergies', 'Allergies (.*) Populated from') if allergy
+            ('allergies', 'Allergies (.*) Populated from') if allergies
             else ('medications', 'Current medications(.*)Allergies'))
         [group] = [g for g in stored['item'] if g['linkId'] == section]
         return html, group, re.search(between, text).group(1).strip()
@@ -127,7 +128,7 @@ def test_an_allergy_we_cannot_name_is_said_in_words(deliver, reaction):
     MUTATION: print a dash for the name -> red.
     MUTATION: print a dash for the reaction -> red."""
     html, group, section = deliver([{**UNNAMED_ALLERGY, **reaction}],
-                                   allergy='confirm')
+                                   allergies=['confirm'])
     assert 'Allergy (name not recognised)' in html
     nka, row = group['item']
     assert nka['answer'] == [{'valueBoolean': False}]
@@ -137,6 +138,26 @@ def test_an_allergy_we_cannot_name_is_said_in_words(deliver, reaction):
         r'No known allergies \(patient confirmed\): No Allergy '
         r'Allergen: %s Reaction: %s' % (
             ALLERGY_NAME_NOT_SHOWN, ANSWER_NOT_SHOWN))
+
+
+def test_a_recorded_no_known_allergy_has_no_reaction_we_could_not_show(deliver):
+    """That row is an entry in the records, not an allergy, so nothing says
+    it has a reaction. The real allergy beside it keeps the words.
+    MUTATION: print the reaction words on the entry too -> red.
+    MUTATION: print a dash for the reaction -> red."""
+    entry = {**UNNAMED_ALLERGY, 'id': 'allergy-entry', 'code': {'coding': [
+        {'system': SNOMED, 'code': '716186003', 'display': PLANTED}]}}
+    _, group, section = deliver([UNNAMED_ALLERGY, entry],
+                                allergies=['confirm', 'confirm'])
+    assert group['item'][0]['answer'] == [{'valueBoolean': False}]
+    # As the PDF writes brackets and the dash; it adds spaces at quotes.
+    nka, *rows = re.split(r' Allergy \d ', section)
+    assert nka == r'No known allergies \(patient confirmed\): No'
+    assert sorted(r.replace(' ', '') for r in rows) == sorted(
+        r.replace(' ', '') for r in [
+            'Allergen: %s Reaction: %s' % (
+                ALLERGY_NAME_NOT_SHOWN, ANSWER_NOT_SHOWN),
+            r'Allergen: %s Reaction: \227' % absence_text(SNOMED, '716186003')])
 
 
 @pytest.mark.parametrize('meds,answers', [
@@ -163,7 +184,8 @@ def test_a_list_with_a_medicine_in_it_does_not_say_it_is_empty(deliver):
 
 
 def test_an_answer_that_is_there_is_printed():
-    """MUTATION: print the words whatever the answer -> red."""
+    """MUTATION: print the words whatever the answer -> red.
+    MUTATION: print the reaction words whatever the answer -> red."""
     text = ' '.join(pdf_text(render_questionnaire_response_pdf({'item': [
         {'linkId': 'medications', 'item': [
             {'linkId': 'medications.item', 'item': [

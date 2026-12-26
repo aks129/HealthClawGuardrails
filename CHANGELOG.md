@@ -11,7 +11,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   cannot name, or for its reaction, which read as "none on record". It says in
   words that there is an allergy, that we could not show the reaction, and to
   ask the patient. The form cannot tell a reaction we could not show from none
-  on record, so it says this for both (#1403, #1408).
+  on record, so it says this for both. A recorded "no known allergy" entry
+  keeps the dash for its reaction (#1403, #1408).
 - Names for ICD-10-CM, RxNorm and CVX codes now ship with the app, in
   `r6/data/code_names.sqlite3`. They are used after our own wording and before
   the live lookup, which still answers for other codes when it is switched on.

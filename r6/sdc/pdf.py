@@ -10,9 +10,10 @@ when nothing was entered. Most show a dash. A medicine's name or dose shows
 words that send the clinic to the patient, and an empty list of current
 medicines says that it does not mean the patient takes none (#1393). An
 allergy we cannot name says that there is one (#1403), and a blank reaction
-sends the clinic to the patient (#1408). The dash
-matters most for `allergies.no-known-allergies` (see r6/sdc/intake.py module
-docstring): a blank there must never be mistaken for an affirmative "Yes".
+sends the clinic to the patient (#1408), except on a recorded "no known
+allergy" entry, which is not an allergy. The dash matters most for
+`allergies.no-known-allergies` (see r6/sdc/intake.py module docstring): a
+blank there must never be mistaken for an affirmative "Yes".
 
 Every rendered form carries a provenance footer stating the form was
 populated automatically, whether/when the patient reviewed it, and that it
@@ -23,6 +24,7 @@ import html as _html
 import io
 
 from r6.sdc.populate import MEDICINES_LEFT_OFF_URL
+from r6.terminology import ABSENCE_CONCEPTS, absence_text
 
 #: Under the medicine list, for the clinic, when some orders are not in it.
 #: Fixed words and no names: the person saw the names on the review page.
@@ -51,6 +53,11 @@ ALLERGY_NAME_NOT_SHOWN = (
 NONE_MARKED_CURRENT = (
     "No medication is marked as current on this form. This does not mean "
     "that the patient takes none. Please ask the patient.")
+
+#: The allergen of a row coded only with an absence concept ("Recorded entry:
+#: 'no known allergy'. ..."), as r6/terminology.py writes it.
+_ABSENCE_ENTRIES = frozenset(
+    absence_text(system, code) for system, code in ABSENCE_CONCEPTS)
 
 
 def render_questionnaire_response_pdf(questionnaire_response, questionnaire=None, *,
@@ -149,17 +156,21 @@ def _render_items(items, q_index, styles, level):
         link_id = it.get("linkId")
         totals[link_id] = totals.get(link_id, 0) + 1
 
+    absence_entry = any(
+        it.get("linkId") == "allergies.item.allergen"
+        and _format_answer(it) in _ABSENCE_ENTRIES for it in items)
     elems = []
     seen = {}
     for it in items:
         link_id = it.get("linkId")
         seen[link_id] = seen.get(link_id, 0) + 1
         occurrence = seen[link_id] if totals[link_id] > 1 else None
-        elems.extend(_render_item(it, q_index, styles, level, occurrence))
+        elems.extend(_render_item(it, q_index, styles, level, occurrence,
+                                  absence_entry))
     return elems
 
 
-def _render_item(item, q_index, styles, level, occurrence):
+def _render_item(item, q_index, styles, level, occurrence, absence_entry):
     from reportlab.platypus import Paragraph, Spacer
     from reportlab.lib.units import inch
 
@@ -179,7 +190,7 @@ def _render_item(item, q_index, styles, level, occurrence):
                                    styles["Normal"]))
         return elems
 
-    answer_text = _format_answer(item)
+    answer_text = _format_answer(item, absence_entry)
     row = f"<b>{_html.escape(label)}:</b> {_html.escape(answer_text)}"
     return [Paragraph(row, styles["Normal"])]
 
@@ -189,7 +200,7 @@ def _heading_style(styles, level):
     return styles.get(name, styles["Heading2"])
 
 
-def _format_answer(item):
+def _format_answer(item, absence_entry=False):
     """Format a leaf QR item's answer[] into display text.
 
     Unanswered leaves (no `answer` key, or an empty one) render as the blank
@@ -199,21 +210,22 @@ def _format_answer(item):
     """
     answers = item.get("answer") or []
     if not answers:
-        return _blank(item)
+        return _blank(item, absence_entry)
     parts = [p for p in (_format_value(a) for a in answers) if p is not None]
     if not parts:
-        return _blank(item)
+        return _blank(item, absence_entry)
     return ", ".join(parts)
 
 
-def _blank(item):
+def _blank(item, absence_entry=False):
     """Any medicine section, so that a new one does not print a dash, and
     the name or reaction of an allergy. Not the no-known-allergies answer
-    beside them."""
+    beside them, and not the reaction of a recorded "no known allergy"
+    (`absence_entry`): there is no allergy there to have one."""
     link_id = str(item.get("linkId"))
     if link_id == "allergies.item.allergen":
         return ALLERGY_NAME_NOT_SHOWN
-    if link_id == "allergies.item.reaction":
+    if link_id == "allergies.item.reaction" and not absence_entry:
         return ANSWER_NOT_SHOWN
     if link_id.startswith("medications"):
         if link_id.endswith(".item.name"):
