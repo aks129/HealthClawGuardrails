@@ -25,7 +25,7 @@ from __future__ import annotations
 from datetime import date
 
 from r6.caregaps.citations import citation_for
-from r6.safe_read import codes, string_field
+from r6.safe_read import as_dict, as_list, codes, string_field
 
 REFERENCES = {
     "uspstf": "U.S. Preventive Services Task Force recommendations (adult, general population).",
@@ -225,16 +225,64 @@ def _resource_date(resource, resource_type=None):
     return None
 
 
-def _counts(resource, resource_type):
-    """Whether a record's status lets it close a gap.
+#: The statuses that show the thing was done, per resource type. `not-done`
+#: records one that did NOT happen and `entered-in-error` one that never did;
+#: `stopped` ended early, and `preliminary` may be incomplete. Any other
+#: status, a missing one, or a type not listed here closes nothing: a wrong
+#: "up to date" costs a screening, and a wrong "due" only a question.
+_DONE_STATUS = {
+    "Immunization": {"completed"},
+    "Procedure": {"completed"},
+    "Observation": {"final", "amended", "corrected"},
+}
 
-    An Immunization closes one only when `completed`: `not-done` records a
-    shot that was NOT given, and `entered-in-error` one that never happened.
-    Other types are not filtered here (the register says so).
-    """
-    if resource_type == "Immunization":
-        return string_field(resource, "status") == "completed"
-    return True
+
+def _no_result(observation):
+    """An Observation that holds no value and gives a reason for that
+    (`dataAbsentReason`), each on itself or a component. The reason's code is
+    not read. Some codes mean a result exists: `masked` hides it for privacy,
+    `as-text` left it in the narrative. So say only that none is shown. A
+    `valueQuantity` with no number in it holds no value."""
+    def held(key, value):
+        if key == "valueQuantity" and isinstance(value, dict):
+            value = value.get("value")
+        return key.startswith("value") and value not in (None, "", {}, [])
+
+    parts = [observation,
+             *map(as_dict, as_list(observation.get("component")))]
+    return (any(p.get("dataAbsentReason") for p in parts)
+            and not any(held(k, v) for p in parts for k, v in p.items()))
+
+
+def _counts(resource, resource_type):
+    """Whether a record shows the thing was done, so can close a gap."""
+    return (string_field(resource, "status")
+            in _DONE_STATUS.get(resource_type, ())
+            and not (resource_type == "Observation" and _no_result(resource)))
+
+
+#: What to say when the only matching record on file does not count, by why.
+_ON_FILE_NOTES = {
+    "unfinished": "We found a record of one, but it isn't marked as finished.",
+    "no-result": "We found a record of one, but it doesn't show a result.",
+}
+#: Ends every `due` note: what is on file never shows that none was done.
+_ELSEWHERE_NOTE = ("You may already have had it elsewhere, so check with your "
+                   "doctor.")
+
+
+def _on_file(resource, resource_type):
+    """Why a record that is on file does not count, as a key of
+    `_ON_FILE_NOTES`, or None when there is nothing to say of it. An
+    Immunization has no unfinished state: `not-done` usually means declined.
+    One `entered-in-error` should never have been a record."""
+    status = string_field(resource, "status")
+    if (resource_type not in ("Procedure", "Observation")
+            or status == "entered-in-error"
+            or _counts(resource, resource_type)):
+        return None
+    return ("no-result" if status in _DONE_STATUS[resource_type]
+            else "unfinished")
 
 
 def _has_diabetes(conditions):
@@ -248,11 +296,12 @@ def _has_diabetes(conditions):
 
 
 def _most_recent(resources, wanted_codes, as_of_date, cadence_months,
-                 resource_type=None):
-    """Most recent matching resource within the cadence window -> its date, else None."""
+                 resource_type=None, keep=_counts):
+    """Most recent matching resource within the cadence window -> its date, else None.
+    Only records that `keep(resource, resource_type)` accepts are looked at."""
     best = None
     for r in resources or []:
-        if not _counts(r, resource_type):
+        if not keep(r, resource_type):
             continue
         if _codes_of(r, resource_type) & wanted_codes:
             d = _resource_date(r, resource_type)
@@ -331,7 +380,10 @@ def evaluate_care_gaps(patient, conditions=None, observations=None,
                 # citation has not been verified (r6/caregaps/citations.py).
                 # Always a key, as `last_done` is.
                 "citation": citation_for(rule["id"]),
-                "last_done": None, "note": ""}
+                "last_done": None, "note": "",
+                # On a `due` row, why a Procedure or Observation in the
+                # window matches but does not count (`_on_file`).
+                "on_file": None}
 
         # Sex gate
         if applies["sex"] and gender and gender != applies["sex"]:
@@ -393,8 +445,14 @@ def evaluate_care_gaps(patient, conditions=None, observations=None,
                                      "yet, so we can't tell whether this is up "
                                      "to date. Ask your doctor about it.")})
         else:
+            # With one on file, "we didn't find one" would be false.
+            on_file = next((why for why in _ON_FILE_NOTES if _most_recent(
+                by_resource[satisfied["resource"]], satisfied["codes"],
+                as_of_date, cadence_months, satisfied["resource"],
+                keep=lambda r, kind, why=why: _on_file(r, kind) == why)), None)
+            found = _ON_FILE_NOTES.get(
+                on_file, "We didn't find one in your records.")
             results.append({**base, "applicable": True, "status": "due",
-                            "note": ("We didn't find one in your records. You "
-                                     "may already have had it elsewhere, so "
-                                     "check with your doctor.")})
+                            "on_file": on_file,
+                            "note": f"{found} {_ELSEWHERE_NOTE}"})
     return results

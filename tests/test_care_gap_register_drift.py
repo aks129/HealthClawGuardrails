@@ -239,3 +239,32 @@ def test_the_register_carries_no_guideline_year_it_cannot_source():
         assert not re.search(r"\b(19|20)\d{2}\b", rows[0]), (
             f"{rule['id']}: a guideline year appears in a source row that no "
             f"code encodes: {rows[0]}")
+
+
+def test_the_statuses_that_count_are_the_ones_listed():
+    """MUTATION: add or drop a status in `_DONE_STATUS` -> red."""
+    from r6.caregaps.evaluate import _DONE_STATUS
+    text = REGISTER.read_text(encoding="utf-8")
+    section = text.split("**Resource status**")[1].split("- Every other")[0]
+    listed = {}
+    for line in re.findall(r"^  - (.*)$", section, re.M):
+        kinds, statuses = line.split(": ")
+        for kind in re.findall(r"`([^`]+)`", kinds):
+            listed[kind] = set(re.findall(r"`([^`]+)`", statuses))
+    assert listed == _DONE_STATUS
+    # And none of them is also in the register's list of those that close none.
+    refused = text.split("- Every other status closes nothing:")[1]
+    refused = set(re.findall(r"`([^`]+)`", refused.split("\n- ")[0]))
+    assert "not-done" in refused
+    assert not refused & set().union(*_DONE_STATUS.values())
+
+
+def test_the_words_for_a_record_that_does_not_count_are_the_ones_listed():
+    """A clinician initials the register's copy. MUTATION: reword either
+    sentence in `_ON_FILE_NOTES`, or `_ELSEWHERE_NOTE` -> red."""
+    from r6.caregaps.evaluate import _ELSEWHERE_NOTE, _ON_FILE_NOTES
+    text = " ".join(REGISTER.read_text(encoding="utf-8").split())
+    assert len(_ON_FILE_NOTES) == 2
+    for sentence in _ON_FILE_NOTES.values():
+        assert f'"{sentence}' in text, sentence
+    assert f'{_ON_FILE_NOTES["unfinished"]} {_ELSEWHERE_NOTE}"' in text
