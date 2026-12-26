@@ -1,0 +1,120 @@
+"""A service that did not answer is not a service that said "no name"
+(#1364). Synthetic codes only.
+"""
+
+import pytest
+
+from r6 import curatr, rxnav, terminology_resolver as resolver
+
+ICD10, SNOMED = "http://hl7.org/fhir/sid/icd-10-cm", "http://snomed.info/sct"
+RXNORM = "http://www.nlm.nih.gov/research/umls/rxnorm"
+LOINC = "http://loinc.org"
+FREE_TEXT = "seen by Pat Example"
+
+
+@pytest.fixture
+def ask(monkeypatch):
+    """Set what the service does; returns the codes it was asked for."""
+    calls = []
+    monkeypatch.setenv(resolver.ENABLED_ENV, "true")
+
+    def _set(answer):
+        def _lookup(_system, code, **_kw):
+            calls.append(code)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        monkeypatch.setattr(resolver, "_engine", lambda: type(
+            "E", (), {"_lookup_code": staticmethod(_lookup)}))
+        monkeypatch.setattr(rxnav, "fetch",
+                            lambda code, **kw: _lookup(RXNORM, code, **kw))
+        return calls
+    resolver.reset_cache()
+    yield _set
+    resolver.reset_cache()
+
+
+@pytest.mark.parametrize("failure", [
+    None, {}, "not a dict", TimeoutError(), rxnav.Unavailable()])
+def test_a_code_is_asked_for_again_once_the_service_is_back(
+        ask, monkeypatch, failure):
+    """curatr returns None for a timeout. It was kept as "no name" until the
+    worker restarted. MUTATION: remember a None from _lookup_code -> red."""
+    clock = [1000.0]
+    monkeypatch.setattr(resolver.time, "monotonic", lambda: clock[0])
+    calls = ask(failure)
+    assert resolver.resolve(ICD10, "L40.9") is None
+    ask({"valid": True, "display": "Psoriasis"})
+    # An outage must not cost every read its timeout.
+    # MUTATION: do not set the pause -> red.
+    assert resolver.resolve(ICD10, "L40.9") is None
+    assert resolver.resolve(ICD10, "L41.9") is None
+    assert calls == ["L40.9"]
+    # Only this service: another one is still asked.
+    assert resolver.resolve(SNOMED, "123456789") == "Psoriasis"
+    clock[0] += resolver.PAUSE_SECONDS
+    assert resolver.resolve(ICD10, "L40.9") == "Psoriasis"
+
+
+def test_no_name_is_an_answer_and_is_kept(ask):
+    calls = ask({"valid": False, "display": None})
+    assert [resolver.resolve(ICD10, "L40.9") for _ in range(3)] == [None] * 3
+    assert calls == ["L40.9"]
+
+
+def test_our_own_limit_does_not_pause_the_service(app, monkeypatch):
+    """A remapped code needs a second request. No room for it says nothing
+    about RxNav. MUTATION: raise Unavailable in rxnav.fetch -> red."""
+    monkeypatch.setenv(resolver.ENABLED_ENV, "true")
+    resolver.reset_cache()
+    monkeypatch.setattr(resolver, "PER_REQUEST_MAX_LOOKUPS", 1)
+    monkeypatch.setattr(rxnav, "history", lambda code, _s: {
+        "status": "Remapped", "remapped": ["2"], "tty": "", "name": ""})
+    with app.test_request_context("/"):
+        assert resolver.resolve(RXNORM, "1") is None
+    assert resolver._PAUSED_UNTIL == {} and resolver.cache_size() == 0
+
+
+@pytest.mark.parametrize("system,code", [
+    (ICD10, FREE_TEXT), (ICD10, "L40.9 psoriasis"), (ICD10, "L40.9\n"),
+    (SNOMED, FREE_TEXT), (SNOMED, "0716186003"), (LOINC, FREE_TEXT),
+    (LOINC, "4548"), (RXNORM, FREE_TEXT), (RXNORM, "123456789")])
+def test_what_is_not_shaped_like_a_code_is_never_sent(ask, system, code):
+    """MUTATION: drop the shape check in resolve -> red."""
+    calls = ask({"valid": True, "display": "A name"})
+    assert resolver.resolve(system, code) is None
+    assert calls == [] and resolver.cache_size() == 0
+
+
+@pytest.mark.parametrize("system,code", [
+    (ICD10, "I10"), (ICD10, "C4A.0"), (ICD10, "S25.00XA"), (ICD10, "E1165"),
+    (ICD10, "l40.9"), (SNOMED, "444814009"), (LOINC, "4548-4"),
+    (LOINC, "LA6576-8"), (LOINC, "LP7839-6")])
+def test_real_codes_are_still_sent(ask, system, code):
+    """MUTATION: match ICD-10 in capitals only -> red."""
+    ask({"valid": True, "display": "A name"})
+    assert resolver.resolve(system, code) == "A name"
+
+
+@pytest.mark.parametrize("system", [ICD10, SNOMED, RXNORM])
+def test_a_failed_lookup_logs_no_code(monkeypatch, caplog, system):
+    """The error text can hold the URL. MUTATION: log the code or the error
+    in r6/curatr.py -> red."""
+    engine = curatr.CuratrEngine()
+
+    def _get(url, **_kw):
+        raise ConnectionError(f"{url} {FREE_TEXT}")
+    monkeypatch.setattr(engine, "_session", type(
+        "S", (), {"get": staticmethod(_get)}))
+    with caplog.at_level("DEBUG"):
+        assert engine._lookup_code(system, FREE_TEXT) is None
+    assert "ConnectionError" in caplog.text and "Example" not in caplog.text
+
+
+def test_the_resolver_logs_no_code_and_no_traceback(ask, caplog):
+    """MUTATION: log with exc_info -> red."""
+    ask(RuntimeError(FREE_TEXT))
+    with caplog.at_level("DEBUG"):
+        assert resolver.resolve(ICD10, "L40.9") is None
+    assert "terminology lookup failed" in caplog.text
+    assert "Example" not in caplog.text and "L40.9" not in caplog.text

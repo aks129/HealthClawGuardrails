@@ -34,7 +34,8 @@ Three properties this must never lose
    request (``PER_REQUEST_MAX_LOOKUPS``) and by wall clock
    (``PER_REQUEST_BUDGET_SECONDS``); past either, misses stay misses and are
    resolved on a later request. A partially-labelled answer now beats a
-   complete one after a timeout.
+   complete one after a timeout. A service that fails is not asked again for
+   ``PAUSE_SECONDS``.
 
 3. **It cannot leak PHI.** Only ``(system, code)`` is sent. No tenant, no
    patient, no agent id, no free text. A code's meaning is a property of the
@@ -64,6 +65,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 
@@ -91,6 +93,21 @@ RESOLVABLE_SYSTEMS = frozenset({
     "http://snomed.info/sct",
     "http://loinc.org",
 })
+
+# The shape of a code in each system; r6/rxnav.py has the one for RxNorm.
+_ICD10 = re.compile(r"[A-Z][0-9][0-9A-Z](?:\.?[0-9A-Z]{1,4})?", re.I | re.A)
+_SHAPES = {
+    "http://hl7.org/fhir/sid/icd-10-cm": _ICD10,
+    "http://hl7.org/fhir/sid/icd-10": _ICD10,
+    "http://snomed.info/sct": re.compile(r"[1-9][0-9]{5,17}"),
+    "http://loinc.org": re.compile(r"(?:L[AP])?[0-9]{1,7}-[0-9]"),
+}
+
+# A service that failed is left alone this long. A failure is not an answer
+# and is not cached, so without this every read during an outage would wait
+# for its timeout.
+PAUSE_SECONDS = 60.0
+_PAUSED_UNTIL: dict[str, float] = {}
 
 # (system, code) -> label, or None for a resolved miss. Negative entries are
 # cached too: an unknown code must not be re-queried on every message.
@@ -183,9 +200,10 @@ def resolve(system: str, code: str) -> str | None:
         return None
     if system not in RESOLVABLE_SYSTEMS:
         return None
-    # An RxNorm code that is not shaped like one is never sent, never spends
-    # the budget and is never kept: free text arrives in code slots.
-    if system == _RXNORM and not _rxnav_mod.is_rxcui(code):
+    # What is not shaped like a code is never sent, never spends the budget
+    # and is never kept: free text arrives in code slots.
+    if not (_rxnav_mod.is_rxcui(code) if system == _RXNORM
+            else _SHAPES[system].fullmatch(code)):
         return None
 
     key = (system, code)
@@ -193,9 +211,10 @@ def resolve(system: str, code: str) -> str | None:
         if key in _CACHE:
             return _CACHE[key]
 
-    if not _budget_allows():
+    if (time.monotonic() < _PAUSED_UNTIL.get(system, 0.0)
+            or not _budget_allows()):
         # Not cached as a miss: the code is unresolved because we ran out of
-        # room, not because the terminology server said no. Caching it here
+        # room or the service is away, not because the terminology server said no. Caching it here
         # would make one slow request poison the label forever.
         return None
 
@@ -211,14 +230,21 @@ def resolve(system: str, code: str) -> str | None:
             label = concept.label if concept is not None else None
         else:
             result = _engine()._lookup_code(system, code)
-            if isinstance(result, dict) and result.get("valid"):
+            if not isinstance(result, dict) or "valid" not in result:
+                # curatr's None: a timeout or an error, not "no such code".
+                raise _rxnav_mod.Unavailable
+            if result["valid"]:
                 display = result.get("display")
                 if isinstance(display, str) and display.strip():
                     label = display.strip()[:512]
-    except Exception:  # noqa: BLE001 — a label is never worth failing a read
-        # The system only: a code slot can hold free text.
-        logger.debug("terminology lookup failed (system %s)",
-                     system, exc_info=True)
+    except _rxnav_mod.NoRoom:
+        return None     # our budget ended, not the service: no pause
+    except Exception as exc:  # noqa: BLE001 — never worth failing a read
+        # Not the code or a traceback: a code slot can hold free text, and
+        # the error can quote the URL.
+        logger.debug("terminology lookup failed (system %s, %s)",
+                     system, type(exc).__name__)
+        _PAUSED_UNTIL[system] = time.monotonic() + PAUSE_SECONDS
         return None
 
     with _CACHE_LOCK:
@@ -235,3 +261,4 @@ def reset_cache() -> None:
     """Drop the process cache. For tests and for a deliberate refresh."""
     with _CACHE_LOCK:
         _CACHE.clear()
+        _PAUSED_UNTIL.clear()

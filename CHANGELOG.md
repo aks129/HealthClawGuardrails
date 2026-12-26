@@ -7,6 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- When the live service for code names times out, the code is asked for again
+  later. Before, the failure was kept as "no name" until the next restart.
+  After a failure that service is left alone for 60 seconds. What is not
+  shaped like a code is no longer sent, and a failed lookup no longer writes
+  the code to the debug log (#1364, #1373).
 - `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
   through `medicationReference` now goes, with the stored Medication's codes
   in `medicationCodeableConcept` and our label. Before, every such order was
