@@ -57,6 +57,8 @@ _FLU_CVX = frozenset({
 #   applies: {sex: "female"|"male"|None, min_age, max_age}  (age in years, at as_of)
 #   cadence_months: expected interval; satisfied if a matching resource falls within
 #   satisfied_by: {resource, systemless codes matched on code value}
+#   code_cadences: codes in satisfied_by whose test has its own interval, each
+#     entry {codes, cadence_months}; every other code keeps cadence_months
 #   source: key into REFERENCES
 #   related_ecqm: the RELATED CMS eCQM id, for reconciling with certified-measure
 #     stacks (e.g. CQL/ELM-to-SQL engines). "Related" — NOT a claim this rule
@@ -105,7 +107,12 @@ CARE_GAP_RULES = [
     {
         "id": "colorectal-screening", "title": "Colorectal cancer screening",
         "applies": {"sex": None, "min_age": 45, "max_age": 75},
-        "cadence_months": 120,  # colonoscopy interval (conservative upper bound)
+        "cadence_months": 120,  # colonoscopy, every 10 years (USPSTF)
+        # 45330 is a flexible sigmoidoscopy, which USPSTF gives 5 years when
+        # used alone. The other four are colonoscopies (44388 is one through a
+        # stoma). USPSTF also accepts one every 10 years with a yearly FIT;
+        # no stool test is read here, so that schedule is not modelled.
+        "code_cadences": [{"codes": {"45330"}, "cadence_months": 60}],
         "satisfied_by": {"resource": "Procedure",
                          "codes": {"45378", "45380", "45385", "44388", "45330"}},
         # USPSTF accepts stool-based screening on its own schedule — FIT
@@ -280,6 +287,32 @@ def _most_recent(resources, wanted_codes, as_of_date, cadence_months,
     return None  # found, but stale — treat as due (returns None = not satisfied)
 
 
+def _satisfying(rule, resources, as_of_date, cadence_months):
+    """(date, months) of the matching record that covers the person longest,
+    and the interval of its own test, or None when none still counts.
+
+    Not simply the newest: a sigmoidoscopy can be newer than a colonoscopy
+    and run out before it (#1395).
+    """
+    kind, wanted = rule["satisfied_by"]["resource"], rule["satisfied_by"]["codes"]
+    own = rule.get("code_cadences") or ()
+    tests = [(wanted.difference(*(t["codes"] for t in own)), cadence_months),
+             *((t["codes"], t["cadence_months"]) for t in own)]
+    found = [(last, months) for codes_, months in tests
+             if (last := _most_recent(resources, codes_, as_of_date, months,
+                                      kind))]
+    return max(found, default=None, key=lambda f: (
+        f[0].year * 12 + f[0].month + f[1], f[0]))
+
+
+def _own_cadence_test_on_file(rule, resources, as_of_date):
+    """Whether a test with an interval of its own is on file at any past date,
+    whether or not it still counts."""
+    return any(_most_recent(resources, t["codes"], as_of_date, float("inf"),
+                            rule["satisfied_by"]["resource"])
+               for t in rule.get("code_cadences") or ())
+
+
 def _cadence_for(rule, age):
     """Months between screenings for a patient of `age`, or None when this rule
     has bands and there is no age to choose among them.
@@ -386,12 +419,19 @@ def evaluate_care_gaps(patient, conditions=None, observations=None,
         # is never None below: the age gate above returns for `age is None`,
         # and only a banded rule with no age has no cadence.
         satisfied = rule["satisfied_by"]
-        last = _most_recent(by_resource[satisfied["resource"]],
-                            satisfied["codes"], as_of_date, cadence_months,
-                            satisfied["resource"])
-        if last is not None:
+        rows = by_resource[satisfied["resource"]]
+        counts = _satisfying(rule, rows, as_of_date, cadence_months)
+        if counts is None and _own_cadence_test_on_file(rule, rows, as_of_date):
+            # Nothing counts, so the one on file has run out. "Every 10
+            # years", said to someone 7 years after a sigmoidoscopy,
+            # reads as three years to go. Which test comes next is not known,
+            # so the row states no interval.
+            base["cadence"] = None
+        if counts is not None:
+            last, months = counts
+            cadence = _cadence_desc(months)
             results.append({**base, "applicable": True, "status": "up_to_date",
-                            "last_done": last.isoformat(),
+                            "cadence": cadence, "last_done": last.isoformat(),
                             "note": f"recommended {cadence}"})
         elif rule.get("unread_evidence"):
             # We did not find the evidence this rule reads, and this rule is
