@@ -1,8 +1,8 @@
 """Re-seeding the demo tenant must not create a second synthetic patient.
 
-The pre-deploy command recorded in docs/development.md runs `seed-demo
---tenant-id desktop-demo` on EVERY deploy, and the config file that held it
-before called that seeding "idempotent".
+The service's pre-deploy command, as recorded in docs/development.md, is set to
+run `seed-demo --tenant-id desktop-demo` on EVERY deploy, and the config file
+that held it before called that seeding "idempotent".
 It was not. Six of the seven built-in resources carry no fixed `id`, so each
 one took a fresh UUID and was inserted again: one more Maria Rivera, one more
 diabetes Condition, one more A1c, one more metformin order, per deploy.

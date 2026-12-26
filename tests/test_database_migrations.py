@@ -380,7 +380,7 @@ def test_deploy_configs_run_migrations_before_web_processes():
     # The live values are settings on the Railway service, which no test here
     # can read. docs/development.md records them; this holds the record.
     # MUTATION: swap the two commands, split them into two elements, or put
-    # `;` for `&&` in that block -> red.
+    # `;` for `&&` in that block -> red. Rename or repeat its heading -> red.
     blocks = re.findall(
         r"```toml\n(\s*# Railway settings for the Flask app\n.*?)```",
         (ROOT / "docs/development.md").read_text(), re.S)
@@ -388,8 +388,7 @@ def test_deploy_configs_run_migrations_before_web_processes():
     railway = blocks[0]
     assert "preDeployCommand" in railway
     # Migration must run before seeding. They are chained in ONE preDeploy
-    # command because Railway's preDeployCommand accepts at most one element —
-    # a multi-element array is a config parse error that fails the deploy.
+    # command because Railway accepts at most one.
     assert railway.index("flask --app main init-db") < railway.index(
         "flask --app main seed-demo --tenant-id desktop-demo"
     )
