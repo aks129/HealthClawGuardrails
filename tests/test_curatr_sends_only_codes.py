@@ -72,13 +72,21 @@ def test_a_real_code_is_still_checked(sent, system, code):
     assert len(sent) == 1 and code in sent[0]
 
 
+@pytest.mark.parametrize("system,code", [
+    (s, c) for s in REAL for c in (*NEAR[s], *JUNK)])
+def test_lookup_code_itself_sends_no_free_text(sent, system, code):
+    """Whoever asks: a caller may not check first.
+    MUTATION: drop the check in `_lookup_code` -> red."""
+    assert CuratrEngine()._lookup_code(system, code) is None
+    assert sent == []
+
+
 @pytest.mark.parametrize("system", [
     ICD10CM, "urn:oid:2.16.840.1.113883.6.90", ICD10, RXNORM, SNOMED, LOINC])
 def test_the_name_lookup_sends_no_free_text_either(
         sent, monkeypatch, system):
-    """For ICD-10 and LOINC it asks through `_lookup_code`. SNOMED CT and
-    RxNorm have a check before that, and must keep it.
-    MUTATION: drop the check in `_lookup_code` -> red."""
+    """`resolve` checks, and `_lookup_code` does again.
+    MUTATION: drop the check in both -> red."""
     monkeypatch.setenv(terminology_resolver.ENABLED_ENV, "true")
     terminology_resolver.reset_cache()
     try:
@@ -99,6 +107,7 @@ def test_a_system_we_do_not_look_up_is_reported_as_before(sent):
 
 
 def test_the_formats_are_the_ones_the_name_lookup_uses():
-    """MUTATION: change one of a pair -> red."""
+    """MUTATION: give `terminology` a SNOMED CT format of its own that
+    differs, or change the one in `rxnav` -> red."""
     assert terminology._SNOMED_CODE is CODE_SHAPES[SNOMED]
     assert CODE_SHAPES[RXNORM].pattern == rxnav._RXCUI.pattern

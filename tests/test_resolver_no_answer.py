@@ -55,7 +55,7 @@ def test_a_code_is_asked_for_again_once_the_service_is_back(
     clock[0] += resolver.PAUSE_SECONDS
     # The service is asked again, but not yet for the code that failed: one
     # code it never answers for must not keep it paused.
-    # MUTATION: do not hold the code back -> red.
+    # MUTATION: do not pause the failed code -> red.
     assert resolver.resolve(ICD10, "L40.9") is None
     assert resolver.resolve(ICD10, "L41.9") == "Psoriasis"
     clock[0] += resolver.CODE_PAUSE_SECONDS - resolver.PAUSE_SECONDS
