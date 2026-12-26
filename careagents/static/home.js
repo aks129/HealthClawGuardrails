@@ -1197,7 +1197,15 @@
       const row = document.createElement("button");
       row.type = "button";
       row.className = "picker-row";
-      row.textContent = c.label;   // server-supplied label: text, never markup
+      const name = document.createElement("span");
+      name.textContent = c.label;   // server-supplied label: text, never markup
+      if (c.note) {   // two records share this name: when each was added
+        const note = document.createElement("span");
+        note.className = "picker-row-note";
+        note.textContent = c.note;
+        name.append(" ", note);
+      }
+      row.appendChild(name);
       row.addEventListener("click", () => dlg.close(c.id));
       rows.appendChild(row);
     });
