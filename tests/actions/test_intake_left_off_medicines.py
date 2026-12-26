@@ -13,11 +13,15 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from models import db
+from r6 import medication_standing
 from r6.actions.models import ProposedAction
 from r6.medication_standing import (
+    LISTED,
     MAY_HAVE_ENDED,
     ON_HOLD,
+    PAST,
     PAST_STATUSES,
+    PAUSED,
     WORDS,
 )
 from r6.models import R6Resource
@@ -304,6 +308,24 @@ def test_the_sentence_is_only_under_the_list_that_carries_the_mark(
         qr, intake_questionnaire())).split())
     assert 'Current medications' in text
     assert (MEDICINES_LEFT_OFF in text) is printed
+
+
+def test_every_kind_of_order_is_listed_or_put_into_words():
+    """The page shows the kinds that have WORDS, and says past orders are not
+    listed. An order of any other kind would be left off without a word.
+    MUTATION: name a new kind and give it no words -> red.
+    MUTATION: return a kind that has no name -> red."""
+    named = {value for name, value in vars(medication_standing).items()
+             if name.isupper() and isinstance(value, str)
+             and re.fullmatch(r'[a-z-]+', value)}
+    assert named == set(WORDS) | {LISTED, PAUSED, PAST}
+    returned = {medication_standing.standing(
+        {'status': status, 'intent': intent, 'doNotPerform': flag,
+         'reportedBoolean': reported})
+        for status in ('active', 'on-hold', None, 'x', *PAST_STATUSES)
+        for intent in ('order', 'plan', 'proposal', 'option', None, 'x')
+        for flag in (None, False, True, 'x') for reported in (None, True)}
+    assert returned == named
 
 
 def test_the_fixed_sentences_name_every_kind_there_is():

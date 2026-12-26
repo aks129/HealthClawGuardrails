@@ -115,8 +115,11 @@ Check "I have no known allergies" if that is true for you, to continue.
           {% else %}
           <p class="text-muted mb-0">{% if voice == 'sample' %}We could not read the sample records, so no medications have been listed here.{% else %}We could not read your records, so no medications have been listed here.{% endif %}</p>
           {% endif %}
-          {# Never left off in silence: a list with a hole in it looks
-             complete (#1300). Text only, so the gate still counts rows. #}
+          {# A list with a hole in it looks complete, so the page says what is
+             left off (#1300). Every kind of order has words here: held by
+             test_every_kind_of_order_is_listed_or_put_into_words in
+             tests/actions/test_intake_left_off_medicines.py. Text only, so
+             the gate still counts rows. #}
           {% if left_off_notes or past_orders %}
           <div id="meds-left-off" class="alert alert-warning mt-2 mb-0" role="note">
             <strong>Not on this form</strong>
