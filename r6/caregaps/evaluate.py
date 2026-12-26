@@ -405,7 +405,8 @@ def evaluate_care_gaps(patient, conditions=None, observations=None,
         # Is there a satisfying record in the connected data? `cadence_months`
         # is never None below: the age gate above returns for `age is None`,
         # and only a banded rule with no age has no cadence.
-        rows = by_resource[rule["satisfied_by"]["resource"]]
+        satisfied = rule["satisfied_by"]
+        rows = by_resource[satisfied["resource"]]
         counts = _satisfying(rule, rows, as_of_date, cadence_months)
         if counts is None and _has_expired_own_cadence(rule, rows, as_of_date):
             # "Every 10 years", said to someone 7 years after a sigmoidoscopy,
