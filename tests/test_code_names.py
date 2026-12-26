@@ -10,9 +10,12 @@ import json
 import pathlib
 import re
 import sqlite3
+import tomllib
+import zipfile
 
 import pytest
 
+from scripts import build_code_names
 from r6 import code_names, rxnav, terminology, terminology_resolver
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -105,6 +108,44 @@ def test_the_file_agrees_with_what_rxnav_answered():
 def test_a_pack_with_branded_parts_names_every_ingredient(code, name):
     """MUTATION: have the build script skip the branded parts -> red."""
     assert code_names.name_of(RXNORM, code) == name
+
+
+def _release(tmp_path, without=()):
+    """A made-up RxNorm release: a pack (1) of a plain medicine (2) and a
+    brand (3), whose component is also there under the brand name (6)."""
+    concepts = {"1": "GPCK", "2": "SCD", "3": "SBD", "4": "SCDC", "5": "SCDC",
+                "6": "SBDC", "7": "IN", "8": "IN"}
+    links = [("1", "contains", "2"), ("1", "contains", "3"),
+             ("2", "consists_of", "4"), ("3", "consists_of", "5"),
+             ("3", "consists_of", "6"), ("4", "has_ingredient", "7"),
+             ("5", "has_ingredient", "8")]
+
+    def _row(fields):
+        return "|".join(fields.get(n, "") for n in range(18)) + "|\n"
+    path = tmp_path / "rx.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("Readme_Full_Prescribe_12072026.txt", "")
+        z.writestr("rrf/RXNCONSO.RRF", "".join(
+            _row({0: c, 11: "RXNORM", 12: tty, 14: f"Name{c}",
+                  16: "O" if c in without else "N"})
+            for c, tty in concepts.items()))
+        z.writestr("rrf/RXNREL.RRF", "".join(
+            _row({4: a, 7: rela, 0: b, 10: "RXNORM"}) for a, rela, b in links))
+    return path
+
+
+def test_the_build_names_every_ingredient_of_a_pack(tmp_path):
+    _version, names = build_code_names.rxnorm(_release(tmp_path))
+    assert names["1"] == "name7 / name8 pack"
+
+
+@pytest.mark.parametrize("missing", ["2", "3", "4", "5", "7", "8"])
+def test_the_build_stops_when_a_part_of_a_pack_is_not_current(
+        tmp_path, missing):
+    """The pack would lose an ingredient without a word.
+    MUTATION: skip a part that is not in the list -> red."""
+    with pytest.raises(SystemExit, match="would leave one out"):
+        build_code_names.rxnorm(_release(tmp_path, without=missing))
 
 
 def _all(sql):
@@ -207,7 +248,10 @@ def test_the_file_is_shipped_and_a_refresh_is_deployed():
         lines = (ROOT / ignore).read_text().splitlines()
         assert "*.db" in lines
         assert [line for line in lines if _ignored_by(line)] == []
-    assert '"r6/data/**"' in (ROOT / "railway.toml").read_text()
+    # Vercel, where the demo runs, would read this file if we had one.
+    assert not (ROOT / ".vercelignore").exists()
+    railway = tomllib.loads((ROOT / "railway.toml").read_text())
+    assert "r6/data/**" in railway["build"]["watchPatterns"]
 
 
 @pytest.mark.extension
