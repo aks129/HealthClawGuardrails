@@ -24,7 +24,8 @@ from tests.actions.test_review_flow import (
 ODD = [5, 'x', True, [], {}, [5], [None], [[]], {'coding': 'x'},
        {'coding': None}, {'coding': 5}, {'coding': [5]}, {'coding': [None]},
        {'coding': {'code': 'x'}}, {'coding': [{'code': ['x']}]},
-       {'text': 5}, {'text': ['x']}, [{'text': 5}], [{'manifestation': 5}],
+       {'coding': [{'display': 5}]}, {'text': 5}, {'text': ['x']},
+       [{'text': 5}], [{'manifestation': 5}],
        [{'manifestation': [5]}], [{'manifestation': [{'coding': 5}]}]]
 FIELDS = [(MED_A, 'status'), (MED_A, 'subject'),
           (MED_A, 'medicationCodeableConcept'), (MED_A, 'dosageInstruction'),
