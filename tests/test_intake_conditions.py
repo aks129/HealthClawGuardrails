@@ -200,6 +200,7 @@ def test_the_review_page_lists_each_once_and_records_the_same(
              [e["valueReference"]["reference"] for e in row["extension"]
               if e["url"] == POPULATED_ROW_SOURCE_URL])
             for row in group["item"]] == [
+        # Not c0 alone, as #1370 had it: "remove" left c1 to c4 on record.
         (_HTN, [f"Condition/c{n}" for n in range(5)]),
         ("2 conditions on record, names not shown",
          ["Condition/u1", "Condition/u2"])]

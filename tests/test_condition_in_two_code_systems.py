@@ -73,6 +73,22 @@ def test_two_codes_of_one_system_are_not_joined_through_the_other():
         ["a"], ["b"], ["c"]]
 
 
+def test_a_third_row_whose_records_differ_in_status_counts_too():
+    """The form groups repeats by code, so one row can hold both statuses.
+    MUTATION: leave such a row out of the count -> red."""
+    mixed = (_condition("b", (ICD, "J45.20")),
+             _condition("c", (ICD, "J45.20"), clinical="recurrence"))
+    rows = [("Asthma", _condition("a", ASTHMA)),
+            ("Asthma", _condition("d", ASTHMA_SCT))]
+    assert _ids(rows[0], ("Asthma", *mixed), rows[1]) == [
+        ["a"], ["b", "c"], ["d"]]
+    # Nor is such a row joined itself. MUTATION: allow it -> red.
+    assert _ids(("Asthma", *mixed), rows[1]) == [["b", "c"], ["d"]]
+    # A row that has only another status does not count.
+    assert _ids(rows[0], ("Asthma", mixed[1]), rows[1]) == [
+        ["a", "d"], ["c"]]
+
+
 def test_conditions_without_a_name_are_not_joined():
     """MUTATION: treat None as a name -> red."""
     assert _ids((None, _condition("a", ASTHMA)),
@@ -107,6 +123,18 @@ def test_two_unnamed_conditions_stay_two_in_the_brief():
         _condition("a", (ICD, "Q99.98")),
         _condition("b", (SCT, "999999999999")))], [], [], [], {}).problems
     assert row.label == "2 conditions we can't name"
+
+
+@pytest.mark.extension
+def test_one_unnamed_condition_cites_all_its_repeats():
+    """MUTATION: cite one record on that row -> red."""
+    from r6.brief.engine import generate_brief
+    from r6.brief.routes import _field_to_dict
+    from r6.redaction import apply_redaction
+    [row] = generate_brief([apply_redaction(_condition(n, (ICD, "Q99.98")))
+                            for n in "abc"], [], [], [], {}).problems
+    assert row.label == "1 condition we can't name"
+    assert _field_to_dict(row)["sourceIds"] == ["a", "b", "c"]
 
 
 @pytest.mark.parametrize("decision", ["confirm", "remove"])

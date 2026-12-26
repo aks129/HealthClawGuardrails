@@ -34,23 +34,28 @@ def join_same_name(rows: list[tuple[str | None, list[dict]]]
     is coded only in ICD-10-CM and the other only in SNOMED CT. The joined
     row keeps the place of the first and holds every record of both.
 
-    When a third row has the same name and statuses, none are joined: two
-    codes of one system are two conditions, and we cannot tell which of them
-    the other system's entry repeats. A row without a name is never joined.
+    When a third row has the same name, and those statuses on any of its
+    records, none are joined: two codes of one system are two conditions, and
+    we cannot tell which of them the other system's entry repeats. A row
+    without a name is never joined, nor one whose records differ in status.
     `name` must be the server's own label, never a source's words.
     """
     alike: dict[tuple, list[int]] = {}
     system: dict[int, str | None] = {}
+    mixed: set[int] = set()
     for n, (name, records) in enumerate(rows):
-        status = _one(_status(r) for r in records)
+        statuses = {_status(r) for r in records}
+        if len(statuses) > 1:
+            mixed.add(n)
         system[n] = _one(
             canonical_system(as_dict(c).get("system")) for r in records
             for c in as_list(as_dict(r.get("code")).get("coding")))
-        if name and status:
+        for status in statuses if name else ():
             alike.setdefault((name, status), []).append(n)
     out: list = list(rows)
     for same in alike.values():
-        if len(same) == 2 and {system[n] for n in same} == {ICD10, SNOMED}:
+        if (len(same) == 2 and not mixed.intersection(same)
+                and {system[n] for n in same} == {ICD10, SNOMED}):
             first, second = same
             out[first] = (rows[first][0], rows[first][1] + rows[second][1])
             out[second] = None

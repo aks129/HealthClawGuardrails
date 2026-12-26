@@ -199,8 +199,8 @@ def _condition_codes(resource):
     return frozenset(codings) if says_what else None
 
 
-#: The records a row stands for, when there is more than one. Not a string, so no stored record can
-#: carry it.
+#: The records a row stands for, when there is more than one. Not a string,
+#: so no stored record can carry it.
 _STANDS_FOR = object()
 
 
@@ -208,15 +208,15 @@ def one_row_per_condition(resources):
     """`resources` with the Conditions a form should list once each (#1364).
 
     A portal files one problem again at every visit, so a form listed it up
-    to five times. Two entries are one condition only when ALL their codes
+    to five times. Such repeats are one condition only when ALL their codes
     match. On codes that is stricter than the brief (`_identity` in
     r6/brief/engine.py), which leaves out a coding it cannot read: a form
     goes to a clinic, so in doubt it lists both. On clinical status it is
     looser: an active entry and a recurrence are one row here and two in the
     brief, because the form shows only the name.
 
-    Rows with the same name, one in ICD-10-CM and one in SNOMED CT, are
-    joined too (r6/condition_names.py). A row cites every record it stands
+    The one exception is a pair with the same name and statuses, one coded
+    only in ICD-10-CM and one only in SNOMED CT (r6/condition_names.py). A row cites every record it stands
     for, so the person's answer covers all of them.
 
     An entry coded only as an examination or a screening is not a condition
