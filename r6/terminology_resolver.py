@@ -95,6 +95,7 @@ RESOLVABLE_SYSTEMS = frozenset({
 })
 
 # The shape of a code in each system; r6/rxnav.py has the one for RxNorm.
+# LOINC groups (LG) and answer lists (LL) name no single result: left out.
 _ICD10 = re.compile(r"[A-Z][0-9][0-9A-Z](?:\.?[0-9A-Z]{1,4})?", re.I | re.A)
 SNOMED_CODE = re.compile(r"[1-9][0-9]{5,17}")
 _SHAPES = {
@@ -114,7 +115,7 @@ _SERVICES = {
 }
 
 # A failure is not an answer and is not cached, so without a pause every read
-# during an outage would wait for its timeout. The service is left alone for
+# during an outage would wait for its timeout. The service is paused for
 # a minute. The code that failed waits longer, so that one code a service
 # never answers for cannot keep that service paused.
 PAUSE_SECONDS = 60.0
@@ -229,7 +230,7 @@ def resolve(system: str, code: str) -> str | None:
 
     if _paused(_SERVICES[system]) or _paused(key) or not _budget_allows():
         # Not cached as a miss: the code is unresolved because we ran out of
-        # room or the service is away, not because the terminology server
+        # room or the service is paused, not because the terminology server
         # said no. Caching it here would make one slow request poison the
         # label forever.
         return None
@@ -257,11 +258,14 @@ def resolve(system: str, code: str) -> str | None:
         return None     # our budget ended, not the service: no pause
     except Exception as exc:  # noqa: BLE001 — never worth failing a read
         # Not the code or a traceback: a code slot can hold free text, and
-        # the error can quote the URL. At most once a minute per service.
-        logger.info("terminology lookup failed (system %s, %s); %s is left "
-                    "alone for %d seconds", system, type(exc).__name__,
+        # the error can quote the URL. Each process logs its own pauses.
+        logger.info("terminology lookup failed (system %s, %s); %s is "
+                    "paused for %d seconds", system, type(exc).__name__,
                     _SERVICES[system], PAUSE_SECONDS)
         now = time.monotonic()
+        for what, until in list(_PAUSED_UNTIL.items()):
+            if until <= now:
+                _PAUSED_UNTIL.pop(what, None)
         _PAUSED_UNTIL[_SERVICES[system]] = now + PAUSE_SECONDS
         _PAUSED_UNTIL[key] = now + CODE_PAUSE_SECONDS
         return None

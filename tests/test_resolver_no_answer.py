@@ -1,5 +1,5 @@
 """A service that did not answer is not a service that said "no name"
-(#1364). Synthetic codes only.
+(#1364). Public codes and made-up text only; no patient data.
 """
 
 import pytest
@@ -80,6 +80,30 @@ def test_every_system_has_a_shape_and_a_service():
     """MUTATION: add a system to RESOLVABLE_SYSTEMS alone -> red."""
     assert resolver.RESOLVABLE_SYSTEMS == set(resolver._SERVICES)
     assert resolver.RESOLVABLE_SYSTEMS == {*resolver._SHAPES, RXNORM}
+
+
+def test_the_services_are_the_ones_curatr_asks(monkeypatch):
+    """MUTATION: send LOINC to the ICD-10 service in curatr -> red."""
+    methods = {"NLM Clinical Tables": "_validate_icd10_nlm",
+               "tx.fhir.org": "_validate_tx_fhir", "RxNav": "_validate_rxnorm"}
+    for name in methods.values():
+        monkeypatch.setattr(curatr.CuratrEngine, name,
+                            lambda *a, _name=name: _name)
+    engine = curatr.CuratrEngine()
+    for system, service in resolver._SERVICES.items():
+        assert engine._lookup_code(system, "x") == methods[service], system
+
+
+def test_a_pause_that_ended_is_forgotten(ask, monkeypatch):
+    """MUTATION: keep ended pauses -> red."""
+    clock = [1000.0]
+    monkeypatch.setattr(resolver.time, "monotonic", lambda: clock[0])
+    ask(None)
+    resolver.resolve(ICD10, "L40.9")
+    clock[0] += resolver.CODE_PAUSE_SECONDS
+    resolver.resolve(SNOMED, "123456789")
+    assert set(resolver._PAUSED_UNTIL) == {
+        "tx.fhir.org", (SNOMED, "123456789")}
 
 
 def test_no_name_is_an_answer_and_is_kept(ask):
