@@ -46,7 +46,9 @@ test_zero_allergies_never_infers_no_known_allergies (the load-bearing one)
 and test_zero_medications_never_infers_no_current_medications.
 """
 
-from r6.safe_read import as_dict, as_list
+from r6.medication_standing import LISTED, PAST, PAUSED, standing, status_note
+from r6.safe_read import (as_dict, as_list, codes, codings, is_number,
+                          string_field)
 from r6.sdc.expressions import build_context, evaluate
 from r6.terminology import canonical_system, is_encounter_concept
 from r6.condition_names import join_same_name
@@ -110,13 +112,11 @@ _ANSWER_KEY_BY_TYPE = {
 
 def _codeable_concept_text(concept):
     """Best-effort human text for a CodeableConcept: .text, else first coding.display."""
-    if not concept:
-        return None
-    text = concept.get("text")
+    text = string_field(concept, "text")
     if text:
         return text
-    for coding in concept.get("coding", []):
-        display = coding.get("display")
+    for coding in codings(concept):
+        display = string_field(coding, "display")
         if display:
             return display
     return None
@@ -127,10 +127,9 @@ def _medication_name(resource):
 
 
 def _medication_dose(resource):
-    instructions = resource.get("dosageInstruction") or []
-    if not instructions:
-        return None
-    return instructions[0].get("text")
+    instructions = as_list(resource.get("dosageInstruction"))
+    return (string_field(instructions[0], "text") or None) if instructions \
+        else None
 
 
 def _allergy_allergen(resource):
@@ -138,8 +137,8 @@ def _allergy_allergen(resource):
 
 
 def _allergy_reaction(resource):
-    for reaction in resource.get("reaction") or []:
-        for manifestation in reaction.get("manifestation") or []:
+    for reaction in as_list(resource.get("reaction")):
+        for manifestation in as_list(as_dict(reaction).get("manifestation")):
             text = _codeable_concept_text(manifestation)
             if text:
                 return text
@@ -150,18 +149,39 @@ def _condition_name(resource):
     return _codeable_concept_text(resource.get("code"))
 
 
-_ACTIVE_MEDICATION_STATUSES = {"active", "on-hold"}
+#: Not a set: a stored status can be a value that a set cannot hold.
+#: An order with another status is listed with MEDICINE_STATUS_UNCLEAR.
+_ACTIVE_MEDICATION_STATUSES = ("active", "on-hold")
+#: The same for the intent. A plan is listed only when marked as reported.
+_LISTED_INTENTS = ("order", "original-order", "reflex-order", "filler-order",
+                   "instance-order", "plan")
 _EXCLUDED_VERIFICATION_STATUSES = {"entered-in-error", "refuted"}
 _ACTIVE_CONDITION_CLINICAL_STATUSES = {"active", "recurrence", "relapse"}
 _CONFIRMED_CONDITION_VERIFICATION_STATUSES = {"confirmed", "provisional", "differential"}
 
 
 def _status_codes(resource, field):
-    return {c.get("code") for c in (resource.get(field) or {}).get("coding", [])}
+    return set(codes(resource.get(field)))
 
 
 def _medication_request_included(resource):
-    return resource.get("status") in _ACTIVE_MEDICATION_STATUSES
+    """An order on hold, or whose status is missing or unreadable, is listed
+    (r6/medication_standing.py), since leaving it off would say nothing. The
+    review asks "Still taking?" of each row; a caller of $populate is told on
+    the row (MEDICINE_STATUS_UNCLEAR_URL)."""
+    return standing(resource) in (LISTED, PAUSED)
+
+
+def medicines_left_off(content_resources, subject):
+    """[(standing, name or None, status note)] for each of the subject's orders that is
+    not a row of the medicine list, in the order given. The caller must say
+    so: a list with a hole in it looks complete (#1300)."""
+    subject_ref = _reference(subject)
+    return [(standing(r), _medication_name(r), status_note(r))
+            for r in content_resources or []
+            if r.get("resourceType") == "MedicationRequest"
+            and _references_subject(r, "subject", subject_ref)
+            and not _medication_request_included(r)]
 
 
 def _allergy_intolerance_included(resource):
@@ -187,16 +207,16 @@ def _condition_codes(resource):
     """Every (system, code) of a Condition as one set, or None when none of
     them says what it is. One we cannot read stays in the set, so it usually
     keeps two entries apart."""
-    codings, says_what = set(), False
+    found, says_what = set(), False
     for c in map(as_dict, as_list(as_dict(resource.get("code")).get("coding"))):
         system, code = canonical_system(c.get("system")), c.get("code")
         readable = isinstance(code, (str, int)) and not isinstance(code, bool)
         code = "" if code is None else str(code).strip()
-        codings.add((system, code))
+        found.add((system, code))
         if readable and system and code \
                 and not system.endswith(_NO_CODE_SYSTEMS):
             says_what = True
-    return frozenset(codings) if says_what else None
+    return frozenset(found) if says_what else None
 
 
 #: The records a row stands for, when there is more than one. Not a string,
@@ -380,9 +400,25 @@ def _populate_item(item, subject, context, observations, issues,
             children.extend(_populate_item(
                 child, subject, context, observations, issues,
                 content_resources, warned, nested))
-        if not children:
+        # A medicine list that leaves an order off says so on its group. An
+        # order the record itself calls past is not a hole in the list.
+        # Only for a list that sits directly in a group, as on the intake
+        # form: a list anywhere else has no group of its own to mark.
+        left_off = any(
+            child.get("repeats")
+            and _list_group_resource_type(child) == "MedicationRequest"
+            for child in item.get("item", [])) and any(
+            why != PAST for why, *_ in medicines_left_off(
+                content_resources, subject))
+        if not children and not left_off:
             return []
-        return [{"linkId": link_id, "item": children}]
+        group = {"linkId": link_id}
+        if children:
+            group["item"] = children
+        if left_off:
+            group["extension"] = [{"url": MEDICINES_LEFT_OFF_URL,
+                                   "valueBoolean": True}]
+        return [group]
 
     answer_value, value_key, source = _resolve_answer(
         item, item_type, context, observations, issues, link_id, warned,
@@ -493,12 +529,33 @@ POPULATED_ROW_SOURCE_URL = (
     "http://healthclaw.io/fhir/StructureDefinition/populated-row-source")
 
 
+#: On the group that holds a medicine list: some orders on record are not in
+#: it. The page names them; the PDF prints one fixed sentence.
+MEDICINES_LEFT_OFF_URL = (
+    "http://healthclaw.io/fhir/StructureDefinition/medicines-left-off")
+
+#: On the row of a medicine whose status or intent does not say whether it is
+#: current: missing, malformed or not recognised.
+#: The review page asks the person about every row; $populate has nobody to
+#: ask, and the row stands under "Current medications".
+MEDICINE_STATUS_UNCLEAR_URL = (
+    "http://healthclaw.io/fhir/StructureDefinition/medicine-status-unclear")
+MEDICINE_STATUS_UNCLEAR = (
+    "The record does not say whether this is a current medicine. Ask the "
+    "person before you rely on it.")
+
+
 def _row_with_source(row, resource_type, resource):
     rids = [r.get("id") for r in resource.get(_STANDS_FOR, [resource])]
     markers = [{
         "url": POPULATED_ROW_SOURCE_URL,
         "valueReference": {"reference": "%s/%s" % (resource_type, rid)},
     } for rid in rids if isinstance(rid, str) and rid]
+    if resource_type == "MedicationRequest" \
+            and (resource.get("status") not in _ACTIVE_MEDICATION_STATUSES
+                 or resource.get("intent") not in _LISTED_INTENTS):
+        markers.append({"url": MEDICINE_STATUS_UNCLEAR_URL,
+                        "valueString": MEDICINE_STATUS_UNCLEAR})
     if markers:
         row["extension"] = markers
     return row
@@ -592,7 +649,7 @@ def _references_subject(resource, subject_field, subject_ref):
     """
     if not subject_ref:
         return True
-    ref = (resource.get(subject_field) or {}).get("reference")
+    ref = as_dict(resource.get(subject_field)).get("reference")
     return ref == subject_ref.get("reference")
 
 
@@ -622,13 +679,13 @@ def _resolve_answer(item, item_type, context, observations, issues, link_id,
         _report_unpopulated(issues, link_id)
         return None, value_key, None
 
-    codes = item.get("code") or []
-    if codes:
+    item_codes = item.get("code") or []
+    if item_codes:
         # A code-matched item that found no Observation is an attempted
         # population that resolved nothing, exactly like the expression above.
         # The intake Questionnaire has no item.code items, so this is
         # invisible today — another Questionnaire will have them.
-        value, obs = _observation_answer(codes, observations)
+        value, obs = _observation_answer(item_codes, observations)
         if value is not None:
             oid = (obs or {}).get("id")
             return value, value_key, ("Observation/%s" % oid if oid else None)
@@ -706,25 +763,31 @@ def _report_unpopulated(issues, link_id):
 
 def _observation_answer(item_codes, observations):
     """Return (value, observation) for the most recent Observation matching
-    any item code, or (None, None)."""
-    wanted = {(c.get("system"), c.get("code")) for c in item_codes}
+    any item code. The value is None when none matches or when the value is
+    not of the type it claims."""
+    # A list, since a stored code can be a value that a set cannot hold.
+    wanted = [(c.get("system"), c.get("code")) for c in item_codes]
     matches = []
     for obs in observations:
-        for coding in obs.get("code", {}).get("coding", []):
+        for coding in codings(obs.get("code")):
             if (coding.get("system"), coding.get("code")) in wanted:
                 matches.append(obs)
                 break
     if not matches:
         return None, None
     # Recency by effectiveDateTime only; other effective[x] types sort as oldest (v1).
-    matches.sort(key=lambda o: o.get("effectiveDateTime", ""), reverse=True)
+    matches.sort(key=lambda o: string_field(o, "effectiveDateTime"), reverse=True)
     best = matches[0]
     if "valueQuantity" in best:
-        return best["valueQuantity"], best
+        quantity = as_dict(best["valueQuantity"])
+        readable = is_number(quantity.get("value")) and all(
+            isinstance(quantity.get(k, ""), str)
+            for k in ("comparator", "unit", "system", "code"))
+        return (quantity if readable else None), best
     if "valueString" in best:
-        return best["valueString"], best
+        return string_field(best, "valueString") or None, best
     if "valueCodeableConcept" in best:
-        return best["valueCodeableConcept"].get("text"), best
+        return string_field(best["valueCodeableConcept"], "text") or None, best
     return None, None
 
 

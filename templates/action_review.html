@@ -111,9 +111,29 @@ Check "I have no known allergies" if that is true for you, to continue.
           </div>
           {% endfor %}
           {% elif record_readable %}
-          <p class="text-muted mb-0">{% if voice == 'sample' %}No medications found in the sample records.{% else %}No medications found in your records.{% endif %}</p>
+          {% if not (left_off_notes or past_orders) %}<p class="text-muted mb-0">{% if voice == 'sample' %}No medications found in the sample records.{% else %}No medications found in your records.{% endif %}</p>{% endif %}
           {% else %}
           <p class="text-muted mb-0">{% if voice == 'sample' %}We could not read the sample records, so no medications have been listed here.{% else %}We could not read your records, so no medications have been listed here.{% endif %}</p>
+          {% endif %}
+          {# A list with a hole in it looks complete, so the page says what is
+             left off (#1300). Every kind of order has words here: held by
+             test_every_kind_of_order_is_listed_or_put_into_words in
+             tests/actions/test_intake_left_off_medicines.py. Text only, so
+             the gate still counts rows. #}
+          {% if left_off_notes or past_orders %}
+          <div id="meds-left-off" class="alert alert-warning mt-2 mb-0" role="note">
+            <strong>Not on this form</strong>
+            {% for note in left_off_notes %}
+            <div class="mt-2" data-left-off="{{ note.why }}">
+              <strong>{{ note.heading }}</strong>
+              <ul class="mb-2">{% for name in note.names %}<li>{{ name }}</li>{% endfor %}</ul>
+              <div class="small">{{ note.says }}</div>
+            </div>
+            {% endfor %}
+            {% if past_orders %}
+            <div class="mt-2" data-left-off="past">Orders marked as finished, stopped, cancelled, entered in error or a draft are not listed.{% if voice != 'sample' %} Tell the clinic if you still take one.{% endif %}</div>
+            {% endif %}
+          </div>
           {% endif %}
         </div>
       </div>
