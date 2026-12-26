@@ -722,7 +722,10 @@ def test_real_engine_brief_does_not_list_no_known_allergy_as_a_problem(
     assert "no known allergy" not in out.lower()
     # Left out, not a "Recorded, name unavailable" mystery condition
     # (#949 patient tester).
+    # nor counted as one we can't name (#1364).
+    # MUTATION: drop _only_absences(c) from build_problems -> red.
     assert "name unavailable" not in out.lower()
+    assert "can't name" not in out.lower()
     problems = json.loads(out)["sections"]["problems"]
     assert {"label": "Type 2 diabetes mellitus", "value": "Active"} in (
         problems)

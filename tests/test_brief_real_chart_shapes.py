@@ -6,16 +6,18 @@ units; a visit planned for a past day still read "Planned"; and most
 conditions repeated "Recorded, name unavailable". Synthetic records only.
 """
 
+import json
+from datetime import datetime, timezone
+
 import pytest
 
-from r6.brief import engine
 from r6.brief.engine import (
     PLANNED_DAY_PASSED,
     UNLABELLED,
     build_visits,
     generate_brief,
-    today_everywhere,
 )
+from tests.test_brief_routes import _URL, _store
 
 pytestmark = pytest.mark.extension
 
@@ -81,6 +83,13 @@ def test_each_vital_is_one_line_whatever_its_unit_or_code():
     assert {f.source_id for f in rows} == {"h-cm", "w-kg"}
 
 
+def test_readings_with_no_code_share_one_line():
+    """MUTATION: make each its own kind -> red."""
+    odd = [dict(_vital("8867-4", n, "%", oid=f"x{n}"), code={})
+           for n in range(12)]
+    assert len(_results(odd + [_vital("8302-2", 70, "[in_i]", "h")])) == 2
+
+
 def test_of_one_days_readings_the_one_we_can_show_is_kept():
     [row] = _results([
         _vital("8302-2", 70, "[in_i]", "shown"),
@@ -104,11 +113,6 @@ def test_an_odd_category_is_not_fatal():
 
 # --- visits -------------------------------------------------------------------
 
-@pytest.fixture
-def june_first(monkeypatch):
-    monkeypatch.setattr(engine, "today_everywhere", lambda: "2026-06-01")
-
-
 def _visit(status="planned", **when):
     return {"resourceType": "Encounter", "id": "e1", "status": status, **when}
 
@@ -116,9 +120,11 @@ def _visit(status="planned", **when):
 @pytest.mark.parametrize("when", [
     {"period": {"start": "2026-05-31T10:00:00Z"}},
     {"period": {"start": "2026-05-30", "end": "2026-05-31"}},
-    {"plannedStartDate": "2026-05-31"}, {"period": {"start": "2025"}}])
-def test_a_planned_visit_whose_day_passed_says_so(june_first, when):
-    [row] = build_visits([_visit(**when)])
+    {"actualPeriod": {"end": "2026-05-31"}},
+    {"plannedStartDate": "2026-05-31"}, {"plannedEndDate": "2026-05-31"},
+    {"period": {"start": "2025"}}])
+def test_a_planned_visit_whose_day_passed_says_so(when):
+    [row] = build_visits([_visit(**when)], "2026-06-01")
     assert row.value == PLANNED_DAY_PASSED
 
 
@@ -127,22 +133,29 @@ def test_a_planned_visit_whose_day_passed_says_so(june_first, when):
     {"period": {"start": "2026-05-31", "end": "2026-06-02"}},
     {"period": {"start": "2026"}}, {"period": {"start": "soon"}}, {},
     {"meta": {"lastUpdated": "2020-01-01"}}])
-def test_one_still_to_come_or_with_no_day_stays_planned(june_first, when):
-    [row] = build_visits([_visit(**when)])
+def test_one_still_to_come_or_with_no_day_stays_planned(when):
+    [row] = build_visits([_visit(**when)], "2026-06-01")
     assert row.value == "Planned"
 
 
-def test_a_finished_visit_is_unchanged(june_first):
+def test_a_finished_visit_is_unchanged():
     [row] = build_visits(
-        [_visit("finished", period={"start": "2026-05-01"})])
+        [_visit("finished", period={"start": "2026-05-01"})], "2026-06-01")
     assert row.value == "Finished"
 
 
-def test_the_brief_asks_with_todays_date():
-    past, now = _visit(period={"start": "2020-01-01"}), today_everywhere()
-    rows = generate_brief([], [], [], [
-        past, dict(_visit(period={"start": now}), id="e2")], {}).visits
-    assert [f.value for f in rows] == ["Planned", PLANNED_DAY_PASSED]
+def test_with_no_day_given_nothing_is_called_past():
+    [row] = build_visits([_visit(period={"start": "2020-01-01"})])
+    assert row.value == "Planned"
+
+
+@pytest.mark.parametrize("hour,minute,day", [
+    (11, 59, "2026-05-31"), (12, 0, "2026-06-01")])
+def test_a_day_is_over_only_when_it_is_over_everywhere(hour, minute, day):
+    """MUTATION: drop the 12 hours in _today_everywhere -> red."""
+    from r6.brief.routes import _today_everywhere
+    now = datetime(2026, 6, 1, hour, minute, tzinfo=timezone.utc)
+    assert _today_everywhere(now) == day
 
 
 # --- conditions we cannot name ------------------------------------------------
@@ -168,4 +181,25 @@ def test_conditions_we_cannot_name_are_one_line_with_the_count():
 def test_one_condition_we_cannot_name_still_has_its_line():
     [row] = generate_brief([_condition("a", "Q99.98")], [], [], [], {}).problems
     assert (row.label, row.source_id) == ("1 condition we can't name", "a")
-    assert "doctor" in row.value
+
+
+# --- the endpoint -------------------------------------------------------------
+
+def test_the_endpoint_shows_all_of_it(app, client, tenant_id, tenant_headers):
+    """Through redaction, which must keep the categories the order needs.
+    MUTATION: do not pass today= in the route -> red."""
+    for resource in [_vital("8867-4", 70 + n, "%", oid=f"v{n}",
+                            when=f"2026-05-01T09:{n:02}:00Z")
+                     for n in range(12)] + [
+            _lab("2345-7", 95), _condition("a", "Q99.98"),
+            _visit(period={"start": "2020-01-01"})]:
+        _store(app, resource, tenant_id)
+    body = client.get(_URL, headers=tenant_headers).get_json()
+    rows = {e["url"].rsplit("section-", 1)[1]: [
+        json.loads(f["valueString"]) for f in e["extension"]
+        if f["url"] == "field"] for e in body["extension"]}
+    assert [r["sourceId"] for r in rows["labs"]] == [
+        "lab-2345-7-2026-05-01T08:00:00Z", "v11"]
+    assert [r["value"] for r in rows["visits"]] == [PLANNED_DAY_PASSED]
+    assert [r["label"] for r in rows["problems"]] == [
+        "1 condition we can't name"]
