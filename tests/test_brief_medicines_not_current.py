@@ -22,7 +22,7 @@ RXNORM = 'http://www.nlm.nih.gov/research/umls/rxnorm'
 PLANTED = 'Planted Upstream Person'
 TELL = ' Tell the clinic if you take it.'
 NOT_TO_USE = ('There is an order on record not to use this. If this medicine '
-              "is also listed elsewhere on this page, your records don't "
+              "is also listed on this page as one to take, your records don't "
               'agree. Ask a pharmacist or doctor before you take it or stop '
               'it.')
 ODD = [5, 'x', True, None, [], ['x'], {}, {'coding': 5}, {'coding': 'x'},
