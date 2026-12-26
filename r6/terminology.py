@@ -56,6 +56,7 @@ import re
 
 from r6 import code_names as _code_names
 from r6 import terminology_resolver as _resolver_mod
+from r6.curatr import CODE_SHAPES
 from r6.safe_read import coding_system
 
 # System URIs, canonical form.
@@ -424,7 +425,7 @@ _ABSENCE_TEXT: dict[tuple[str, str], str] = {
 _MISSES: collections.Counter = collections.Counter()
 
 #: A SNOMED CT concept id: 6 to 18 digits, no leading zero.
-_SNOMED_CODE = re.compile(r"[1-9][0-9]{5,17}")
+_SNOMED_CODE = CODE_SHAPES[SNOMED]
 #: Resolver answers that state an absence about allergies, not a name. The
 #: closed sets above are the real control; this is the backstop for codes
 #: they lag. A label is refused when it is:

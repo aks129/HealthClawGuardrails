@@ -5,9 +5,11 @@ tree (groups -> repeating groups -> leaf items with answer[]) and lays it
 out with reportlab, mirroring the SimpleDocTemplate/Paragraph/Spacer
 pattern used by r6/smbp/report.py::render_pdf. No DB, no Flask.
 
-Unanswered leaf items are rendered as a blank field (not omitted) — an
-intake form shows the field even when nothing was entered, which matters
-most for `allergies.no-known-allergies` (see r6/sdc/intake.py module
+Unanswered leaf items are never omitted: an intake form shows the field even
+when nothing was entered. Most show a dash. A medicine's name or dose shows
+words that send the clinic to the patient, and an empty list of current
+medicines says that it does not mean the patient takes none (#1393). The dash
+matters most for `allergies.no-known-allergies` (see r6/sdc/intake.py module
 docstring): a blank there must never be mistaken for an affirmative "Yes".
 
 Every rendered form carries a provenance footer stating the form was
@@ -18,7 +20,26 @@ is a draft — not a medical record.
 import html as _html
 import io
 
+from r6.sdc.populate import MEDICINES_LEFT_OFF_URL
+
+#: Under the medicine list, for the clinic, when some orders are not in it.
+#: Fixed words and no names: the person saw the names on the review page.
+MEDICINES_LEFT_OFF = (
+    "Some medicines on record are not in this list. Each is one of these: an "
+    "order not to use the medicine, a suggestion, a plan or report we cannot "
+    "confirm, or an order we could not read. Please ask the patient which "
+    "medicines they take and which they were told not to take.")
+
 _BLANK = "—"  # em dash — unanswered marker
+
+#: Words where a dash would read as "none on record" (#1393). The stored
+#: answers leave the same items without an answer.
+DOSE_NOT_SHOWN = "We could not show this. Please ask the patient."
+NAME_NOT_SHOWN = ("There is a medication here, but we could not show its "
+                  "name. Please ask the patient.")
+NONE_MARKED_CURRENT = (
+    "No medication is marked as current on this form. This does not mean "
+    "that the patient takes none. Please ask the patient.")
 
 
 def render_questionnaire_response_pdf(questionnaire_response, questionnaire=None, *,
@@ -100,8 +121,14 @@ def _label_for(item, q_index):
 def _is_group(item):
     # QR groups (including repeating-group instances) carry a nested `item[]`;
     # leaves carry only `answer[]` (or nothing, if unanswered). This mirrors
-    # the shape r6/sdc/populate.py produces.
-    return item.get("item") is not None
+    # the shape r6/sdc/populate.py produces. A medicine group with no row left
+    # in it carries only the mark that orders were left off.
+    return item.get("item") is not None or _left_medicines_off(item)
+
+
+def _left_medicines_off(item):
+    return any(ext.get("url") == MEDICINES_LEFT_OFF_URL
+               for ext in item.get("extension") or [])
 
 
 def _render_items(items, q_index, styles, level):
@@ -132,7 +159,13 @@ def _render_item(item, q_index, styles, level, occurrence):
     if _is_group(item):
         heading_style = _heading_style(styles, level)
         elems = [Spacer(1, 0.12 * inch), Paragraph(_html.escape(label), heading_style)]
+        if item.get("linkId") == "medications" and not item.get("item"):
+            elems.append(Paragraph(_html.escape(NONE_MARKED_CURRENT),
+                                   styles["Normal"]))
         elems.extend(_render_items(item.get("item") or [], q_index, styles, level + 1))
+        if _left_medicines_off(item):
+            elems.append(Paragraph(_html.escape(MEDICINES_LEFT_OFF),
+                                   styles["Normal"]))
         return elems
 
     answer_text = _format_answer(item)
@@ -149,16 +182,28 @@ def _format_answer(item):
     """Format a leaf QR item's answer[] into display text.
 
     Unanswered leaves (no `answer` key, or an empty one) render as the blank
-    marker — they must never be silently dropped or mistaken for a default
-    value (see r6/sdc/intake.py on `allergies.no-known-allergies`).
+    marker, or as words for a medicine's name or dose — they must never be
+    silently dropped or mistaken for a default value (see r6/sdc/intake.py on
+    `allergies.no-known-allergies`).
     """
     answers = item.get("answer") or []
     if not answers:
-        return _BLANK
+        return _blank(item)
     parts = [p for p in (_format_value(a) for a in answers) if p is not None]
     if not parts:
-        return _BLANK
+        return _blank(item)
     return ", ".join(parts)
+
+
+def _blank(item):
+    """Any medicine section, so that a new one does not print a dash."""
+    link_id = str(item.get("linkId"))
+    if link_id.startswith("medications"):
+        if link_id.endswith(".item.name"):
+            return NAME_NOT_SHOWN
+        if link_id.endswith(".item.dose"):
+            return DOSE_NOT_SHOWN
+    return _BLANK
 
 
 def _format_value(answer):
