@@ -394,6 +394,26 @@ def test_form_review_passes_only_on_the_allergy_gates_own_refusal(
     assert [s["draft_digest"] for s in sent] == (["a" * 64] if digest else [])
 
 
+def test_form_approve_sends_the_digest_of_the_page_it_answers(run):
+    """The engine refuses an approval without it (#1174). The rows that
+    approve on a real engine stop earlier here, at the frozen relay.
+
+    MUTATION: leave the digest out in row_form_approve -> red."""
+    sent = []
+
+    class _S:
+        def post(self, url, json=None, **_):
+            sent.append(json)
+            r = _requests.Response()
+            r.status_code, r._content = 422, b'{"error": "refused"}'
+            return r
+    page = {"draft_digest": "a" * 64, "meds": 1, "allergies": 1}
+    ba.row_form_approve(_S(), BASE, "a", "x", page, run)
+    assert sent == [{"med-0": "yes", "allergy-0": "confirm",
+                     "draft_digest": "a" * 64}]
+    assert run.steps[-1]["status"] == "FAIL"
+
+
 def test_form_review_fails_a_prechecked_nka_box(run):
     review = ('/review/a/x <input type="radio" name="med-0" value="yes">'
               '<input type="checkbox" name="nka" id="nka" value="true" checked>')

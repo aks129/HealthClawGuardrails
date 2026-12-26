@@ -321,7 +321,8 @@ def test_rows_stored_at_the_same_moment_come_in_id_order(
         monkeypatch):
     """One import can give every row the same time.
 
-    MUTATION: order by created_at alone -> red."""
+    MUTATION: order by created_at alone -> red on Postgres. SQLite reads
+    these rows by id anyway, so there it stays green."""
     from datetime import datetime
     from r6.actions import review
     action_id = _staged(client, app, tenant_headers, auth_headers, tenant_id,
@@ -339,11 +340,36 @@ def test_rows_stored_at_the_same_moment_come_in_id_order(
     assert sources == ['MedicationRequest/med-a', 'MedicationRequest/med-b']
 
 
-def test_a_draft_with_no_demographics_group_adds_none():
-    """MUTATION: return an empty group, or None, from _fixed_demographics
-    -> red."""
+def test_only_the_demographics_group_and_its_stored_fields_are_kept():
+    """MUTATION: take any group, keep an item as it came, or return an empty
+    group or None when there is none -> red."""
     from r6.actions import review
     assert review._fixed_demographics({}) == []
+    other = {'linkId': 'medications', 'item': []}
+    assert review._fixed_demographics({'item': [other]}) == []
+    name = {'linkId': 'demographics.given-name',
+            'answer': [{'valueString': 'Zoë'}]}
+    assert review._fixed_demographics({'item': [other, {
+        'linkId': 'demographics', 'item': [dict(name, text='A label')],
+    }]}) == [{'linkId': 'demographics', 'item': [name]}]
+
+
+@pytest.mark.parametrize('section', ['medications', 'allergies', 'conditions'])
+def test_the_digest_covers_only_what_the_response_would_store(section):
+    """A field the response drops is not on the page either, so it does not
+    make the page stale.
+
+    MUTATION: put the row in _draft_digest without _fixed_row -> red."""
+    from r6.actions import review
+    content = review.IntakeContent(status=review.CONTENT_OK, reason='')
+    link = section + '.item'
+
+    def digest(**extra):
+        row = dict({'linkId': link, 'item': []}, **extra)
+        return review._draft_digest('a1', {'id': 'p1'}, {'item': [
+            {'linkId': section, 'item': [row]}]}, content)
+    assert digest(text='A label') == digest()
+    assert digest() != review._draft_digest('a1', {'id': 'p1'}, {}, content)
 
 
 def test_a_rewrite_that_changes_nothing_shown_is_not_a_stale_page(
