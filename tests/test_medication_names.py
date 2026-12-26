@@ -109,6 +109,22 @@ def test_a_name_on_the_record_itself_wins(app, tenant_id):
     assert _name(app, tenant_id, order) == "Metformin"
 
 
+def test_a_code_we_cannot_name_gives_way_to_the_reference(app, tenant_id):
+    _store(app, tenant_id, _medication())
+    order = _order(medicationCodeableConcept={
+        "coding": [{"system": _RXNORM, "code": "999999999"}]})
+    assert _name(app, tenant_id, order) == "Lisinopril 10 mg"
+
+
+def test_a_medication_inside_a_raw_record_is_still_redacted(app, tenant_id):
+    """MUTATION: drop apply_redaction in _code -> red. It must not depend on
+    each caller to redact first."""
+    with app.app_context():
+        [out] = with_medication_names(
+            [_order("#m1", contained=[_medication()])], tenant_id)
+    assert _CANARY not in json.dumps(out["medicationCodeableConcept"])
+
+
 def test_an_absence_on_the_record_itself_is_not_replaced(app, tenant_id):
     """The record says something about its medicine, so it is left alone."""
     _store(app, tenant_id, _medication())

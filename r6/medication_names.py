@@ -21,15 +21,15 @@ def _reference(resource):
 
 
 def _code(medication):
-    """The code of a redacted Medication, or None if it was made in error."""
+    """The redacted code of a Medication, or None if it was made in error."""
+    medication = apply_redaction(medication)
     code = medication.get("code")
     return (code if isinstance(code, dict)
             and medication.get("status") != "entered-in-error" else None)
 
 
 def _contained_code(resource, ref):
-    """The code of the Medication inside the record that `#id` points at. It
-    was redacted with the record."""
+    """The code of the Medication inside the record that `#id` points at."""
     return next((_code(m) for m in map(as_dict, as_list(
         resource.get("contained")))
         if m.get("resourceType") == "Medication" and m.get("id")
@@ -40,8 +40,9 @@ def with_medication_names(resources, tenant_id):
     """`resources`, where each record that names its medicine only by
     reference carries that Medication's code as `medicationCodeableConcept`.
 
-    `resources` must already be redacted. A stored Medication is redacted
-    here too, so its name is r6/terminology.py's label for the code, never the
+    `resources` must already be redacted: a `text` on the record's own code
+    is taken as its name. The Medication, stored or inside the record, is
+    redacted here, so its name is r6/terminology.py's label for the code, never the
     `display` or `text` the source sent. Only a live Medication in
     `tenant_id` is read. When there is none, or it was made in error, the
     record comes back as it was: still listed, with no name. The records
@@ -49,13 +50,12 @@ def with_medication_names(resources, tenant_id):
     """
     refs = [_reference(resource) for resource in resources]
     wanted = {referenced_id(ref, "Medication") for ref in refs} - {None}
-    rows = wanted and R6Resource.query.filter(
+    rows = R6Resource.query.filter(
         R6Resource.tenant_id == tenant_id,
         R6Resource.resource_type == "Medication",
         R6Resource.is_deleted.is_(False),
-        R6Resource.id.in_(wanted)).all()
-    stored = {row.id: _code(apply_redaction(row.to_fhir_json()))
-              for row in rows}
+        R6Resource.id.in_(wanted)).all() if wanted else []
+    stored = {row.id: _code(row.to_fhir_json()) for row in rows}
     out = []
     for resource, ref in zip(resources, refs):
         concept = (stored.get(referenced_id(ref, "Medication"))
