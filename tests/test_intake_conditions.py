@@ -62,16 +62,36 @@ def test_entries_merge_only_when_every_code_matches(other):
     (("I10",), ("I10",)), (("I10",), ("E11.9",)), (("I10",), (" I10 ",)),
     (("I10", (_SNOMED, "38341003")), ((_SNOMED, "38341003"), "I10")),
     (("I10",), ("I10", (_SNOMED, "38341003"))),
+    (("I10", (_ICD10, 0)), ("I10", (_ICD10, None))),
     (("I10",), ("I10", ("", "x"))), (((_NULL, "UNK"),), ((_NULL, "UNK"),))])
-def test_the_form_never_merges_what_the_brief_keeps_apart(a, b):
-    """The two rules live apart until #1301 lands; the form's may only be
-    the stricter one."""
+def test_the_form_never_merges_codes_the_brief_keeps_apart(a, b):
+    """The two rules live apart until #1301 lands. On codes the form's may
+    only be the stricter one. Drop this, and the private import, when they
+    are one.
+    MUTATION: have the brief's _codings stop trimming codes -> red.
+    MUTATION: have _condition_codes keep only the first code -> red."""
     from r6.brief.engine import _identity
     a, b = _condition("a", *a), _condition("b", *b)
     if _condition_codes(a) and _condition_codes(a) == _condition_codes(b):
         assert _identity(a) == _identity(b) is not None
     else:
         assert len(one_row_per_condition([a, b])) == 2
+
+
+def test_spaces_around_a_code_do_not_make_a_second_row():
+    """MUTATION: drop the strip in _condition_codes -> red."""
+    assert _rows(_condition("a", "I10"), _condition("b", " I10 ")) == [
+        ("a", _HTN)]
+
+
+@pytest.mark.extension
+def test_clinical_status_parts_entries_in_the_brief_and_not_on_the_form():
+    """The form shows only the name, so two rows would read the same."""
+    from r6.brief.engine import _first_of_each
+    a, b = _condition("a", "I10"), _condition(
+        "b", "I10", clinicalStatus={"coding": [{"code": "recurrence"}]})
+    assert _rows(a, b) == [("a", _HTN)]
+    assert len(_first_of_each([(a, "active"), (b, "recurrence")])) == 2
 
 
 def test_a_screening_visit_is_not_a_condition():
@@ -82,12 +102,14 @@ def test_a_screening_visit_is_not_a_condition():
 
 
 def test_those_without_a_name_are_one_last_row_with_the_count():
+    """MUTATION: list each of them -> red."""
     assert _rows(_condition("a", "Q99.98"), _condition("a2", "Q99.98"),
                  _condition("b", "Q99.97"), _condition("c", "I10")) == [
         ("c", _HTN), ("a", "2 conditions on record, names not shown")]
 
 
 def test_one_without_a_name_is_counted_too():
+    """MUTATION: list each of them -> red."""
     assert _rows(_condition("a", "Q99.98")) == [
         ("a", "1 condition on record, name not shown")]
 
@@ -111,6 +133,7 @@ def test_what_the_form_leaves_out_is_not_counted():
 @pytest.mark.parametrize("code", [None, {}, {"coding": [{}]},
                                   {"coding": [{"system": [1], "code": {}}]}])
 def test_one_with_no_readable_code_is_counted(code):
+    """MUTATION: list each of them -> red."""
     [row] = one_row_per_condition(
         [apply_redaction(dict(_condition("a"), code=code))])
     assert row["code"]["text"].startswith("1 condition on record")
@@ -145,6 +168,8 @@ def test_the_review_page_lists_each_once_and_records_the_same(
     assert page.count("2 conditions on record, names not shown") == 1
     assert 'name="condition-1"' in page and 'name="condition-2"' not in page
 
+    # #1175 adds this field and refuses a submit without it. Until then the
+    # page has none and "" is ignored.
     digest = re.search(r'name="draft_digest" value="([^"]*)"', page)
     answer = client.post(
         f"/r6/actions/{action_id}/review",

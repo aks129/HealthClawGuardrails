@@ -187,7 +187,7 @@ def _condition_codes(resource):
     them says what it is. One we cannot read stays in the set, so it usually
     keeps two entries apart."""
     codings = [(canonical_system(c.get("system")),
-                str(c.get("code") or "").strip())
+                "" if c.get("code") is None else str(c["code"]).strip())
                for c in map(as_dict, as_list(
                    as_dict(resource.get("code")).get("coding")))]
     if any(system and code and not system.endswith(_NO_CODE_SYSTEMS)
@@ -206,10 +206,11 @@ def one_row_per_condition(resources):
 
     A portal files one problem again at every visit, so a form listed it up
     to five times. Two entries are one condition only when ALL their codes
-    match. That is stricter than the brief's rule (`_identity` in
+    match. On codes that is stricter than the brief (`_identity` in
     r6/brief/engine.py), which leaves out a coding it cannot read: a form
-    goes to a clinic, so in doubt it lists both. Clinical status does not
-    count here, because the form shows only the name.
+    goes to a clinic, so in doubt it lists both. On clinical status it is
+    looser: an active entry and a recurrence are one row here and two in the
+    brief, because the form shows only the name.
 
     An entry coded only as an examination or a screening is not a condition
     and is left out. Those we cannot name become one last row that says how
