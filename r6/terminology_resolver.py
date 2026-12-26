@@ -35,7 +35,7 @@ Three properties this must never lose
    (``PER_REQUEST_BUDGET_SECONDS``); past either, misses stay misses and are
    resolved on a later request. A partially-labelled answer now beats a
    complete one after a timeout. A service that fails is not asked again for
-   ``PAUSE_SECONDS``.
+   ``PAUSE_SECONDS``, for any system it serves.
 
 3. **It cannot leak PHI.** Only ``(system, code)`` is sent. No tenant, no
    patient, no agent id, no free text. A code's meaning is a property of the
@@ -96,18 +96,30 @@ RESOLVABLE_SYSTEMS = frozenset({
 
 # The shape of a code in each system; r6/rxnav.py has the one for RxNorm.
 _ICD10 = re.compile(r"[A-Z][0-9][0-9A-Z](?:\.?[0-9A-Z]{1,4})?", re.I | re.A)
+SNOMED_CODE = re.compile(r"[1-9][0-9]{5,17}")
 _SHAPES = {
     "http://hl7.org/fhir/sid/icd-10-cm": _ICD10,
     "http://hl7.org/fhir/sid/icd-10": _ICD10,
-    "http://snomed.info/sct": re.compile(r"[1-9][0-9]{5,17}"),
+    "http://snomed.info/sct": SNOMED_CODE,
     "http://loinc.org": re.compile(r"(?:L[AP])?[0-9]{1,7}-[0-9]"),
 }
 
-# A service that failed is left alone this long. A failure is not an answer
-# and is not cached, so without this every read during an outage would wait
-# for its timeout.
+# Which service r6/curatr.py and r6/rxnav.py ask for each system.
+_SERVICES = {
+    "http://hl7.org/fhir/sid/icd-10-cm": "NLM Clinical Tables",
+    "http://hl7.org/fhir/sid/icd-10": "NLM Clinical Tables",
+    "http://www.nlm.nih.gov/research/umls/rxnorm": "RxNav",
+    "http://snomed.info/sct": "tx.fhir.org",
+    "http://loinc.org": "tx.fhir.org",
+}
+
+# A failure is not an answer and is not cached, so without a pause every read
+# during an outage would wait for its timeout. The service is left alone for
+# a minute. The code that failed waits longer, so that one code a service
+# never answers for cannot keep that service paused.
 PAUSE_SECONDS = 60.0
-_PAUSED_UNTIL: dict[str, float] = {}
+CODE_PAUSE_SECONDS = 600.0
+_PAUSED_UNTIL: dict[str | tuple[str, str], float] = {}
 
 # (system, code) -> label, or None for a resolved miss. Negative entries are
 # cached too: an unknown code must not be re-queried on every message.
@@ -188,6 +200,10 @@ def _budget_take() -> bool:
     return True
 
 
+def _paused(what: str | tuple[str, str]) -> bool:
+    return time.monotonic() < _PAUSED_UNTIL.get(what, 0.0)
+
+
 def resolve(system: str, code: str) -> str | None:
     """A label for this code from a terminology service, or None.
 
@@ -211,11 +227,11 @@ def resolve(system: str, code: str) -> str | None:
         if key in _CACHE:
             return _CACHE[key]
 
-    if (time.monotonic() < _PAUSED_UNTIL.get(system, 0.0)
-            or not _budget_allows()):
+    if _paused(_SERVICES[system]) or _paused(key) or not _budget_allows():
         # Not cached as a miss: the code is unresolved because we ran out of
-        # room or the service is away, not because the terminology server said no. Caching it here
-        # would make one slow request poison the label forever.
+        # room or the service is away, not because the terminology server
+        # said no. Caching it here would make one slow request poison the
+        # label forever.
         return None
 
     _budget_spend()
@@ -241,10 +257,13 @@ def resolve(system: str, code: str) -> str | None:
         return None     # our budget ended, not the service: no pause
     except Exception as exc:  # noqa: BLE001 — never worth failing a read
         # Not the code or a traceback: a code slot can hold free text, and
-        # the error can quote the URL.
-        logger.debug("terminology lookup failed (system %s, %s)",
-                     system, type(exc).__name__)
-        _PAUSED_UNTIL[system] = time.monotonic() + PAUSE_SECONDS
+        # the error can quote the URL. At most once a minute per service.
+        logger.info("terminology lookup failed (system %s, %s); %s is left "
+                    "alone for %d seconds", system, type(exc).__name__,
+                    _SERVICES[system], PAUSE_SECONDS)
+        now = time.monotonic()
+        _PAUSED_UNTIL[_SERVICES[system]] = now + PAUSE_SECONDS
+        _PAUSED_UNTIL[key] = now + CODE_PAUSE_SECONDS
         return None
 
     with _CACHE_LOCK:

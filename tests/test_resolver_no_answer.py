@@ -53,7 +53,33 @@ def test_a_code_is_asked_for_again_once_the_service_is_back(
     # Only this service: another one is still asked.
     assert resolver.resolve(SNOMED, "123456789") == "Psoriasis"
     clock[0] += resolver.PAUSE_SECONDS
+    # The service is asked again, but not yet for the code that failed: one
+    # code it never answers for must not keep it paused.
+    # MUTATION: do not hold the code back -> red.
+    assert resolver.resolve(ICD10, "L40.9") is None
+    assert resolver.resolve(ICD10, "L41.9") == "Psoriasis"
+    clock[0] += resolver.CODE_PAUSE_SECONDS - resolver.PAUSE_SECONDS
     assert resolver.resolve(ICD10, "L40.9") == "Psoriasis"
+
+
+@pytest.mark.parametrize("failed,code,other,other_code", [
+    (SNOMED, "123456789", LOINC, "4548-4"),
+    (LOINC, "4548-4", SNOMED, "123456789"),
+    (ICD10, "L40.9", "http://hl7.org/fhir/sid/icd-10", "L41.9")])
+def test_the_pause_is_for_every_system_the_service_answers(
+        ask, failed, code, other, other_code):
+    """MUTATION: pause by system -> red."""
+    calls = ask(None)
+    resolver.resolve(failed, code)
+    ask({"valid": True, "display": "A name"})
+    assert resolver.resolve(other, other_code) is None
+    assert calls == [code]
+
+
+def test_every_system_has_a_shape_and_a_service():
+    """MUTATION: add a system to RESOLVABLE_SYSTEMS alone -> red."""
+    assert resolver.RESOLVABLE_SYSTEMS == set(resolver._SERVICES)
+    assert resolver.RESOLVABLE_SYSTEMS == {*resolver._SHAPES, RXNORM}
 
 
 def test_no_name_is_an_answer_and_is_kept(ask):
@@ -68,10 +94,15 @@ def test_our_own_limit_does_not_pause_the_service(app, monkeypatch):
     monkeypatch.setenv(resolver.ENABLED_ENV, "true")
     resolver.reset_cache()
     monkeypatch.setattr(resolver, "PER_REQUEST_MAX_LOOKUPS", 1)
-    monkeypatch.setattr(rxnav, "history", lambda code, _s: {
-        "status": "Remapped", "remapped": ["2"], "tty": "", "name": ""})
+    asked = []
+
+    def _history(code, _session):
+        asked.append(code)
+        return {"status": "Remapped", "remapped": ["2"], "tty": "", "name": ""}
+    monkeypatch.setattr(rxnav, "history", _history)
     with app.test_request_context("/"):
         assert resolver.resolve(RXNORM, "1") is None
+    assert asked == ["1"]
     assert resolver._PAUSED_UNTIL == {} and resolver.cache_size() == 0
 
 

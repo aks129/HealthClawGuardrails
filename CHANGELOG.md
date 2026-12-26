@@ -9,7 +9,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 - When the live service for code names times out, the code is asked for again
   later. Before, the failure was kept as "no name" until the next restart.
-  After a failure that service is left alone for 60 seconds. What is not
+  After a failure that service is left alone for 60 seconds, and the code
+  that failed for 10 minutes. What is not
   shaped like a code is no longer sent, and a failed lookup no longer writes
   the code to the debug log (#1364, #1373).
 - `$share-bundle` (`checkin`, `ktc`): a medicine order that names its medicine
