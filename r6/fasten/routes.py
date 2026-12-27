@@ -428,7 +428,8 @@ def _handle_revoked(payload: dict) -> None:
 def _reauthorize(conn: FastenConnection, payload: dict) -> bool:
     """Open a revoked connection again after a new portal sign-in, or refuse.
 
-    The only code that sets 'revoked' back to 'authorized'. The caller has
+    Nothing else sets 'revoked' back to 'authorized'; keep it so (the browser
+    route is held to that by tests/test_fasten_reconnect.py). The caller has
     checked the webhook signature and that the tenant is open. A revoked row
     in an open tenant was revoked by Fasten: when the account holder
     disconnects, revoke_tenant closes the tenant in the same transaction.
@@ -443,7 +444,10 @@ def _reauthorize(conn: FastenConnection, payload: dict) -> bool:
     refused = None
     if payload.get('external_id') != conn.tenant_id:
         refused = 'other tenant'
-    elif fetch_connection_status(conn.org_connection_id) != 'authorized':
+    elif (status := fetch_connection_status(conn.org_connection_id)) is None:
+        # Missing keys or a failed call. Not said as Fasten's decision.
+        refused = 'no answer from Fasten'
+    elif status != 'authorized':
         refused = 'not authorized at Fasten'
     else:
         # The conditions are in the UPDATE, not on the loaded row: the

@@ -41,7 +41,7 @@ Backend receives FHIR R4 NDJSON export files via webhook after patient auth.
 | `patient.ehi_export_success` | Export ready | Start stream_ingest() thread |
 | `patient.ehi_export_failed` | Export failed | Record failure_reason in FastenJob |
 | `patient.authorization_revoked` | Consent expired | Set connection_status = 'revoked' |
-| `patient.connection_success` | Widget complete | Optional auto-register connection |
+| `patient.connection_success` | Widget complete | Optional auto-register connection; reopens a revoked connection if the tenant is open and Fasten says it is authorized |
 | `webhook.test` | Config test | Accept silently |
 
 **PHI warning:** `patient.request_support` events explicitly may contain PII/PHI.

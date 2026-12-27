@@ -28,7 +28,21 @@ from r6.fasten.models import FastenConnection, FastenJob, TenantClosure
 from r6.fasten.revoke import revoke_tenant
 from r6.models import AuditEventRecord, R6Resource
 
-TENANT, OTHER, ORG = "reconnect-tenant", "reconnect-other", "oc-reconnect-1"
+TENANT, OTHER = "reconnect-tenant", "reconnect-other"
+ORG = "8d4136dd-31b6-4a65-88a0-7ea22a2b16d6"
+
+#: The documented example answer, not a capture of a live one
+#: (docs.connect.fastenhealth.com/api-reference/organization_connection/get,
+#: read 2026-12-26).
+DOCS_EXAMPLE = {"success": True, "data": {
+    "org_connection_id": ORG,
+    "org_id": "8d4136dd-31b6-4a65-88a0-7ea22a2b16d6",
+    "catalog_brand_id": "8d4136dd-31b6-4a65-88a0-7ea22a2b16d6",
+    "catalog_portal_id": "8d4136dd-31b6-4a65-88a0-7ea22a2b16d6",
+    "catalog_endpoint_id": "8d4136dd-31b6-4a65-88a0-7ea22a2b16d6",
+    "platform_type": "epic", "api_mode": "live", "status": "authorized",
+    "scope": "openid fhirUser offline_access patient/*.read",
+    "consent_expires_at": "2026-01-17T00:00:00Z"}}
 RAW = b"0123456789abcdef0123456789abcdef"
 
 
@@ -53,8 +67,9 @@ class Fasten:
             raise requests.ConnectionError()
         if self.during:
             self.during()
-        return MagicMock(status_code=self.http, json=lambda: {"data": {
-            "org_connection_id": ORG, "status": self.status}})
+        return MagicMock(status_code=self.http, json=lambda: {
+            **DOCS_EXAMPLE,
+            "data": {**DOCS_EXAMPLE["data"], "status": self.status}})
 
     def post(self, _url, json, **_kw):
         self.exports.append(json["org_connection_id"])
@@ -108,7 +123,7 @@ def _status():
 def _audit():
     return [(r.event_type, r.agent_id, r.outcome, r.detail)
             for r in AuditEventRecord.query.filter_by(tenant_id=TENANT)
-            .order_by(AuditEventRecord.recorded)][1:]   # [0]: the revocation
+            if r.event_type != "fasten_connection_revoked"]
 
 
 def _refusal(why):
@@ -171,11 +186,28 @@ def test_reopening_is_audited_without_phi(client, conn, fasten):
                          "success", "signed in again at the portal")]
 
 
-@pytest.mark.parametrize("answer", [
-    {"status": "revoked"}, {"status": "refreshing"}, {"status": None},
-    {"http": 500}, {"down": True}], ids=str)
+def test_reopening_touches_only_the_connection_named(client, conn, fasten):
+    for org, tenant in (("oc-second", TENANT), ("oc-other", OTHER)):
+        db.session.add(FastenConnection(org_connection_id=org,
+                                        tenant_id=tenant,
+                                        connection_status="revoked"))
+    db.session.commit()
+    _revoked(client)
+    _success(client)
+    assert {c.org_connection_id: c.connection_status
+            for c in FastenConnection.query} == {
+        ORG: "authorized", "oc-second": "revoked", "oc-other": "revoked"}
+
+
+SAID_NO, NO_ANSWER = "not authorized at Fasten", "no answer from Fasten"
+
+
+@pytest.mark.parametrize("answer, why", [
+    ({"status": "revoked"}, SAID_NO), ({"status": "refreshing"}, SAID_NO),
+    ({"status": None}, NO_ANSWER), ({"http": 500}, NO_ANSWER),
+    ({"down": True}, NO_ANSWER)], ids=str)
 def test_a_success_fasten_does_not_confirm_changes_nothing(
-        client, conn, fasten, answer):
+        client, conn, fasten, answer, why):
     """A success from before the revocation, delivered late or replayed. The
     signature and the time on it are new, so only Fasten's status tells."""
     _success(client)                    # the original sign-in
@@ -186,7 +218,7 @@ def test_a_success_fasten_does_not_confirm_changes_nothing(
     assert _success(client, event_id="evt-never-seen") == 200
     assert _status() == "revoked"
     assert fasten.exports == []
-    assert _audit() == _refusal("not authorized at Fasten") * 2
+    assert _audit() == _refusal(why) * 2
 
 
 @pytest.mark.parametrize("ids, audited", [
@@ -254,7 +286,10 @@ def test_the_id_cannot_change_the_path_asked(fasten):
     assert fasten.asked[0].endswith("/org_connection/..%2Frevoke%3Fx%3D1")
 
 
-def test_no_keys_means_no_answer(fasten, monkeypatch):
+def test_no_keys_is_recorded_as_no_answer(client, conn, fasten, monkeypatch):
     monkeypatch.delenv("FASTEN_PRIVATE_KEY")
-    assert fetch_connection_status(ORG) is None
-    assert fasten.asked == []
+    _revoked(client)
+    _success(client)
+    assert _status() == "revoked"
+    assert fasten.asked == fasten.exports == []
+    assert _audit() == _refusal(NO_ANSWER)
