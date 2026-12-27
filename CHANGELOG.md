@@ -7,6 +7,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Fasten imports: a connection that Fasten reported revoked can bring records
+  again after the person signs in at the portal again. It takes a signed
+  `patient.connection_success` for the same account, and Fasten must confirm
+  that the connection is authorized now. A browser request, a late or replayed
+  event, or an account that was disconnected does not reopen it. Reopening and
+  refusing are both recorded in the audit trail.
 - Intake form: the PDF no longer prints a dash for the name of an allergy we
   cannot name, or for its reaction, which read as "none on record". It says in
   words that there is an allergy, that we could not show the reaction, and to
