@@ -1,0 +1,273 @@
+"""GET /fasten/connections names the health system behind each connection.
+
+The name comes from Fasten's public catalog by the stored id, in the
+background: the list never waits for Fasten. Synthetic ids and names; no
+test here reaches Fasten.
+"""
+
+import logging
+import threading
+from unittest.mock import MagicMock
+
+import pytest
+import requests
+
+from models import db
+from r6.fasten import catalog
+from r6.fasten.models import FastenConnection
+from r6.models import AuditEventRecord
+
+TENANT = "test-tenant"
+OTHER = "private-names-tenant"
+BRAND_A = "8d4136dd-31b6-4a65-88a0-7ea22a2b16d6"
+BRAND_B = "0b1f4b0e-54a0-4a4e-9f0a-3d2f6f1c7a11"
+
+
+class Catalog:
+    """Fasten's catalog as documented: one entry for one id."""
+
+    def __init__(self):
+        self.names, self.asked, self.kwargs = {}, [], []
+        self.http, self.down, self.hold = 200, False, None
+        self.body, self.answer_id = None, None
+
+    def get(self, url, params, **kwargs):
+        ids = {k: v for k, v in params.items() if k.endswith("_id")
+               and k != "public_id"}
+        self.asked.append(ids)
+        self.kwargs.append({"url": url, "params": params, **kwargs})
+        if self.hold:
+            self.hold.wait(5)
+        if self.down:
+            raise requests.ConnectionError(f"{url}?brand_id={BRAND_A}")
+        (entry_id,) = ids.values()
+        body = self.body if self.body is not None else {
+            "success": True, "data": {"id": self.answer_id or entry_id,
+                                      "name": self.names.get(entry_id)}}
+        return MagicMock(status_code=self.http, json=lambda: body)
+
+
+@pytest.fixture
+def fasten(monkeypatch):
+    fake = Catalog()
+    monkeypatch.setenv("FASTEN_PUBLIC_KEY", "public_test_x")
+    monkeypatch.setattr(catalog.requests, "get", fake.get)
+    catalog._CACHE.clear()
+    yield fake
+    if fake.hold:
+        fake.hold.set()
+    catalog._QUEUE.join()
+    catalog._CACHE.clear()
+
+
+def _add(org, tenant=TENANT, **ids):
+    db.session.add(FastenConnection(org_connection_id=org, tenant_id=tenant,
+                                    **ids))
+    db.session.commit()
+
+
+def _names(client, settle=True):
+    resp = client.get("/fasten/connections", headers={"X-Tenant-Id": TENANT})
+    assert resp.status_code == 200
+    if settle:
+        catalog._QUEUE.join()
+    return {c["org_connection_id"]: c["organization_name"]
+            for c in resp.get_json()["connections"]}
+
+
+def _name_of(client, fasten, raw):
+    fasten.names[BRAND_A] = raw
+    _add("oc-1", brand_id=BRAND_A)
+    _names(client)
+    return _names(client)["oc-1"]
+
+
+def test_two_portals_are_told_apart_and_each_is_asked_for_once(
+        client, fasten):
+    fasten.names = {BRAND_A: "Acme Health, Inc.", BRAND_B: "Example Clinic"}
+    _add("oc-1", brand_id=BRAND_A, portal_id="p-1", endpoint_id="e-1")
+    _add("oc-2", brand_id=BRAND_B, connection_status="revoked")
+    assert _names(client) == {"oc-1": None, "oc-2": None}
+    for _ in range(3):
+        assert _names(client) == {"oc-1": "Acme Health, Inc.",
+                                  "oc-2": "Example Clinic"}
+    assert sorted(a["brand_id"] for a in fasten.asked) == sorted(
+        [BRAND_A, BRAND_B])
+
+
+def test_the_request_is_the_documented_one_and_carries_no_person(
+        client, fasten):
+    fasten.names[BRAND_A] = "Acme Health"
+    _add("oc-1", brand_id=BRAND_A)
+    _names(client)
+    (sent,) = fasten.kwargs
+    assert sent["url"].endswith("/v1/bridge/catalog")
+    assert sent["params"] == {"api_mode": "test", "brand_id": BRAND_A,
+                              "public_id": "public_test_x"}
+    assert set(sent) == {"url", "params", "timeout", "allow_redirects"}
+    assert sent["allow_redirects"] is False
+
+
+def test_live_keys_ask_the_live_catalog(client, fasten, monkeypatch):
+    monkeypatch.setenv("FASTEN_PUBLIC_KEY", "public_live_x")
+    _add("oc-1", brand_id=BRAND_A)
+    _names(client)
+    assert fasten.kwargs[0]["params"]["api_mode"] == "live"
+
+
+@pytest.mark.parametrize("ids, asked", [
+    ({"tefca_directory_id": "t-1", "brand_id": BRAND_A},
+     [{"tefca_directory_id": "t-1"}]),
+    ({"brand_id": BRAND_A, "portal_id": "p-1"}, [{"brand_id": BRAND_A}]),
+    ({"brand_id": " ", "portal_id": "p-1"}, [{"portal_id": "p-1"}]),
+    ({"endpoint_id": "e-1", "platform_type": "epic"}, []),
+], ids=str)
+def test_which_stored_id_is_asked_about(client, fasten, ids, asked):
+    _add("oc-1", **ids)
+    assert _names(client) == {"oc-1": None}
+    assert fasten.asked == asked
+
+
+def test_a_tefca_answer_may_carry_another_id(client, fasten):
+    """The docs do not say which id a TEFCA answer carries."""
+    fasten.names["t-1"], fasten.answer_id = "Acme Health", BRAND_A
+    _add("oc-1", tefca_directory_id="t-1")
+    _names(client)
+    assert _names(client) == {"oc-1": "Acme Health"}
+
+
+def test_the_list_does_not_wait_for_fasten(client, fasten):
+    fasten.hold = threading.Event()
+    fasten.names[BRAND_A] = "Acme Health"
+    _add("oc-1", brand_id=BRAND_A)
+    # Answered while Fasten is still holding the first request open, and the
+    # request in flight is not made twice.
+    assert _names(client, settle=False) == {"oc-1": None}
+    assert _names(client, settle=False) == {"oc-1": None}
+    assert not fasten.hold.is_set()
+    fasten.hold.set()
+    catalog._QUEUE.join()
+    assert _names(client) == {"oc-1": "Acme Health"}
+    assert len(fasten.asked) == 1
+
+
+@pytest.mark.parametrize("fault", [
+    {"http": 404}, {"http": 302}, {"down": True}, {"answer_id": BRAND_B},
+    {"body": []}, {"body": {"data": None}}, {"body": {"data": [1]}},
+    {"body": {"data": {"name": "Acme Health"}}},
+], ids=str)
+def test_a_failed_lookup_gives_no_name_and_is_not_repeated_at_once(
+        client, fasten, fault):
+    vars(fasten).update(fault)
+    assert _name_of(client, fasten, "Acme Health") is None
+    assert _names(client) == {"oc-1": None}
+    assert len(fasten.asked) == 1
+
+
+def test_a_failed_lookup_is_tried_again_later(client, fasten, monkeypatch):
+    fasten.down = True
+    assert _name_of(client, fasten, "Acme Health") is None
+    fasten.down = False
+    later = catalog.time.monotonic() + catalog.FAILED_SECONDS + 1
+    monkeypatch.setattr(catalog.time, "monotonic", lambda: later)
+    _names(client)
+    assert _names(client) == {"oc-1": "Acme Health"}
+
+
+def test_a_known_name_is_refreshed_and_outlives_a_failed_refresh(
+        client, fasten, monkeypatch):
+    assert _name_of(client, fasten, "Acme Health") == "Acme Health"
+    now = catalog.time.monotonic()
+    fasten.down = True
+    monkeypatch.setattr(catalog.time, "monotonic",
+                        lambda: now + catalog.KEEP_SECONDS + 1)
+    assert _names(client) == {"oc-1": "Acme Health"}
+    assert _names(client) == {"oc-1": "Acme Health"}
+    fasten.down, fasten.names[BRAND_A] = False, "Acme Health Network"
+    monkeypatch.setattr(
+        catalog.time, "monotonic",
+        lambda: now + catalog.KEEP_SECONDS + catalog.FAILED_SECONDS + 2)
+    _names(client)
+    assert _names(client) == {"oc-1": "Acme Health Network"}
+    assert len(fasten.asked) == 3
+
+
+@pytest.mark.parametrize("raw, shown", [
+    ("  Acme\n\tHealth\x00\x1b ", "Acme Health"),
+    ("Acme\u202e\u200b Health\u2028", "Acme Health"),
+    ("St. Mary's & Sons Clínica", "St. Mary's & Sons Clínica"),
+    ("A" * 500, "A" * 120),
+    ("<b>Acme</b>", None), ("Acme <img src=x", None),
+    ("", None), (" \n\x00", None), (None, None), (7, None),
+    ({"text": "Acme"}, None),
+], ids=repr)
+def test_the_name_is_untrusted_text(client, fasten, raw, shown):
+    assert _name_of(client, fasten, raw) == shown
+
+
+def test_no_public_key_asks_nothing(client, fasten, monkeypatch):
+    monkeypatch.delenv("FASTEN_PUBLIC_KEY")
+    assert _name_of(client, fasten, "Acme Health") is None
+    assert fasten.asked == []
+
+
+def test_the_cache_and_the_queue_are_bounded(client, fasten, monkeypatch):
+    monkeypatch.setattr(catalog, "CACHE_MAX", 3)
+    for n in range(6):
+        fasten.names[f"b-{n}"] = f"Clinic {n}"
+        _add(f"oc-{n}", brand_id=f"b-{n}")
+    _names(client)
+    assert len(catalog._CACHE) == 3
+
+    def full(_key):
+        raise catalog.queue.Full
+    catalog._CACHE.clear()
+    monkeypatch.setattr(catalog._QUEUE, "put_nowait", full)
+    assert set(_names(client).values()) == {None}
+    assert catalog._CACHE == {}         # not remembered as asked
+    assert 0 < catalog._QUEUE.maxsize <= 100
+
+
+def test_a_thread_that_cannot_start_does_not_break_the_list(
+        client, fasten, monkeypatch):
+    def refuse(**_kw):
+        raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(catalog, "_WORKER", None)
+    monkeypatch.setattr(catalog.threading, "Thread", refuse)
+    _add("oc-1", brand_id=BRAND_A)
+    assert _names(client, settle=False) == {"oc-1": None}
+
+
+def test_nobody_without_the_tenants_credential_gets_a_name(
+        client, fasten, monkeypatch):
+    monkeypatch.setenv("READ_AUTH_ENABLED", "true")
+    monkeypatch.setenv("PUBLIC_TENANTS", TENANT)
+    fasten.names[BRAND_A] = "Acme Health"
+    _add("oc-mine", brand_id=BRAND_A)
+    _names(client)
+    _add("oc-theirs", tenant=OTHER, brand_id=BRAND_A)
+    resp = client.get("/fasten/connections", headers={"X-Tenant-Id": OTHER})
+    assert resp.status_code == 401
+    assert "Acme" not in resp.get_data(as_text=True)
+    assert set(_names(client)) == {"oc-mine"}
+    assert len(fasten.asked) == 1
+
+
+def test_neither_the_name_nor_the_id_reaches_the_logs_or_the_audit(
+        client, fasten, caplog):
+    caplog.set_level(logging.DEBUG)
+    assert _name_of(client, fasten, "Acme Health") == "Acme Health"
+    catalog._CACHE.clear()
+    fasten.down = True                  # the exception text holds the id
+    _names(client)
+    # What the HTTP library writes at DEBUG, and on a retry or a bad header.
+    line = f"/v1/bridge/catalog?brand_id={BRAND_A}"
+    logging.getLogger("urllib3.connectionpool").debug('"GET %s" 200', line)
+    logging.getLogger("urllib3.util.retry").debug("Incremented %s", line)
+    logging.getLogger("urllib3.connectionpool").debug("another request")
+    assert "another request" in caplog.text
+    assert "ConnectionError" in caplog.text
+    assert BRAND_A not in caplog.text and "Acme" not in caplog.text
+    for row in AuditEventRecord.query:
+        assert BRAND_A not in (row.detail or "")
+        assert "Acme" not in (row.detail or "")
