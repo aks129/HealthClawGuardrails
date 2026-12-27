@@ -428,11 +428,12 @@ def _handle_revoked(payload: dict) -> None:
 def _reauthorize(conn: FastenConnection, payload: dict) -> bool:
     """Open a revoked connection again after a new portal sign-in, or refuse.
 
-    Nothing else sets 'revoked' back to 'authorized'; keep it so (the browser
-    route is held to that by tests/test_fasten_reconnect.py). The caller has
-    checked the webhook signature and that the tenant is open. A revoked row
-    in an open tenant was revoked by Fasten: when the account holder
-    disconnects, revoke_tenant closes the tenant in the same transaction.
+    Do not set 'revoked' back to 'authorized' anywhere else: it would skip
+    these checks (tests/test_fasten_reconnect.py holds the browser route to
+    that). The caller has checked the webhook signature and that the tenant is
+    open. A revoked row in an open tenant was revoked by Fasten: when the
+    account holder disconnects, revoke_tenant closes the tenant in the same
+    transaction.
 
     The event alone does not prove the sign-in came after the revocation.
     Fasten retries a delivery for about 24 hours, signs each attempt afresh,
@@ -475,7 +476,7 @@ def _reauthorize(conn: FastenConnection, payload: dict) -> bool:
         tenant_id=conn.tenant_id,
         outcome='failure' if refused else 'success',
         detail=(f'reconnect refused: {refused}' if refused
-                else 'signed in again at the portal'),
+                else 'reopened: Fasten reports the connection authorized'),
     )
     db.session.commit()
     return refused is None

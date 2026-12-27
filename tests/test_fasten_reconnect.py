@@ -186,7 +186,8 @@ def test_reopening_is_audited_without_phi(client, conn, fasten):
     _revoked(client)
     _success(client)
     assert _audit() == [("fasten_connection_reauthorized", "fasten-connect",
-                         "success", "signed in again at the portal")]
+                         "success",
+                         "reopened: Fasten reports the connection authorized")]
 
 
 def test_reopening_touches_only_the_connection_named(client, conn, fasten):

@@ -11,9 +11,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   again after the person signs in at the portal again. It takes a signed
   `patient.connection_success` for the same account, and Fasten must confirm
   that the connection is authorized now, so an event from before the
-  revocation cannot reopen it on its own. A browser request never reopens it, and an
-  account that was disconnected stays closed. Reopening and refusing are both
-  recorded in the audit trail.
+  revocation cannot reopen it on its own. A browser request never reopens it,
+  and an account that was disconnected stays closed. Reopening and refusing are
+  both recorded in the audit trail.
 - Intake form: the PDF no longer prints a dash for the name of an allergy we
   cannot name, or for its reaction, which read as "none on record". It says in
   words that there is an allergy, that we could not show the reaction, and to
