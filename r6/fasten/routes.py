@@ -440,13 +440,18 @@ def _reauthorize(conn: FastenConnection, payload: dict) -> bool:
     (https://docs.connect.fastenhealth.com/webhooks/introduction, read
     2026-12-26). So the order comes from Fasten's own record of the
     connection as it is now; no clear answer leaves it revoked.
+
+    On Postgres a disconnect still uncommitted when the UPDATE runs is not
+    seen, so the row can end up authorized in a closed tenant. No records
+    can arrive that way: every import path asks tenant_closed first.
     """
     refused = None
     if payload.get('external_id') != conn.tenant_id:
-        refused = 'other tenant'
+        refused = 'external_id is not this tenant'
     elif (status := fetch_connection_status(conn.org_connection_id)) is None:
-        # Missing keys or a failed call. Not said as Fasten's decision.
-        refused = 'no answer from Fasten'
+        # Missing keys, a failed call, or an answer that says nothing about
+        # this connection. Not recorded as Fasten's decision.
+        refused = 'no usable answer from Fasten'
     elif status != 'authorized':
         refused = 'not authorized at Fasten'
     else:

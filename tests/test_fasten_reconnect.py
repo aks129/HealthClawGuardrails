@@ -191,6 +191,8 @@ def test_reopening_touches_only_the_connection_named(client, conn, fasten):
         db.session.add(FastenConnection(org_connection_id=org,
                                         tenant_id=tenant,
                                         connection_status="revoked"))
+    # Another tenant's disconnect must not hold this one closed either.
+    db.session.add(TenantClosure(tenant_id=OTHER))
     db.session.commit()
     _revoked(client)
     _success(client)
@@ -199,7 +201,7 @@ def test_reopening_touches_only_the_connection_named(client, conn, fasten):
         ORG: "authorized", "oc-second": "revoked", "oc-other": "revoked"}
 
 
-SAID_NO, NO_ANSWER = "not authorized at Fasten", "no answer from Fasten"
+SAID_NO, NO_ANSWER = "not authorized at Fasten", "no usable answer from Fasten"
 
 
 @pytest.mark.parametrize("answer, why", [
@@ -232,7 +234,7 @@ def test_a_success_that_does_not_name_this_tenant_changes_nothing(
     assert _success(client, **ids) == 200
     assert _status() == "revoked"
     assert fasten.asked == fasten.exports == []
-    assert _audit() == (_refusal("other tenant") if audited else [])
+    assert _audit() == (_refusal("external_id is not this tenant") if audited else [])
     assert AuditEventRecord.query.filter_by(tenant_id=OTHER).count() == 0
 
 
