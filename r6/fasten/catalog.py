@@ -9,7 +9,8 @@ Reads only `data.name` from Fasten's catalog. Do not fill a gap from a FHIR
 resource or from any `display` or `text` field: those come from the
 patient's record and can hold a patient's name.
 
-GET /v1/bridge/catalog takes a brand_id or a portal_id, plus our public id.
+GET /v1/bridge/catalog takes a brand_id or a portal_id, plus our public_id and
+an api_mode: test for a `public_test_` key, else live.
 Fasten asks callers to cache it and not to call it on every request
 (https://docs.connect.fastenhealth.com/api-reference/catalog/get, read
 2026-12-27). It also takes a TEFCA directory id; we have not seen such an
@@ -132,9 +133,10 @@ def _work() -> None:
         key = _QUEUE.get()
         try:
             name = _look_up(*key[1:])
-            if name:
+            if name is not None:
                 with _LOCK:
-                    _remember(key, _now() + KEEP_SECONDS, name)
+                    _, old = _CACHE.get(key, (0, None))
+                    _remember(key, _now() + KEEP_SECONDS, name or old)
         except Exception as exc:  # noqa: BLE001 - the thread must live on
             # The type only: the message can hold the URL, and so the id.
             logger.warning('Fasten catalog lookup failed: %s',
@@ -144,6 +146,8 @@ def _work() -> None:
 
 
 def _look_up(field: str, entry_id: str) -> str | None:
+    """The name; '' when Fasten answered without a usable one; None when it
+    gave no answer, which is asked for again sooner."""
     public = _public_id()
     resp = requests.get(
         f'{_FASTEN_API_BASE}/bridge/catalog',
@@ -160,7 +164,10 @@ def _look_up(field: str, entry_id: str) -> str | None:
     if data['id'] != entry_id:  # about another entry: no answer
         logger.warning('Fasten catalog lookup: answer names another entry')
         return None
-    return _plain(data['name'])
+    name = _plain(data.get('name'))
+    if name is None:
+        logger.warning('Fasten catalog lookup: answer has no usable name')
+    return name or ''
 
 
 def _plain(raw) -> str | None:

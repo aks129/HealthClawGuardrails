@@ -123,6 +123,7 @@ def _add(org, tenant=TENANT, verified=VERIFIED, **ids):
 def _within(seconds):
     """Fail, rather than hang, a read that waits. An alarm, because a read
     that waits while it holds the lock can only be broken from outside."""
+    # SIGALRM: Unix only, and only when the test runs in the main thread.
     def late(*_args):
         raise AssertionError("the list waited for Fasten")
     before = signal.signal(signal.SIGALRM, late)
@@ -235,11 +236,11 @@ def test_the_list_does_not_wait_for_fasten(client, fasten):
     fasten.hold = threading.Event()
     fasten.names[BRAND_A] = "Acme Health"
     _add("oc-1", brand_id=BRAND_A)
-    # Answered while Fasten is still holding the first request open, and the
-    # request in flight is not made twice.
+    # Both reads are answered while Fasten still holds the first request open,
+    # and the request in flight is not made twice.
     assert _names(client, settle=False) == {"oc-1": None}
     assert _names(client, settle=False) == {"oc-1": None}
-    assert not fasten.hold.is_set()
+    assert catalog._QUEUE.unfinished_tasks == 1
     fasten.hold.set()
     catalog._QUEUE.join()
     assert _names(client) == {"oc-1": "Acme Health"}
@@ -293,6 +294,30 @@ def test_a_known_name_is_refreshed_and_outlives_a_failed_refresh(
 ], ids=repr)
 def test_the_name_is_untrusted_text(client, fasten, raw, shown):
     assert _name_of(client, fasten, raw) == shown
+
+
+@pytest.mark.parametrize("raw", ["<b>Acme</b>", None, 7], ids=repr)
+def test_an_answer_without_a_usable_name_is_logged_and_kept(
+        client, fasten, clock, caplog, raw):
+    assert _name_of(client, fasten, raw) is None
+    assert caplog.text.count("answer has no usable name") == 1
+    assert BRAND_A not in caplog.text and "Acme" not in caplog.text
+    clock[0] += 11 * 60                 # a failure would be asked again
+    assert _names(client) == {"oc-1": None}
+    assert len(fasten.asked) == 1
+    clock[0] += catalog.KEEP_SECONDS
+    _names(client)
+    assert len(fasten.asked) == 2
+
+
+def test_an_answer_without_a_usable_name_does_not_remove_a_good_one(
+        client, fasten, clock):
+    assert _name_of(client, fasten, "Acme Health") == "Acme Health"
+    fasten.names[BRAND_A] = None
+    clock[0] += catalog.KEEP_SECONDS + 1
+    _names(client)
+    assert _names(client) == {"oc-1": "Acme Health"}
+    assert len(fasten.asked) == 2
 
 
 def test_no_public_key_asks_nothing_and_says_so_once(
