@@ -7,6 +7,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: the PDF no longer prints a dash for the name of an allergy we
+  cannot name, or for its reaction, which read as "none on record". It says in
+  words that there is an allergy, that we could not show the reaction, and to
+  ask the patient. The form cannot tell a reaction we could not show from none
+  on record, so it says this for both. A recorded "no known allergy" entry
+  keeps the dash for its reaction (#1403, #1408).
 - Fasten imports: a failure event that arrives after an import has finished no
   longer marks it failed. The late event is recorded in the audit trail, and a
   failure that names no connection is now recorded under the account the
