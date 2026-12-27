@@ -5,19 +5,21 @@ portals looked the same. `organization_name` answers from memory and never
 waits for Fasten: an id not seen yet is looked up by one background thread,
 and a later read has the name.
 
-The name is the catalog's public name for the health system. It is never
-taken from a FHIR resource, nor from any `display` or `text` field: those
-come from the patient's record and can hold a patient's name.
+Reads only `data.name` from Fasten's catalog. Do not fill a gap from a FHIR
+resource or from any `display` or `text` field: those come from the
+patient's record and can hold a patient's name.
 
-GET /v1/bridge/catalog takes one of tefca_directory_id, brand_id or
-portal_id, plus our public id, and answers `data.name`. Fasten asks callers
-to cache it and not to call it on every request
+GET /v1/bridge/catalog takes a brand_id or a portal_id, plus our public id.
+Fasten asks callers to cache it and not to call it on every request
 (https://docs.connect.fastenhealth.com/api-reference/catalog/get, read
-2026-12-27). An endpoint id cannot be looked up there.
+2026-12-27). It also takes a TEFCA directory id; we have not seen such an
+answer and could not check that it is about the id asked, so we do not ask.
 
-The cache is per process and keyed by catalog id: it holds nothing about who
-uses a health system, and each worker looks a name up again after a restart.
-Which one a person uses is sensitive, so neither ids nor names are logged.
+Which health system a person uses is sensitive. The cache is keyed by tenant
+as well as id, so one tenant's read never shows that another looked the same
+id up. It is in memory only and lost on restart. Ids and names are never
+logged. Only a connection a signed Fasten webhook confirmed is looked up: a
+row anyone can register must not spend our calls to Fasten.
 """
 
 import logging
@@ -39,15 +41,17 @@ FAILED_SECONDS = 600            # before a lookup without an answer is retried
 CACHE_MAX = 1000
 NAME_MAX = 120
 
-# The order Fasten's docs give for TEFCA; the brand is the health system,
-# a portal is one of its sign-in sites.
-_ID_FIELDS = ('tefca_directory_id', 'brand_id', 'portal_id')
+# The brand is the health system, a portal is one of its sign-in sites.
+_ID_FIELDS = ('brand_id', 'portal_id')
+
+_now = time.monotonic           # tests replace this, not the process's clock
 
 _LOCK = threading.Lock()
-#: (id field, id) -> (monotonic time to look it up again, name or None)
-_CACHE: dict[tuple[str, str], tuple[float, str | None]] = {}
+#: (tenant, id field, id) -> (when to look it up again, name or None)
+_CACHE: dict[tuple[str, str, str], tuple[float, str | None]] = {}
 _QUEUE: queue.Queue = queue.Queue(maxsize=100)
 _WORKER = None
+_LOGGED: set[str] = set()       # messages already logged by this process
 
 
 def _not_a_catalog_url(record: logging.LogRecord) -> bool:
@@ -62,24 +66,32 @@ for _name in ('urllib3.connectionpool', 'urllib3.util.retry'):
 def organization_name(conn) -> str | None:
     """The catalog's name for this connection's health system, if known.
 
-    None: not looked up yet, no answer, or nothing stored to look up. A
-    caller must not read it as "no such health system".
+    None: not looked up yet, no answer, or nothing we can look up. A caller
+    must not read it as "no such health system".
     """
-    if not _public_id():
+    if conn.webhook_verified_at is None:
         return None
-    key = next(((field, value.strip()) for field in _ID_FIELDS
+    key = next(((conn.tenant_id, field, value.strip()) for field in _ID_FIELDS
                 if (value := getattr(conn, field)) and value.strip()), None)
     if key is None:
         return None
-    now = time.monotonic()
+    now = _now()
     with _LOCK:
+        if not _public_id():
+            _log_once('FASTEN_PUBLIC_KEY not set: connections have no name')
+            return None
         due, name = _CACHE.get(key, (now, None))
         if due <= now:
             try:
                 _start_worker()
                 _QUEUE.put_nowait(key)
-            except (queue.Full, RuntimeError):
-                return name     # not marked as asked: the next read tries
+            # Neither is marked as asked, so the next read tries again.
+            except queue.Full:
+                return name
+            except RuntimeError:
+                _log_once('Fasten catalog thread did not start: connections '
+                          'have no new names')
+                return name
             # Marked before the answer: it is not asked for twice, and a
             # lookup that fails leaves this in place.
             _remember(key, now + FAILED_SECONDS, name)
@@ -88,6 +100,13 @@ def organization_name(conn) -> str | None:
 
 def _public_id() -> str:
     return os.environ.get('FASTEN_PUBLIC_KEY', '').strip()
+
+
+def _log_once(message: str) -> None:
+    """Caller holds _LOCK."""
+    if message not in _LOGGED:
+        _LOGGED.add(message)
+        logger.warning(message)
 
 
 def _remember(key, due, name) -> None:
@@ -111,10 +130,10 @@ def _work() -> None:
     while True:
         key = _QUEUE.get()
         try:
-            name = _look_up(*key)
+            name = _look_up(*key[1:])
             if name:
                 with _LOCK:
-                    _remember(key, time.monotonic() + KEEP_SECONDS, name)
+                    _remember(key, _now() + KEEP_SECONDS, name)
         except Exception as exc:  # noqa: BLE001 - the thread must live on
             # The type only: the message can hold the URL, and so the id.
             logger.warning('Fasten catalog lookup failed: %s',
@@ -137,9 +156,7 @@ def _look_up(field: str, entry_id: str) -> str | None:
         logger.warning('Fasten catalog lookup: http %s', resp.status_code)
         return None
     data = resp.json()['data']
-    # An answer about another entry is no answer. The docs do not say which
-    # id a TEFCA answer carries, so that one is not compared.
-    if field != 'tefca_directory_id' and data['id'] != entry_id:
+    if data['id'] != entry_id:  # about another entry: no answer
         logger.warning('Fasten catalog lookup: answer names another entry')
         return None
     return _plain(data['name'])

@@ -5,8 +5,11 @@ background: the list never waits for Fasten. Synthetic ids and names; no
 test here reaches Fasten.
 """
 
+import http.server
+import json
 import logging
 import threading
+from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,8 +26,33 @@ BRAND_A = "8d4136dd-31b6-4a65-88a0-7ea22a2b16d6"
 BRAND_B = "0b1f4b0e-54a0-4a4e-9f0a-3d2f6f1c7a11"
 
 
+VERIFIED = datetime(2026, 1, 2, tzinfo=timezone.utc)
+
+#: The two answers' field names and types as the live service gave them to a
+#: read-only call by brand_id and one by portal_id, 2026-12-27. The values
+#: are synthetic. Some answers also had aliases, logo or portal_website.
+_IDENTIFIER = {"system": "urn:example", "use": "official", "value": "x-1"}
+LIVE_SHAPE = {
+    "brand_id": {
+        "brand_ids": [], "brand_website": "https://example.com",
+        "id": BRAND_A, "identifiers": [_IDENTIFIER],
+        "last_updated": "2026-01-01T00:00:00Z",
+        "locations": [{"city": "Springfield", "country": "US",
+                       "postal_code": "00000", "state": "ZZ"}],
+        "name": "Acme Health", "portal_ids": ["p-1"],
+        "telecom": [{"system": "url", "value": "https://example.com"}]},
+    "portal_id": {
+        "endpoint_ids": ["e-1"], "id": "p-1", "identifiers": [_IDENTIFIER],
+        "last_updated": "2026-01-01T00:00:00Z", "name": "Acme Health"},
+}
+
+
+def _answer(field, **changed):
+    return {"success": True, "data": {**LIVE_SHAPE[field], **changed}}
+
+
 class Catalog:
-    """Fasten's catalog as documented: one entry for one id."""
+    """Fasten's catalog: one entry for one id, in the shapes above."""
 
     def __init__(self):
         self.names, self.asked, self.kwargs = {}, [], []
@@ -40,34 +68,53 @@ class Catalog:
             self.hold.wait(5)
         if self.down:
             raise requests.ConnectionError(f"{url}?brand_id={BRAND_A}")
-        (entry_id,) = ids.values()
-        body = self.body if self.body is not None else {
-            "success": True, "data": {"id": self.answer_id or entry_id,
-                                      "name": self.names.get(entry_id)}}
+        ((field, entry_id),) = ids.items()
+        body = self.body if self.body is not None else _answer(
+            field, id=self.answer_id or entry_id,
+            name=self.names.get(entry_id))
         return MagicMock(status_code=self.http, json=lambda: body)
 
 
 @pytest.fixture
-def fasten(monkeypatch):
-    fake = Catalog()
+def clean(monkeypatch):
+    """A key, and nothing remembered from or left for another test."""
     monkeypatch.setenv("FASTEN_PUBLIC_KEY", "public_test_x")
+
+    def forget():
+        catalog._QUEUE.join()
+        catalog._CACHE.clear()
+        catalog._LOGGED.clear()
+    forget()
+    yield
+    forget()
+
+
+@pytest.fixture
+def fasten(clean, monkeypatch):
+    fake = Catalog()
     monkeypatch.setattr(catalog.requests, "get", fake.get)
-    catalog._CACHE.clear()
     yield fake
     if fake.hold:
         fake.hold.set()
     catalog._QUEUE.join()
-    catalog._CACHE.clear()
 
 
-def _add(org, tenant=TENANT, **ids):
+@pytest.fixture
+def clock(monkeypatch):
+    """Seconds this test has let pass."""
+    passed = [0]
+    monkeypatch.setattr(catalog, "_now", lambda: 1000 + passed[0])
+    return passed
+
+
+def _add(org, tenant=TENANT, verified=VERIFIED, **ids):
     db.session.add(FastenConnection(org_connection_id=org, tenant_id=tenant,
-                                    **ids))
+                                    webhook_verified_at=verified, **ids))
     db.session.commit()
 
 
-def _names(client, settle=True):
-    resp = client.get("/fasten/connections", headers={"X-Tenant-Id": TENANT})
+def _names(client, settle=True, tenant=TENANT):
+    resp = client.get("/fasten/connections", headers={"X-Tenant-Id": tenant})
     assert resp.status_code == 200
     if settle:
         catalog._QUEUE.join()
@@ -117,7 +164,8 @@ def test_live_keys_ask_the_live_catalog(client, fasten, monkeypatch):
 
 @pytest.mark.parametrize("ids, asked", [
     ({"tefca_directory_id": "t-1", "brand_id": BRAND_A},
-     [{"tefca_directory_id": "t-1"}]),
+     [{"brand_id": BRAND_A}]),
+    ({"tefca_directory_id": "t-1"}, []),
     ({"brand_id": BRAND_A, "portal_id": "p-1"}, [{"brand_id": BRAND_A}]),
     ({"brand_id": " ", "portal_id": "p-1"}, [{"portal_id": "p-1"}]),
     ({"endpoint_id": "e-1", "platform_type": "epic"}, []),
@@ -128,10 +176,34 @@ def test_which_stored_id_is_asked_about(client, fasten, ids, asked):
     assert fasten.asked == asked
 
 
-def test_a_tefca_answer_may_carry_another_id(client, fasten):
-    """The docs do not say which id a TEFCA answer carries."""
-    fasten.names["t-1"], fasten.answer_id = "Acme Health", BRAND_A
-    _add("oc-1", tefca_directory_id="t-1")
+def test_another_tenants_lookup_does_not_show(client, fasten):
+    """A name on the first read would say that someone here uses it."""
+    fasten.names[BRAND_A] = "Acme Health"
+    _add("oc-a", brand_id=BRAND_A)
+    _names(client)
+    assert _names(client) == {"oc-a": "Acme Health"}
+    _add("oc-b", tenant=OTHER, brand_id=BRAND_A)
+    assert _names(client, tenant=OTHER) == {"oc-b": None}
+    assert _names(client, tenant=OTHER) == {"oc-b": "Acme Health"}
+
+
+def test_a_connection_no_webhook_confirmed_is_never_looked_up(
+        client, fasten):
+    fasten.names[BRAND_A] = "Acme Health"
+    _add("oc-real", brand_id=BRAND_A)
+    resp = client.post("/fasten/connections", headers={"X-Tenant-Id": TENANT},
+                       json={"org_connection_id": "oc-made-up",
+                             "brand_id": BRAND_A, "portal_id": "p-1"})
+    assert resp.status_code == 201
+    _names(client)
+    assert _names(client) == {"oc-real": "Acme Health", "oc-made-up": None}
+    assert fasten.asked == [{"brand_id": BRAND_A}]
+
+
+@pytest.mark.parametrize("field", sorted(LIVE_SHAPE))
+def test_the_live_shape_gives_the_name(client, fasten, field):
+    fasten.body = _answer(field)
+    _add("oc-1", **{field: fasten.body["data"]["id"]})
     _names(client)
     assert _names(client) == {"oc-1": "Acme Health"}
 
@@ -164,29 +236,24 @@ def test_a_failed_lookup_gives_no_name_and_is_not_repeated_at_once(
     assert len(fasten.asked) == 1
 
 
-def test_a_failed_lookup_is_tried_again_later(client, fasten, monkeypatch):
+def test_a_failed_lookup_is_tried_again_later(client, fasten, clock):
     fasten.down = True
     assert _name_of(client, fasten, "Acme Health") is None
     fasten.down = False
-    later = catalog.time.monotonic() + catalog.FAILED_SECONDS + 1
-    monkeypatch.setattr(catalog.time, "monotonic", lambda: later)
+    clock[0] += catalog.FAILED_SECONDS + 1
     _names(client)
     assert _names(client) == {"oc-1": "Acme Health"}
 
 
 def test_a_known_name_is_refreshed_and_outlives_a_failed_refresh(
-        client, fasten, monkeypatch):
+        client, fasten, clock):
     assert _name_of(client, fasten, "Acme Health") == "Acme Health"
-    now = catalog.time.monotonic()
     fasten.down = True
-    monkeypatch.setattr(catalog.time, "monotonic",
-                        lambda: now + catalog.KEEP_SECONDS + 1)
+    clock[0] += catalog.KEEP_SECONDS + 1
     assert _names(client) == {"oc-1": "Acme Health"}
     assert _names(client) == {"oc-1": "Acme Health"}
     fasten.down, fasten.names[BRAND_A] = False, "Acme Health Network"
-    monkeypatch.setattr(
-        catalog.time, "monotonic",
-        lambda: now + catalog.KEEP_SECONDS + catalog.FAILED_SECONDS + 2)
+    clock[0] += catalog.FAILED_SECONDS + 1
     _names(client)
     assert _names(client) == {"oc-1": "Acme Health Network"}
     assert len(fasten.asked) == 3
@@ -205,10 +272,13 @@ def test_the_name_is_untrusted_text(client, fasten, raw, shown):
     assert _name_of(client, fasten, raw) == shown
 
 
-def test_no_public_key_asks_nothing(client, fasten, monkeypatch):
+def test_no_public_key_asks_nothing_and_says_so_once(
+        client, fasten, monkeypatch, caplog):
     monkeypatch.delenv("FASTEN_PUBLIC_KEY")
     assert _name_of(client, fasten, "Acme Health") is None
     assert fasten.asked == []
+    assert caplog.text.count("FASTEN_PUBLIC_KEY not set") == 1
+    assert BRAND_A not in caplog.text
 
 
 def test_the_cache_and_the_queue_are_bounded(client, fasten, monkeypatch):
@@ -229,13 +299,16 @@ def test_the_cache_and_the_queue_are_bounded(client, fasten, monkeypatch):
 
 
 def test_a_thread_that_cannot_start_does_not_break_the_list(
-        client, fasten, monkeypatch):
+        client, fasten, monkeypatch, caplog):
     def refuse(**_kw):
         raise RuntimeError("can't start new thread")
     monkeypatch.setattr(catalog, "_WORKER", None)
     monkeypatch.setattr(catalog.threading, "Thread", refuse)
     _add("oc-1", brand_id=BRAND_A)
-    assert _names(client, settle=False) == {"oc-1": None}
+    for _ in range(2):
+        assert _names(client, settle=False) == {"oc-1": None}
+    assert caplog.text.count("thread did not start") == 1
+    assert BRAND_A not in caplog.text
 
 
 def test_nobody_without_the_tenants_credential_gets_a_name(
@@ -260,14 +333,55 @@ def test_neither_the_name_nor_the_id_reaches_the_logs_or_the_audit(
     catalog._CACHE.clear()
     fasten.down = True                  # the exception text holds the id
     _names(client)
-    # What the HTTP library writes at DEBUG, and on a retry or a bad header.
-    line = f"/v1/bridge/catalog?brand_id={BRAND_A}"
-    logging.getLogger("urllib3.connectionpool").debug('"GET %s" 200', line)
-    logging.getLogger("urllib3.util.retry").debug("Incremented %s", line)
-    logging.getLogger("urllib3.connectionpool").debug("another request")
-    assert "another request" in caplog.text
+    # What urllib3 would write on a retry; we ask for none.
+    logging.getLogger("urllib3.util.retry").debug(
+        "Incremented /v1/bridge/catalog?brand_id=%s", BRAND_A)
     assert "ConnectionError" in caplog.text
     assert BRAND_A not in caplog.text and "Acme" not in caplog.text
     for row in AuditEventRecord.query:
         assert BRAND_A not in (row.detail or "")
         assert "Acme" not in (row.detail or "")
+
+
+def test_the_real_http_library_does_not_log_the_id(
+        client, clean, monkeypatch, caplog):
+    """A real request to a local server. First without the filter, to show
+    that this urllib3 does write the id at DEBUG; then with it."""
+    paths = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            body = json.dumps(_answer("brand_id")).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(catalog, "_FASTEN_API_BASE",
+                        f"http://127.0.0.1:{server.server_port}/v1")
+    caplog.set_level(logging.DEBUG)
+    _add("oc-1", brand_id=BRAND_A)
+    try:
+        with monkeypatch.context() as unfiltered:
+            unfiltered.setattr(logging.getLogger("urllib3.connectionpool"),
+                               "filters", [])
+            _names(client)
+        assert BRAND_A in caplog.text
+        caplog.clear()
+        catalog._CACHE.clear()
+        _names(client)
+        assert _names(client) == {"oc-1": "Acme Health"}
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(paths) == 2 and all(
+        p.startswith("/v1/bridge/catalog?") and BRAND_A in p for p in paths)
+    assert "Starting new HTTP connection" in caplog.text
+    assert BRAND_A not in caplog.text and "Acme" not in caplog.text
