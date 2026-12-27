@@ -19,7 +19,7 @@ from r6.fasten.models import FastenConnection, tenant_closed
 
 def test_connection_success_naming_another_tenant_still_holds(client, secret):  # noqa: F811
     """MUTATION: `owner = tenant_id` in _handle_connection_success -> the
-    export is requested and the revoked row is stamped verified."""
+    closed-tenant check is passed, and the refusal gives another reason."""
     _connection(tenant=TENANT, org="oc-qa913-owner")
     assert _revoke(client).status_code == 200
     assert not tenant_closed(OTHER)
@@ -33,4 +33,7 @@ def test_connection_success_naming_another_tenant_still_holds(client, secret):  
     conn = db.session.get(FastenConnection, "oc-qa913-owner")
     assert conn.tenant_id == TENANT
     assert conn.webhook_verified_at is None
-    assert len(_audits("fasten_import_refused", tenant=TENANT)) == 1
+    assert [a.detail for a in _audits("fasten_import_refused",
+                                      tenant=TENANT)] == [
+        "connection_success after disconnect"]
+    assert _audits("fasten_import_refused", tenant=OTHER) == []

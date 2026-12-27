@@ -94,6 +94,10 @@ class TenantClosure(db.Model):
     (r6/actions/call_records.py). SMBP enroll does not ask yet (#914).
     Reads, audit writes and purge stay open.
 
+    Do not delete a row: r6.fasten.routes._reauthorize would then take a
+    connection the account holder disconnected for one Fasten revoked, and
+    reopen it on the next signed success.
+
     It lives with the Fasten models because Fasten is why it exists: a
     disconnect that lands before patient.connection_success has no
     FastenConnection row to flip, and the webhook would then create a
