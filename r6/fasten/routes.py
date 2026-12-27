@@ -35,6 +35,7 @@ from r6.fasten.models import (FastenConnection, FastenJob, TenantClosure,
                               tenant_closed)
 from r6.fasten.verify import verify_webhook
 from r6.fasten.ingester import stream_ingest
+from r6.fasten.catalog import organization_name
 from r6.read_auth import authorize_tenant_read
 from r6.stepup import (PATIENT_CONNECT_SUBJECT, READ_TOKEN_TTL_SECONDS,
                        generate_step_up_token)
@@ -616,6 +617,8 @@ def list_connections():
             'org_connection_id': c.org_connection_id,
             'connection_status': c.connection_status,
             'platform_type': c.platform_type,
+            # Public catalog name, or null when not known (yet).
+            'organization_name': organization_name(c),
             'tefca_mode': c.tefca_directory_id is not None,
             'connected_at': c.connected_at.isoformat() if c.connected_at else None,
             'last_export_at': c.last_export_at.isoformat() if c.last_export_at else None,

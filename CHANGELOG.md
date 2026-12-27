@@ -24,6 +24,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   longer marks it failed. The late event is recorded in the audit trail, and a
   failure that names no connection is now recorded under the account the
   import belongs to (#1349).
+- Fasten imports: `GET /fasten/connections` returns `organization_name`, the
+  health system's public name from Fasten's catalog, so two portals can be
+  told apart. It is looked up in the background and kept in memory, so it is
+  null on the first read after a restart, and whenever the catalog gave no
+  usable name. Only connections that a signed Fasten webhook confirmed are
+  looked up. Reads only `data.name` from Fasten's catalog.
 - Names for ICD-10-CM, RxNorm and CVX codes now ship with the app, in
   `r6/data/code_names.sqlite3`. They are used after our own wording and before
   the live lookup, which still answers for other codes when it is switched on.
