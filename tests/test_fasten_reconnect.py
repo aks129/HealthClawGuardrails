@@ -31,10 +31,13 @@ from r6.models import AuditEventRecord, R6Resource
 TENANT, OTHER = "reconnect-tenant", "reconnect-other"
 ORG = "8d4136dd-31b6-4a65-88a0-7ea22a2b16d6"
 
-#: The documented example answer, not a capture of a live one
-#: (docs.connect.fastenhealth.com/api-reference/organization_connection/get,
-#: read 2026-12-26).
-DOCS_EXAMPLE = {"success": True, "data": {
+#: GET /bridge/org_connection/{id} as the live service answered it, HTTP 200
+#: with Basic auth, on 2026-12-27. The field names are the captured ones; every
+#: value is replaced with a synthetic one. `authorized` and `revoked` were
+#: seen; `refreshing` is only documented
+#: (docs.connect.fastenhealth.com/api-reference/organization_connection/get).
+LIVE_SHAPE = {"success": True, "data": {
+    "id": "8d4136dd-31b6-4a65-88a0-7ea22a2b16d6",
     "org_connection_id": ORG,
     "org_id": "8d4136dd-31b6-4a65-88a0-7ea22a2b16d6",
     "catalog_brand_id": "8d4136dd-31b6-4a65-88a0-7ea22a2b16d6",
@@ -68,8 +71,8 @@ class Fasten:
         if self.during:
             self.during()
         return MagicMock(status_code=self.http, json=lambda: {
-            **DOCS_EXAMPLE,
-            "data": {**DOCS_EXAMPLE["data"], "status": self.status}})
+            **LIVE_SHAPE,
+            "data": {**LIVE_SHAPE["data"], "status": self.status}})
 
     def post(self, _url, json, **_kw):
         self.exports.append(json["org_connection_id"])
