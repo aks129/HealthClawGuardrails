@@ -189,16 +189,18 @@ def test_a_success_fasten_does_not_confirm_changes_nothing(
     assert _audit() == _refusal("not authorized at Fasten") * 2
 
 
-@pytest.mark.parametrize("ids", [
-    {"external_id": OTHER}, {"external_id": None},
-    {"external_id": "", "tenant_id": TENANT}], ids=str)
+@pytest.mark.parametrize("ids, audited", [
+    ({"external_id": OTHER}, True),
+    ({"external_id": "", "tenant_id": TENANT}, True),
+    ({"external_id": None}, False),     # names no tenant: dropped earlier
+], ids=str)
 def test_a_success_that_does_not_name_this_tenant_changes_nothing(
-        client, conn, fasten, ids):
+        client, conn, fasten, ids, audited):
     _revoked(client)
     assert _success(client, **ids) == 200
     assert _status() == "revoked"
     assert fasten.asked == fasten.exports == []
-    assert _audit() == _refusal("other tenant")
+    assert _audit() == (_refusal("other tenant") if audited else [])
     assert AuditEventRecord.query.filter_by(tenant_id=OTHER).count() == 0
 
 
