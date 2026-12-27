@@ -31,6 +31,7 @@ import unicodedata
 
 import requests
 
+# TODO: give this a public name once #1416, which is changing api.py, lands.
 from r6.fasten.api import _FASTEN_API_BASE
 
 logger = logging.getLogger(__name__)

@@ -111,6 +111,20 @@ def _directory_stays_offline():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _fasten_catalog_stays_offline():
+    """No test starts a Fasten catalog lookup, in the same way as RxNav above.
+    tests/test_fasten_connection_names.py puts the starter back over a fake."""
+    from r6.fasten import catalog
+
+    def _offline():
+        pytest.fail("a test tried to reach Fasten's catalog")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(catalog, "_start_worker", _offline)
+        yield
+
+
 @pytest.fixture
 def app():
     """Create a test Flask application."""

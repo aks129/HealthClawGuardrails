@@ -8,7 +8,9 @@ test here reaches Fasten.
 import http.server
 import json
 import logging
+import signal
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -19,6 +21,9 @@ from models import db
 from r6.fasten import catalog
 from r6.fasten.models import FastenConnection
 from r6.models import AuditEventRecord
+
+#: The real one, taken before conftest's guard replaces it.
+START_WORKER = catalog._start_worker
 
 TENANT = "test-tenant"
 OTHER = "private-names-tenant"
@@ -65,7 +70,7 @@ class Catalog:
         self.asked.append(ids)
         self.kwargs.append({"url": url, "params": params, **kwargs})
         if self.hold:
-            self.hold.wait(5)
+            self.hold.wait(10)
         if self.down:
             raise requests.ConnectionError(f"{url}?brand_id={BRAND_A}")
         ((field, entry_id),) = ids.items()
@@ -79,6 +84,7 @@ class Catalog:
 def clean(monkeypatch):
     """A key, and nothing remembered from or left for another test."""
     monkeypatch.setenv("FASTEN_PUBLIC_KEY", "public_test_x")
+    monkeypatch.setattr(catalog, "_start_worker", START_WORKER)
 
     def forget():
         catalog._QUEUE.join()
@@ -113,8 +119,25 @@ def _add(org, tenant=TENANT, verified=VERIFIED, **ids):
     db.session.commit()
 
 
+@contextmanager
+def _within(seconds):
+    """Fail, rather than hang, a read that waits. An alarm, because a read
+    that waits while it holds the lock can only be broken from outside."""
+    def late(*_args):
+        raise AssertionError("the list waited for Fasten")
+    before = signal.signal(signal.SIGALRM, late)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+
+
 def _names(client, settle=True, tenant=TENANT):
-    resp = client.get("/fasten/connections", headers={"X-Tenant-Id": tenant})
+    with _within(5):
+        resp = client.get("/fasten/connections",
+                          headers={"X-Tenant-Id": tenant})
     assert resp.status_code == 200
     if settle:
         catalog._QUEUE.join()
@@ -193,7 +216,7 @@ def test_a_connection_no_webhook_confirmed_is_never_looked_up(
     _add("oc-real", brand_id=BRAND_A)
     resp = client.post("/fasten/connections", headers={"X-Tenant-Id": TENANT},
                        json={"org_connection_id": "oc-made-up",
-                             "brand_id": BRAND_A, "portal_id": "p-1"})
+                             "brand_id": BRAND_B, "portal_id": "p-2"})
     assert resp.status_code == 201
     _names(client)
     assert _names(client) == {"oc-real": "Acme Health", "oc-made-up": None}
@@ -300,10 +323,9 @@ def test_the_cache_and_the_queue_are_bounded(client, fasten, monkeypatch):
 
 def test_a_thread_that_cannot_start_does_not_break_the_list(
         client, fasten, monkeypatch, caplog):
-    def refuse(**_kw):
+    def refuse():
         raise RuntimeError("can't start new thread")
-    monkeypatch.setattr(catalog, "_WORKER", None)
-    monkeypatch.setattr(catalog.threading, "Thread", refuse)
+    monkeypatch.setattr(catalog, "_start_worker", refuse)
     _add("oc-1", brand_id=BRAND_A)
     for _ in range(2):
         assert _names(client, settle=False) == {"oc-1": None}
@@ -329,6 +351,7 @@ def test_nobody_without_the_tenants_credential_gets_a_name(
 def test_neither_the_name_nor_the_id_reaches_the_logs_or_the_audit(
         client, fasten, caplog):
     caplog.set_level(logging.DEBUG)
+    audited = AuditEventRecord.query.count()
     assert _name_of(client, fasten, "Acme Health") == "Acme Health"
     catalog._CACHE.clear()
     fasten.down = True                  # the exception text holds the id
@@ -338,9 +361,7 @@ def test_neither_the_name_nor_the_id_reaches_the_logs_or_the_audit(
         "Incremented /v1/bridge/catalog?brand_id=%s", BRAND_A)
     assert "ConnectionError" in caplog.text
     assert BRAND_A not in caplog.text and "Acme" not in caplog.text
-    for row in AuditEventRecord.query:
-        assert BRAND_A not in (row.detail or "")
-        assert "Acme" not in (row.detail or "")
+    assert AuditEventRecord.query.count() == audited
 
 
 def test_the_real_http_library_does_not_log_the_id(
