@@ -7,6 +7,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Searches on an upstream FHIR server that sends no total: the total we fill in
+  now counts only records of the type searched for, not warnings or included
+  records. A warning could make the Telegram bot refuse to save a blood
+  pressure because it took one patient record for two.
 - Fasten imports: a connection that Fasten reported revoked can bring records
   again after the person signs in at the portal again. It takes a signed
   `patient.connection_success` for the same account, and Fasten must confirm
