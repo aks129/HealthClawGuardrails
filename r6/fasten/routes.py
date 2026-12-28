@@ -31,13 +31,15 @@ from r6.fasten.enrollment import (
     enrollment_tenant,
     establish_enrollment,
 )
-from r6.fasten.models import FastenConnection, FastenJob, tenant_closed
+from r6.fasten.models import (FastenConnection, FastenJob, TenantClosure,
+                              tenant_closed)
 from r6.fasten.verify import verify_webhook
 from r6.fasten.ingester import stream_ingest
+from r6.fasten.catalog import organization_name
 from r6.read_auth import authorize_tenant_read
 from r6.stepup import (PATIENT_CONNECT_SUBJECT, READ_TOKEN_TTL_SECONDS,
                        generate_step_up_token)
-from r6.fasten.api import trigger_ehi_export
+from r6.fasten.api import fetch_connection_status, trigger_ehi_export
 
 logger = logging.getLogger(__name__)
 
@@ -424,6 +426,63 @@ def _handle_revoked(payload: dict) -> None:
         db.session.commit()
 
 
+def _reauthorize(conn: FastenConnection, payload: dict) -> bool:
+    """Open a revoked connection again after a new portal sign-in, or refuse.
+
+    Do not set 'revoked' back to 'authorized' anywhere else: it would skip
+    these checks (tests/test_fasten_reconnect.py holds the browser route to
+    that). The caller has checked the webhook signature and that the tenant is
+    open. A revoked row in an open tenant was revoked by Fasten: when the
+    account holder disconnects, revoke_tenant closes the tenant in the same
+    transaction.
+
+    The event alone does not prove the sign-in came after the revocation.
+    Fasten retries a delivery for about 24 hours, signs each attempt afresh,
+    and its `date` is the time of the attempt, not of the event
+    (https://docs.connect.fastenhealth.com/webhooks/introduction, read
+    2026-12-26). So the order comes from Fasten's own record of the
+    connection as it is now; no clear answer leaves it revoked.
+
+    On Postgres a disconnect still uncommitted when the UPDATE runs is not
+    seen, so the row can end up authorized in a closed tenant. No records
+    can arrive that way: every import path asks tenant_closed first.
+    """
+    refused = None
+    if payload.get('external_id') != conn.tenant_id:
+        refused = 'external_id is not this tenant'
+    elif (status := fetch_connection_status(conn.org_connection_id)) is None:
+        # Missing keys, a failed call, or an answer that says nothing about
+        # this connection. Not recorded as Fasten's decision.
+        refused = 'no usable answer from Fasten'
+    elif status != 'authorized':
+        refused = 'not authorized at Fasten'
+    else:
+        # The conditions are in the UPDATE, not on the loaded row: the
+        # account holder may disconnect while Fasten is being asked.
+        reopened = db.session.execute(
+            db.update(FastenConnection)
+            .where(FastenConnection.org_connection_id
+                   == conn.org_connection_id,
+                   FastenConnection.connection_status == 'revoked',
+                   ~db.exists().where(
+                       TenantClosure.tenant_id == FastenConnection.tenant_id))
+            .values(connection_status='authorized')
+            .execution_options(synchronize_session=False)).rowcount
+        if not reopened:
+            refused = 'changed meanwhile'
+    add_audit_event(
+        event_type=('fasten_import_refused' if refused
+                    else 'fasten_connection_reauthorized'),
+        agent_id='fasten-connect',
+        tenant_id=conn.tenant_id,
+        outcome='failure' if refused else 'success',
+        detail=(f'reconnect refused: {refused}' if refused
+                else 'reopened: Fasten reports the connection authorized'),
+    )
+    db.session.commit()
+    return refused is None
+
+
 def _handle_connection_success(payload: dict) -> None:
     """
     Handle patient.connection_success (optional event, must be enabled in Fasten portal).
@@ -455,6 +514,10 @@ def _handle_connection_success(payload: dict) -> None:
             detail='connection_success after disconnect',
         )
         db.session.commit()
+        return
+
+    if existing and existing.connection_status == 'revoked' \
+            and not _reauthorize(existing, payload):
         return
 
     if existing:
@@ -554,6 +617,8 @@ def list_connections():
             'org_connection_id': c.org_connection_id,
             'connection_status': c.connection_status,
             'platform_type': c.platform_type,
+            # Public catalog name, or null when not known (yet).
+            'organization_name': organization_name(c),
             'tefca_mode': c.tefca_directory_id is not None,
             'connected_at': c.connected_at.isoformat() if c.connected_at else None,
             'last_export_at': c.last_export_at.isoformat() if c.last_export_at else None,
