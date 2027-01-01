@@ -163,7 +163,8 @@ def test_the_real_trend_sentence_is_todays(
              if "creatinine rose" in s]
     [line] = trend
     assert re.fullmatch(
-        r"Between \w{3} \d{1,2} and \w{3} \d{1,2}, \d{4}, your creatinine "
+        r"Between \w{3} \d{1,2}(?:, \d{4})? and \w{3} \d{1,2}, \d{4}, "
+        r"your creatinine "
         r"rose from 0\.8 to 1\.3 mg/dL in 6 days\. A rise like this can mean "
         r"the kidneys are under strain\. Contact your doctor promptly\.",
         line), line

@@ -73,6 +73,10 @@ class CareGapsSection:
     #: a page tell "the record lacks a date of birth" from "we could not
     #: run" without matching prose (#1038 QA F5).
     cause: str = ""
+    #: The sentence to draw above the list when several Patient records were
+    #: read as one person's, or "". Never one of `fields`: it is not a
+    #: screening, and an item would hide that nothing is due.
+    read_together_note: str = ""
 
 
 @dataclass
@@ -90,6 +94,7 @@ class BriefResult:
     care_gaps_status: str = CARE_GAPS_UNAVAILABLE
     care_gaps_reason: str = CARE_GAPS_REASON_NO_RESULT
     care_gaps_cause: str = ""
+    care_gaps_read_together_note: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -839,11 +844,12 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
     """Open preventive-care gaps from the $care-gaps output.
 
     `care_gap_result` is one of two things: a successful evaluation, which is
-    a "consumer" payload carrying a "due" list, or a caller's explicit
-    {"status": "unavailable", "reason": ...} marker. Anything else — {}, a
-    payload with no due list, a non-dict — is unavailable. "Nothing is due"
-    is a clinical claim about cancer screening, and it is only ever repeated
-    from a result that made it.
+    a "consumer" payload carrying a "due" list, with `read_together_note`
+    holding the warning when several records were read as one person's, or a
+    caller's explicit {"status": "unavailable", "reason": ...} marker.
+    Anything else — {}, a payload with no due list, a non-dict — is
+    unavailable. "Nothing is due" is a clinical claim about cancer screening,
+    and it is only ever repeated from a result that made it.
     """
     if not isinstance(care_gap_result, dict) or not care_gap_result:
         return CareGapsSection(reason=CARE_GAPS_REASON_NO_RESULT)
@@ -885,6 +891,7 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
             source_type="MeasureReport",
             source_id=item.get("rule_id", ""),
         ))
+    together = care_gap_result.get("read_together_note") or ""
 
     # An answer with a hole in it is not a whole answer. The producer already
     # says which rules never decided and why (`unevaluated*`); discarding that
@@ -899,9 +906,11 @@ def build_care_gaps(care_gap_result: dict) -> CareGapsSection:
             fields=out, status=CARE_GAPS_UNAVAILABLE,
             reason=consumer.get("unevaluated_note")
             or CARE_GAPS_REASON_NO_RESULT,
-            cause=cause if isinstance(cause, str) else "")
+            cause=cause if isinstance(cause, str) else "",
+            read_together_note=together)
 
-    return CareGapsSection(fields=out, status=CARE_GAPS_OK, reason="")
+    return CareGapsSection(fields=out, status=CARE_GAPS_OK, reason="",
+                           read_together_note=together)
 
 
 def build_visits(encounters: list[dict], today: str = "") -> list[BriefField]:
@@ -960,4 +969,5 @@ def generate_brief(
         care_gaps_status=gaps.status,
         care_gaps_reason=gaps.reason,
         care_gaps_cause=gaps.cause,
+        care_gaps_read_together_note=gaps.read_together_note,
     )

@@ -239,9 +239,14 @@ def test_evaluate_measure_survives_a_malformed_condition(
 def test_evaluate_measure_still_scores_the_good_reading(
         app, client, tenant_id, tenant_headers):
     """A malformed BP row beside a good one: the good one still decides.
-    128/78 is controlled, so the patient is in the numerator (score 1.0)."""
+    128/78 is controlled, so the patient is in the numerator (score 1.0).
+
+    The period is given: by default it is this calendar year, and on January 1
+    yesterday's reading is outside it."""
     _seed(app, tenant_id, {"component": "120/80"})
-    r = client.post(_MEASURE + f"?subject={SUBJ}", headers=tenant_headers)
+    r = client.post(
+        _MEASURE + f"?subject={SUBJ}&periodStart={_when(365)[:10]}"
+        f"&periodEnd={_when(0)[:10]}", headers=tenant_headers)
     assert r.status_code == 200
     assert r.get_json()["group"][0]["measureScore"]["value"] == 1.0
 
