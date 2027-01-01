@@ -57,9 +57,11 @@ def register_labs_routes(blueprint, deps):
         return [row.to_fhir_json() for row in rows]
 
     def _observations_from_request(tenant_id):
-        """Return (observations, ignored_count, subject, read_capped).
-        Tolerates malformed input. `subject` is set only on the ?subject
-        branch, the one input guaranteed to hold a single patient's results.
+        """Return (observations, history, ignored_count, subject, read_capped).
+        Tolerates malformed input. `observations` are the ones to interpret,
+        chosen from `history`, every result read. `subject` is set only on
+        the ?subject branch, the one input guaranteed to hold a single
+        patient's results.
         `read_capped` is True when stored results were left unread.
 
         Four inputs, in precedence order: an explicit ?subject (or Parameters
@@ -127,9 +129,11 @@ def register_labs_routes(blueprint, deps):
             observations = _stored_observations(tenant_id)
             stored = True
         read_capped = stored and len(observations) > OBSERVATION_READ_CAP
+        history = observations
         if stored:
-            observations = newest_by_test(observations[:OBSERVATION_READ_CAP])
-        return observations, ignored, (subject or None), read_capped
+            history = observations[:OBSERVATION_READ_CAP]
+            observations = newest_by_test(history)
+        return observations, history, ignored, (subject or None), read_capped
 
     def _patient_for(obs, tenant_id, cache):
         # Resolved the way the ?subject branch matches (#867), so an
@@ -155,7 +159,7 @@ def register_labs_routes(blueprint, deps):
         if auth_err is not None:
             return auth_err[0], auth_err[1]
 
-        observations, ignored, subject, read_capped = \
+        observations, history, ignored, subject, read_capped = \
             _observations_from_request(tenant_id)
         cache, results, annotated = {}, [], []
         for obs in observations:
@@ -184,12 +188,14 @@ def register_labs_routes(blueprint, deps):
         # Trend checks need one patient's history, so they run on the
         # ?subject branch only. A Bundle or the stored fallback can hold
         # several people, and a creatinine "rise" across two of them is
-        # arithmetic on the wrong person. Computed from the stored
+        # arithmetic on the wrong person. They read the whole history: the
+        # result a rise is measured from may not be among those interpreted,
+        # and no warning would look like no rise. Computed from the stored
         # resources, before redaction; the result carries values, times and
         # ids, never upstream display or text.
         trends = []
         if subject:
-            aki = evaluate_creatinine_aki(observations)
+            aki = evaluate_creatinine_aki(history)
             if aki is not None:
                 trends.append(aki)
 

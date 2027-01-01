@@ -173,11 +173,10 @@ def _lab_trend_lines(tenant_id: str,
         subject, state = resolve_subject(None, tenant_id)
         if state != "tenant-default":
             return []
-        from r6.labs.select import OBSERVATION_READ_CAP, newest_by_test
-        # Chosen by the same function Observation/$interpret?subject= uses.
-        result = evaluate_creatinine_aki(newest_by_test(subject_resources(
-            "Observation", subject, tenant_id,
-            limit=OBSERVATION_READ_CAP)))
+        from r6.labs.select import OBSERVATION_READ_CAP
+        # Every row read, as Observation/$interpret?subject= does.
+        result = evaluate_creatinine_aki(subject_resources(
+            "Observation", subject, tenant_id, limit=OBSERVATION_READ_CAP))
         line = kdigo_consumer_line(result, voice=voice)
         if not line:
             return []

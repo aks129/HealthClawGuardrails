@@ -74,7 +74,7 @@ being normal — which, per the row above, this rule does not check.
 | What closes the gap | `Observation` with code `2093-3`, `13457-7`, `2571-8`, `18262-6` or `2089-1` |
 | What is NOT read | Risk factors of any kind. The interval is a flat 5 years for everyone in the age band |
 | Related eCQM | none — no clean mapping, recorded as `None` rather than guessed |
-| Status | released |
+| Status | released — **awaiting clinician initial**: closing code `2089-1` added in #1292 |
 
 ---
 

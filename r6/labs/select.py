@@ -7,7 +7,8 @@ results left no cholesterol to answer with. Chosen per test, by test date.
 
 Two bounds on the work: the choice is made from at most OBSERVATION_READ_CAP
 of the person's rows, and at most RESULT_CAP are interpreted, redacted and
-returned.
+returned. The creatinine trend check reads every row read, not the choice: the
+result a rise is measured from may not be among those kept.
 """
 
 import re
@@ -27,13 +28,15 @@ RESULT_CAP = 200
 #: One test under several LOINC codes counts once. Whole-blood creatinine is
 #: here because the creatinine trend check must see that it exists to say why
 #: it was not used (r6/labs/trend.py).
-_SAME_TEST = {"18262-6": "13457-7", "2089-1": "13457-7",
-              "17856-6": "4548-4", "38483-4": "2160-0"}
+_SAME_TEST = {"18262-6": "13457-7", "17856-6": "4548-4",
+              "38483-4": "2160-0"}
 #: Charted but not scored: a blood pressure panel, or its two parts.
 _BLOOD_PRESSURE = ("85354-9", "55284-4", "8480-6", "8462-4")
-#: LOINC code -> the test it is a result of, for every test we score or chart
-#: (and LDL 2089-1, which so far only counts as a screening).
-TRACKED = {**{code: code for code in (*LOINC_RANGES, *_BLOOD_PRESSURE)},
+#: LDL with no method named. Neither scored nor charted: it only counts as a
+#: screening, so it must not take the places of the LDL results that are.
+_LDL = "2089-1"
+#: LOINC code -> the test it is a result of.
+TRACKED = {**{code: code for code in (*LOINC_RANGES, *_BLOOD_PRESSURE, _LDL)},
            **_SAME_TEST}
 #: Newest results every tracked test keeps whatever else the chart holds.
 PER_TEST = RESULT_CAP // len(set(TRACKED.values()))
