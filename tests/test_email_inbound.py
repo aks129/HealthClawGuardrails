@@ -269,7 +269,8 @@ def _forwarded_to(client, monkeypatch, routes, to):
 
 def test_routed_addresses_go_to_their_own_inbox(client, monkeypatch):
     routes = "ann=owner@example.com, bob=owner@example.com"
-    for to in ("ann@healthclaw.io", "Bob <BOB@HealthClaw.io>"):
+    for to in ("ann@healthclaw.io", "Bob <BOB@HealthClaw.io>",
+               "Smith, Ann <ann@healthclaw.io>"):
         assert _forwarded_to(client, monkeypatch, routes, [to]) == ["owner@example.com"]
 
 
@@ -287,7 +288,10 @@ def test_mail_to_two_addresses_reaches_each_inbox_once(client, monkeypatch):
 
 
 def test_malformed_route_falls_back_to_the_default_inbox(client, monkeypatch):
-    for routes in ("ann", "ann=", "ann=not-an-address", "=owner@example.com", ",,"):
+    for routes in ("ann", "ann=", "ann=not-an-address", "=owner@example.com", ",,",
+                   "ann=owner@", "ann=@example.com", "ann=owner@example",
+                   "ann=owner@example.com;bob=second@example.com",
+                   "ann=owner@example.com second@example.com"):
         assert _forwarded_to(client, monkeypatch, routes, ["ann@healthclaw.io"]) == [
             "default@example.com"]
 

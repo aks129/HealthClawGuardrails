@@ -21,7 +21,6 @@ import logging
 import os
 
 import re
-from email.utils import parseaddr
 
 import requests
 from flask import Blueprint, request
@@ -38,7 +37,10 @@ _SIG_TOLERANCE_SECONDS = 5 * 60
 # Resend webhooks are account-wide: this endpoint also receives events for
 # mail sent to other domains on the same Resend account. Forward only mail
 # addressed to healthclaw.io. Matches "x@healthclaw.io" and "Name <x@healthclaw.io>".
-_OWN_ADDRESS = re.compile(r"@healthclaw\.io>?$", re.IGNORECASE)
+# The group is the name before the @.
+_OWN_ADDRESS = re.compile(r"([^\s<>@]+)@healthclaw\.io>?$", re.IGNORECASE)
+# One whole address, and nothing else.
+_ONE_ADDRESS = re.compile(r"[^@\s;,<>]+@[^@\s;,<>]+\.[^@\s;,<>]+")
 
 
 def _own_recipients(data: dict) -> list:
@@ -66,7 +68,7 @@ def _forward_routes() -> dict:
     for entry in os.environ.get("SUPPORT_FORWARD_ROUTES", "").split(","):
         name, _, dest = entry.partition("=")
         name, dest = name.strip().lower(), dest.strip()
-        if name and "@" in dest:
+        if name and _ONE_ADDRESS.fullmatch(dest):
             routes.setdefault(name, []).append(dest)
         elif entry.strip():
             logger.warning("SUPPORT_FORWARD_ROUTES: skipped a malformed entry")
@@ -78,7 +80,8 @@ def _destinations(own: list, default: str) -> list:
     routes = _forward_routes()
     found = []
     for addr in own:
-        name = parseaddr(addr)[1].split("@", 1)[0].lower()
+        # Not parseaddr: it reads "Smith, Ann <ann@...>" as the name "Smith".
+        name = _OWN_ADDRESS.search(addr.strip())[1].lower()
         for dest in routes.get(name, [default]):
             if dest not in found:
                 found.append(dest)
