@@ -10,9 +10,17 @@ Standards: LOINC (analytes), UCUM (units), HL7 v3 ObservationInterpretation
 a test enforces it. Values are adult defaults and should be clinician-reviewed
 (a licensed clinician) before a live demo.
 
+A censored result (">30.5", "<0.2": r6/labs/censored.py) is flagged only when
+every value its bound allows would get the same flag; otherwise it is not
+scored, never scored as the point. A creatinine also meets the level rules in
+r6/labs/creatinine.py whatever range it is read against (#899).
+
 Decision support, not diagnosis.
 """
+import math
 
+from r6.labs import creatinine as cr
+from r6.labs.censored import CENSORED, censored_value
 from r6.safe_read import as_dict, as_list, is_number
 
 # Citable provenance for the ranges below. Keys are referenced by each entry.
@@ -30,7 +38,11 @@ REFERENCES = {
     "si-creatinine": "Creatinine SI conversion: 1 mg/dL = 88.4 umol/L "
                      "(molar mass 113.12 g/mol; AMA Manual of Style SI "
                      "conversion table). Creatinine-specific; not a general "
-                     "mass-to-molar factor. Used by r6/labs/trend.py.",
+                     "mass-to-molar factor. Used by r6/labs/creatinine.py.",
+    "advisor-899": "Our physician advisor's ruling on single creatinine "
+                   "results (#899, 2026-10-08): not interpretable below "
+                   "0.1 mg/dL, contact the clinician today above 10 mg/dL, "
+                   "implausible above 25 mg/dL. Used by r6/labs/creatinine.py.",
 }
 
 # unit = expected UCUM unit; low/high optional (one-sided ranges allowed);
@@ -95,6 +107,9 @@ UNKNOWN_ANALYTE = "unknown-analyte"        #: no reference range for this code
 NO_NUMERIC_VALUE = "no-numeric-value"      #: nothing to compare
 UNIT_MISMATCH = "unit-mismatch"            #: units differ from the range's
 RANGE_NOT_ASSERTED = "range-not-asserted"  #: one-sided lab range, wrong side
+NOT_INTERPRETABLE = "not-interpretable"    #: creatinine below 0.1 mg/dL (#899)
+#: And CENSORED ("censored-value", imported from r6/labs/censored.py): a
+#: limit whose values would not all get one flag, or cannot be placed.
 
 
 #: Spellings of one blood-count unit, thousands per microlitre, that real
@@ -217,6 +232,72 @@ def _resource_range(obs, value_unit):
     return None
 
 
+def _creatinine_unit(unit):
+    """"mg/dL" or "umol/L" for a unit that is one of them in any spelling
+    `_same_unit` accepts, else None. Never assumed: a creatinine with no unit
+    has none."""
+    if not isinstance(unit, str):
+        return None
+    for canonical in ("mg/dL", "umol/L"):
+        if _same_unit(unit, canonical):
+            return canonical
+    return None
+
+
+def _string_unit(token, entry, loinc):
+    """The canonical unit a censored string wrote after its number, or None
+    when it wrote none or one the engine cannot compare. The token itself is
+    record text and never leaves: only the table's spelling does."""
+    if not isinstance(token, str):
+        return None
+    if _same_unit(token, entry["unit"]):
+        return entry["unit"]
+    if loinc == cr.CREATININE_LOINC:
+        return _creatinine_unit(token)
+    return None
+
+
+def _table_range(entry, patient, measured, cr_unit):
+    """The table's (low, high) in the result's own unit, or None when the
+    table cannot be read in it. A creatinine in umol/L gets the mg/dL range
+    converted and rounded to one place, as labs quote it, and is compared
+    with the bounds it is shown beside."""
+    low, high = _apply_sex(entry, patient)
+    if _same_unit(measured, entry["unit"]):
+        return low, high
+    if cr_unit == "umol/L":
+        return tuple(None if b is None else round(cr.from_mg_dl(b, cr_unit), 1)
+                     for b in (low, high))
+    return None
+
+
+def _allowed_points(comparator, bound, breaks):
+    """Points that meet every verdict the values `comparator bound` allows
+    can get: the two ends of what it allows, and each side of every
+    breakpoint inside it. A verdict changes only at a breakpoint, so every
+    stretch between two of them holds one of these points.
+
+    A concentration is never below zero, so "<0.2" allows 0 up to 0.2, and
+    ">30.5" allows everything above 30.5.
+    """
+    if comparator in ("<", "<="):
+        lo, lo_in, hi, hi_in = 0.0, True, bound, comparator == "<="
+    else:
+        lo, lo_in, hi, hi_in = bound, comparator == ">=", math.inf, True
+
+    def inside(v):
+        return (lo < v or (lo_in and v == lo)) and (v < hi or (hi_in and v == hi))
+
+    points = [lo if lo_in else math.nextafter(lo, math.inf),
+              hi if hi_in else math.nextafter(hi, -math.inf)]
+    for b in breaks:
+        if b is None:
+            continue
+        points.extend(v for v in (math.nextafter(b, -math.inf), b,
+                                  math.nextafter(b, math.inf)) if inside(v))
+    return points
+
+
 def _flag(value, low, high, crit_low, crit_high):
     # Panic thresholds are INCLUSIVE — a value exactly at the panic line is
     # critical (a K of 6.5 with crit_high 6.5 must be HH, not H).
@@ -246,12 +327,30 @@ def _indeterminate(analyte, loinc, value, unit, reason, cause):
 
 
 def interpret_observation(obs, patient=None):
-    """Interpret one Observation. Resource range wins; table is fallback."""
+    """Interpret one Observation. Resource range wins; table is fallback.
+
+    A censored result carries its `comparator` and its bound as `value`. A
+    creatinine above 10 mg/dL is HH with `contact_today`, and above 25 also
+    `implausible`; below 0.1 it is not interpretable (#899).
+    """
     loinc = _loinc(obs)
     entry = LOINC_RANGES.get(loinc)
     analyte = entry["name"] if entry else None
     vq = _dict(obs.get("valueQuantity"))
     value, unit = vq.get("value"), vq.get("unit")
+    censored = censored_value(obs)
+    comparator = censored["comparator"] if censored is not None else None
+    from_string = censored is not None and censored["form"] == "string"
+    if from_string:
+        # Not the string's unit token: that is record text. Set below to the
+        # engine's own spelling when it is a unit the engine can compare.
+        value, unit, vq = censored["bound"], None, {}
+
+    def undecided(reason, cause):
+        out = _indeterminate(analyte, loinc, value, unit, reason, cause)
+        if comparator is not None:
+            out["comparator"] = comparator
+        return out
 
     # value must be a real number (bool is an int subclass — exclude it).
     if not _is_number(value):
@@ -260,23 +359,44 @@ def interpret_observation(obs, patient=None):
     if loinc is None or entry is None:
         return _indeterminate(analyte, loinc, value, unit, "unknown analyte",
                               UNKNOWN_ANALYTE)
+    if censored is not None and (comparator is None or value <= 0):
+        # "ad", a comparator FHIR does not define, or a bound at or below
+        # zero: a limit, and nowhere to put it. Never the point.
+        return undecided("censored, with a bound that cannot be placed",
+                         CENSORED)
 
-    # The coded UCUM unit is the computable one; `unit` is display text. A
-    # feed that writes "K/uL" beside a code of "/uL" sent a number 1000x the
-    # display's, so a disagreement is never scored. With no coded unit the
-    # display is all there is (as r6/labs/trend.py `_unit` reads it).
-    coded = vq.get("code") if vq.get("system") == UCUM_SYSTEM else None
-    coded = coded if isinstance(coded, str) and coded.strip() else None
-    if coded is not None and unit not in (None, "") \
-            and not _same_unit(unit, coded):
-        return _indeterminate(analyte, loinc, value, unit,
-                              f"unit {unit!r} disagrees with its coded "
-                              f"unit {coded!r}", UNIT_MISMATCH)
-    if unit in (None, ""):
-        unit = coded
+    if from_string:
+        unit = _string_unit(censored["unit"], entry, loinc)
+        if unit is None:
+            return undecided("censored string with no unit the engine can "
+                             "compare", UNIT_MISMATCH)
+        coded = None
+    else:
+        # The coded UCUM unit is the computable one; `unit` is display
+        # text. A feed that writes "K/uL" beside a code of "/uL" sent a
+        # number 1000x the display's, so a disagreement is never scored.
+        # With no coded unit the display is all there is (as
+        # r6/labs/trend.py `_unit` reads it).
+        coded = vq.get("code") if vq.get("system") == UCUM_SYSTEM else None
+        coded = coded if isinstance(coded, str) and coded.strip() else None
+        if coded is not None and unit not in (None, "") \
+                and not _same_unit(unit, coded):
+            return undecided(f"unit {unit!r} disagrees with its coded "
+                             f"unit {coded!r}", UNIT_MISMATCH)
+        if unit in (None, ""):
+            unit = coded
     measured = coded if coded is not None else unit
 
     crit_low, crit_high = entry.get("crit_low"), entry.get("crit_high")
+    cr_unit = _creatinine_unit(measured) if loinc == cr.CREATININE_LOINC \
+        else None
+    if loinc == cr.CREATININE_LOINC and cr_unit is None:
+        # The level rules are in mg/dL and umol/L. In any other unit, or
+        # none, they cannot be applied, and a lab's range alone would fold a
+        # very high result into a generic line (#899). Never a guessed unit.
+        return undecided(f"creatinine unit {unit!r} is neither mg/dL nor "
+                         f"umol/L", UNIT_MISMATCH)
+    table = _table_range(entry, patient, measured, cr_unit)
 
     resource_rng = _resource_range(obs, measured)
     if resource_rng is not None:
@@ -285,36 +405,74 @@ def interpret_observation(obs, patient=None):
     else:
         # Table fallback requires a confirmed matching unit — an absent or
         # mismatched unit is indeterminate, never a guessed normal.
-        if not _same_unit(measured, entry["unit"]):
-            return _indeterminate(analyte, loinc, value, unit,
-                                  f"unit {unit!r} != expected {entry['unit']!r}",
-                                  UNIT_MISMATCH)
-        low, high = _apply_sex(entry, patient)
+        if table is None:
+            return undecided(f"unit {unit!r} != expected {entry['unit']!r}",
+                             UNIT_MISMATCH)
+        low, high = table
         source = "table"
         note = "adult default range" + (
             "" if isinstance(_dict(patient).get("gender"), str)
             or not entry.get("sex")
-            else "; sex unknown — used non-specific range")
+            else "; sex unknown — used non-specific range") + (
+            "" if _same_unit(measured, entry["unit"])
+            else f"; converted from {entry['unit']}")
 
-    flag = _flag(value, low, high, crit_low, crit_high)
+    # The level rules in the result's own unit (r6/labs/creatinine.py).
+    floor, contact, rail = cr.limits(cr_unit) if cr_unit is not None \
+        else (None, None, None)
 
-    # One-sided resource range: the lab asserted only one bound. If the value
-    # is "normal" only because the other bound is missing, and it crosses the
-    # TABLE's bound on that side, we cannot honestly call it normal — and we
-    # won't invent an H/L from a range the lab didn't assert. Indeterminate.
-    if flag == "N" and source == "resource" and (low is None) != (high is None) \
-            and _same_unit(measured, entry["unit"]):
-        t_low, t_high = _apply_sex(entry, patient)
-        crosses_missing_side = (
-            (high is None and t_high is not None and value > t_high)
-            or (low is None and t_low is not None and value < t_low))
-        if crosses_missing_side:
-            return _indeterminate(
-                analyte, loinc, value, unit,
-                "value is outside the population range on the side the "
-                "performing lab's one-sided reference range does not cover",
-                RANGE_NOT_ASSERTED)
+    def verdict(v):
+        """The flag the point value `v` would get, or why it cannot get one."""
+        if floor is not None and v < floor:
+            return NOT_INTERPRETABLE
+        if contact is not None and v > contact:
+            return "HH"
+        flag = _flag(v, low, high, crit_low, crit_high)
+        # One-sided resource range: the lab asserted only one bound. If the
+        # value is "normal" only because the other bound is missing, and it
+        # crosses the TABLE's bound on that side, we cannot honestly call it
+        # normal — and we won't invent an H/L from a range the lab didn't
+        # assert. Indeterminate.
+        if flag == "N" and source == "resource" \
+                and (low is None) != (high is None) and table is not None:
+            t_low, t_high = table
+            if (high is None and t_high is not None and v > t_high) \
+                    or (low is None and t_low is not None and v < t_low):
+                return RANGE_NOT_ASSERTED
+        return flag
 
-    return {"analyte": analyte, "loinc": loinc, "value": value, "unit": unit,
-            "range_source": source, "low": low, "high": high,
-            "flag": flag, "critical": flag in ("LL", "HH"), "note": note}
+    if comparator is None:
+        points = [value]
+    else:
+        # Every value the bound allows, met through its breakpoints: the
+        # ranges' bounds and, for a creatinine, the level rules' own.
+        breaks = [low, high, crit_low, crit_high, *(table or ()),
+                  floor, contact, rail]
+        points = _allowed_points(comparator, float(value), breaks)
+    verdicts = {verdict(v) for v in points}
+    if len(verdicts) > 1:
+        # ">8" creatinine could be above the range or "contact today";
+        # "<3.5" potassium low or critically low. A flag for one of them
+        # would be a guess, so none (#899).
+        return undecided("censored, and the values its bound allows would "
+                         "not all get the same flag", CENSORED)
+    [flag] = verdicts
+    if flag == NOT_INTERPRETABLE:
+        return undecided("below 0.1 mg/dL, where a creatinine is not "
+                         "interpretable", NOT_INTERPRETABLE)
+    if flag == RANGE_NOT_ASSERTED:
+        return undecided(
+            "value is outside the population range on the side the "
+            "performing lab's one-sided reference range does not cover",
+            RANGE_NOT_ASSERTED)
+
+    out = {"analyte": analyte, "loinc": loinc, "value": value, "unit": unit,
+           "range_source": source, "low": low, "high": high,
+           "flag": flag, "critical": flag in ("LL", "HH"), "note": note}
+    if comparator is not None:
+        out["comparator"] = comparator
+    if contact is not None and all(v > contact for v in points):
+        out["contact_today"] = True
+    if rail is not None and all(v > rail for v in points):
+        out["implausible"] = True
+    return out

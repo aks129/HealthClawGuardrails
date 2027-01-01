@@ -127,6 +127,9 @@
     return null;
   }
 
+  // FHIR's value-bounding comparators (Quantity.comparator, less "ad").
+  var BOUNDS = ["<", "<=", ">=", ">"];
+
   // The engine's own interpretation flag, never a threshold recomputed here.
   function flagOf(res) {
     var interp = (res || {}).interpretation || [];
@@ -151,8 +154,16 @@
       if (codes.indexOf(loincOf(res)) < 0) return;
       var vq = res.valueQuantity || {};
       if (typeof vq.value !== "number") return;   // no number, no point
+      // A comparator makes the value a limit the lab reported (">600"), not
+      // the number 600 (#899). Kept with it in the table, never plotted.
+      // One that is not a bound ("ad") leaves no number to show.
+      var comparator = "";
+      if (vq.comparator) {
+        if (BOUNDS.indexOf(vq.comparator) < 0) return;
+        comparator = vq.comparator;
+      }
       out.push({
-        date: dateOf(res), value: vq.value,
+        date: dateOf(res), value: vq.value, comparator: comparator,
         unit: vq.unit || "", flag: flagOf(res)
       });
     });
@@ -166,7 +177,8 @@
 
   function svgChart(points) {
     var W = 640, H = 180, padL = 46, padR = 12, padT = 14, padB = 24;
-    var dated = points.filter(function (p) { return p.date; });
+    // A limit is not a point on the line: only dated, exact readings.
+    var dated = points.filter(function (p) { return p.date && !p.comparator; });
     if (dated.length < 2) return null;
 
     var values = dated.map(function (p) { return p.value; });
@@ -278,7 +290,7 @@
       var td1 = document.createElement("td");
       td1.textContent = r.date || "undated";
       var td2 = document.createElement("td");
-      td2.textContent = r.value + (r.unit ? " " + r.unit : "");
+      td2.textContent = r.comparator + r.value + (r.unit ? " " + r.unit : "");
       var td3 = document.createElement("td");
       var span = document.createElement("span");
       span.className = "flag " + r.flag;

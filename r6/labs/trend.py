@@ -39,11 +39,15 @@ import math
 import re
 from datetime import date, datetime, timedelta, timezone
 
+from r6.labs.censored import CENSORED, censored_value
+from r6.labs.creatinine import (CREATININE_LOINC, MIN_INTERPRETABLE_MG_DL,
+                                UMOL_PER_MG_DL, UNITS)
 from r6.labs.interpret import LOINC_RANGES, LOINC_SYSTEM
 from r6.voice import PATIENT, SAMPLE
 
-#: Serum/plasma creatinine, the specimen KDIGO's thresholds are defined on.
-CREATININE_LOINC = "2160-0"
+# CREATININE_LOINC (serum/plasma creatinine, the specimen KDIGO's thresholds
+# are defined on), UMOL_PER_MG_DL and the accepted units come from
+# r6/labs/creatinine.py, which r6/labs/interpret.py reads too (#899).
 #: Creatinine in whole blood (often point-of-care). Not mixed with serum:
 #: KDIGO is defined on serum creatinine and we have no validated equivalence
 #: between the two specimens, so these are skipped with a reason.
@@ -53,14 +57,8 @@ UCUM_SYSTEM = "http://unitsofmeasure.org"
 
 _ANALYTE = LOINC_RANGES[CREATININE_LOINC]["name"]
 
-#: umol/L per mg/dL. Creatinine molar mass 113.12 g/mol gives
-#: 1 mg/dL = 88.4 umol/L — a creatinine-specific factor, not a general one
-#: (source "si-creatinine" in interpret.REFERENCES).
-UMOL_PER_MG_DL = 88.4
-#: Accepted units, mapped to the canonical name used for quoting. Both micro
-#: spellings (U+00B5 micro sign, U+03BC Greek mu) appear in real feeds.
-_UNITS = {"mg/dL": "mg/dL", "umol/L": "umol/L", "µmol/L": "umol/L",
-          "μmol/L": "umol/L"}
+#: Accepted units, mapped to the canonical name used for quoting.
+_UNITS = UNITS
 
 WINDOW_A = timedelta(hours=48)
 WINDOW_B = timedelta(days=7)
@@ -73,12 +71,16 @@ RISE_A_UMOL_L = 26.5
 RATIO_B = 1.5
 STAGE_3_ABSOLUTE_MG_DL = 4.0
 #: Above this a serum creatinine is a unit or entry error, not a result:
-#: 40 mg/dL = 3536 umol/L, beyond any reported clinical value.
+#: 40 mg/dL = 3536 umol/L, beyond any reported clinical value. It only keeps
+#: the value out of the arithmetic. The range engine still reads the same
+#: result, and above 10 mg/dL it says to contact the clinician today, so
+#: this bound never turns a very high result into silence (#899).
 MAX_PLAUSIBLE_MG_DL = 40.0
-#: Below this a serum creatinine is a unit or entry error too: 0.1 mg/dL =
-#: 8.84 umol/L. It also keeps a near-zero baseline from producing a huge or
-#: infinite ratio. An interim value; our physician advisor may tune it.
-MIN_PLAUSIBLE_MG_DL = 0.1
+#: Below this a serum creatinine is not interpretable: 0.1 mg/dL =
+#: 8.84 umol/L, the floor the range engine uses too, confirmed by our
+#: physician advisor on #899. It also keeps a near-zero baseline from
+#: producing a huge or infinite ratio.
+MIN_PLAUSIBLE_MG_DL = MIN_INTERPRETABLE_MG_DL
 #: Threshold comparisons allow this much binary floating-point error, and no
 #: more: 1.2 / 0.8 is 1.4999999999999998 and must count as 1.5, while
 #: 1.999 / 1.333 is 1.4996 and must not. Rounding to a few places, which
@@ -96,7 +98,8 @@ AMBIGUOUS_TIME = "ambiguous-time"
 DATA_ABSENT = "data-absent"
 NO_NUMERIC_VALUE = "no-numeric-value"
 IMPLAUSIBLE = "implausible-value"
-CENSORED = "censored-value"
+# CENSORED ("censored-value") is r6/labs/censored.py's, imported above: the
+# range engine declines to score a censored result under the same name.
 UNIT_NOT_COMPARABLE = "unit-not-comparable"
 NOT_A_RESULT = "not-a-result"
 MALFORMED = "malformed-field"
@@ -201,7 +204,9 @@ def _gate(obs):
         return None, DATA_ABSENT
     vq = obs.get("valueQuantity")
     if not isinstance(vq, dict):
-        return None, NO_NUMERIC_VALUE
+        # ">30.5" written as a string is the same bound as a Quantity with a
+        # comparator, and is set aside the same way (#899).
+        return None, (CENSORED if censored_value(obs) else NO_NUMERIC_VALUE)
     value = vq.get("value")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None, NO_NUMERIC_VALUE

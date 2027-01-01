@@ -233,6 +233,7 @@ def build_series(interpret_bundle: dict,
         codes = set(analyte["codes"])
         readings = []
         withheld = 0
+        limits = 0
         for entry in entries:
             resource = (entry or {}).get("resource") or {}
             # The reading's own values, or, inside a BP panel, the
@@ -255,6 +256,14 @@ def build_series(interpret_bundle: dict,
             # a clinical claim nobody made onto a chart.
             if not isinstance(value, (int, float)) or isinstance(value, bool):
                 continue
+            if quantity.get("comparator"):
+                # A limit the lab reported (">30.5"), not a point: drawn at
+                # 30.5 it is a number the lab did not report, and a line
+                # through it a direction nobody measured (#899). Counted, so
+                # the text can say it is there; get_labs gives it with its
+                # limit.
+                limits += 1
+                continue
             # Only an allow-listed unit goes on: the series is the
             # /api/labs/timeline JSON, and upstream can write any text,
             # a name or an instruction, into `unit` or `code`. A unit stated
@@ -274,7 +283,7 @@ def build_series(interpret_bundle: dict,
                 # flagged high says nothing about which part was.
                 "flag": _flag_of(source),
             })
-        if not readings and not (keep_withheld and withheld):
+        if not readings and not (keep_withheld and (withheld or limits)):
             continue
         readings.sort(key=lambda r: r["date"])
         one = {
@@ -288,5 +297,7 @@ def build_series(interpret_bundle: dict,
         }
         if keep_withheld and withheld:
             one["withheld"] = withheld
+        if keep_withheld and limits:
+            one["limits"] = limits
         series.append(one)
     return series

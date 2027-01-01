@@ -24,7 +24,9 @@ from dataclasses import dataclass, field
 
 from r6 import terminology
 from r6.condition_names import join_same_name
-from r6.labs.interpret import LOINC_RANGES
+from r6.labs.censored import BOUNDS, censored_value
+from r6.labs.interpret import LOINC_RANGES, interpret_observation
+from r6.labs.report import CONTACT_TODAY, SAMPLE_CONTACT_TODAY
 from r6.medication_standing import (LISTED, PAST, PAUSED, WORDS, standing,
                                     status_note)
 from r6.safe_read import as_dict, as_list, codes, codings, is_number
@@ -348,11 +350,21 @@ def _obs_value(obs: dict) -> str:
         unit = _unit(vq, codes(obs.get("code")))
         if unit is None:
             return RESULT_ON_FILE
+        comparator = vq.get("comparator")
+        if comparator:
+            # A limit the lab reported, not the number: ">30.5 mg/dL", never
+            # "30.5 mg/dL" (#899). A comparator that is not a bound ("ad")
+            # leaves no number we can stand behind.
+            if not (isinstance(comparator, str) and comparator in BOUNDS):
+                return RESULT_ON_FILE
+            value = comparator + value
         return f"{value} {unit}".strip()
     # No valueString branch. It is free text from the source system with no
     # code to label it by, so nothing here can stand behind it (#877). The
     # route strips it already (apply_redaction); the engine does not lean
-    # on that, because the brief reaches chat and text messages.
+    # on that, because the brief reaches chat and text messages. The one
+    # exception is a censored result's strict form (">30.5 mg/dL"), which
+    # reaches `build_labs` only as `lab_levels` parsed it (#899).
     if "valueCodeableConcept" in obs:
         # A coded value we cannot name is still a value: "Result not
         # listed" said there was none (#949 review).
@@ -653,12 +665,58 @@ def build_medications(medication_requests: list[dict],
 _MAX_LABS = 10
 
 
+def lab_levels(observations: list[dict]) -> dict[str, dict]:
+    """What the range engine says about the results the brief lists, keyed
+    by id, read from the UNREDACTED records as `$interpret` reads them. Only
+    results with something to say are present:
+
+    - "contact_today": a creatinine above 10 mg/dL. Its row carries our
+      physician advisor's sentence and is never pushed out of the list
+      (#899).
+    - "value": a censored result written as a string (">30.5 mg/dL").
+      Redaction strips valueString (#877) before the brief sees it, so the
+      row would vanish. What leaves here is the engine's parse only: the
+      comparator, the number, and the engine's own spelling of a unit it
+      could compare, never the string itself. A string whose unit the
+      engine cannot compare is RESULT_ON_FILE.
+    """
+    out: dict[str, dict] = {}
+    for obs in observations:
+        if not isinstance(obs, dict):
+            continue
+        rid = obs.get("id")
+        if not isinstance(rid, str) or not rid:
+            continue
+        res = interpret_observation(obs)
+        if not res.get("analyte"):
+            continue  # a code the engine has no range for: nothing to add
+        level: dict = {}
+        if res.get("contact_today") is True:
+            level["contact_today"] = True
+        censored = censored_value(obs)
+        if censored is not None and censored["form"] == "string":
+            value = _number(res.get("value"))
+            comparator = res.get("comparator")
+            if censored["unit"] is not None and res.get("unit") is None:
+                level["value"] = RESULT_ON_FILE
+            elif value is not None and comparator in BOUNDS:
+                unit = _UNIT_DISPLAY.get(res.get("unit") or "", "")
+                level["value"] = f"{comparator}{value} {unit}".strip()
+        if level:
+            out[rid] = level
+    return out
+
+
 def build_labs(observations: list[dict],
-               voice: str = PATIENT) -> list[BriefField]:
+               voice: str = PATIENT,
+               levels: dict[str, dict] | None = None) -> list[BriefField]:
     """Most recent lab results from Observation resources (capped at 10).
 
     Only results with a value are listed. `voice` words RESULT_ON_FILE
-    about the sample person on made-up records."""
+    about the sample person on made-up records. `levels` is `lab_levels`
+    over the same records: a result it marks contact_today comes first, is
+    never dropped by the cap, and carries the advisor's sentence (#899)."""
+    levels = levels or {}
 
     def _sort_key(obs: dict) -> str:
         return (
@@ -668,13 +726,20 @@ def build_labs(observations: list[dict],
             or ""
         )
 
+    def _level(obs: dict) -> dict:
+        rid = obs.get("id")
+        return levels.get(rid, {}) if isinstance(rid, str) else {}
+
     sorted_obs = sorted((o for o in observations if not _only_absences(o)),
                         key=_sort_key, reverse=True)
+    urgent = [o for o in sorted_obs if _level(o).get("contact_today")]
+    pinned = {id(o) for o in urgent}
     out = []
-    for obs in sorted_obs:
-        if len(out) >= _MAX_LABS:
+    for obs in urgent + [o for o in sorted_obs if id(o) not in pinned]:
+        level = _level(obs)
+        if len(out) >= _MAX_LABS and not level.get("contact_today"):
             break
-        value = _obs_value(obs)
+        value = level.get("value") or _obs_value(obs)
         if not value:
             # A row with no result tells a clinician nothing and pushed real
             # results out of the ten slots (visit brief, 2026-10-26, item
@@ -687,6 +752,9 @@ def build_labs(observations: list[dict],
         label = _code_text(obs, terminology.lab_label)
         date = _effective_display(obs)
         display_value = value + (f" ({date})" if date else "")
+        if level.get("contact_today"):
+            display_value += " " + (SAMPLE_CONTACT_TODAY if voice == SAMPLE
+                                    else CONTACT_TODAY)
         out.append(BriefField(
             label=label,
             value=display_value,
@@ -757,18 +825,20 @@ def _latest_vitals(vitals: list[dict]) -> list[dict]:
 
 
 def build_results(observations: list[dict],
-                  voice: str = PATIENT) -> list[BriefField]:
+                  voice: str = PATIENT,
+                  levels: dict[str, dict] | None = None) -> list[BriefField]:
     """The labs section: laboratory results, then the latest of each vital
     sign, then anything else (a survey, smoking status) in the places the
     labs left free. Listed together by date, a visit's vitals took every
-    place and no laboratory result was shown (#1364)."""
+    place and no laboratory result was shown (#1364). `levels` is
+    `lab_levels` over the unredacted records (#899)."""
     groups: dict[str, list[dict]] = {"lab": [], "vital": [], "other": []}
     for obs in observations:
         groups[_result_group(obs)].append(obs)
-    labs = build_labs(groups["lab"], voice)
+    labs = build_labs(groups["lab"], voice, levels)
     free = max(0, _MAX_LABS - len(labs))
-    return (labs + build_labs(_latest_vitals(groups["vital"]), voice)
-            + build_labs(groups["other"], voice)[:free])
+    return (labs + build_labs(_latest_vitals(groups["vital"]), voice, levels)
+            + build_labs(groups["other"], voice, levels)[:free])
 
 
 def count_unnamed(problems: list[BriefField]) -> list[BriefField]:
@@ -940,6 +1010,7 @@ def generate_brief(
     lab_trends: list[dict] | None = None,
     voice: str = PATIENT,
     today: str = "",
+    lab_levels: dict[str, dict] | None = None,
 ) -> BriefResult:
     """Generate a structured appointment brief from FHIR resource lists.
 
@@ -948,12 +1019,15 @@ def generate_brief(
     for the wording *and* for the shape: no section says 'none' or 'no
     records', and the care-gaps section reports whether it ran at all, so an
     empty list there is never read back as reassurance (#381).
+
+    `lab_levels` is `lab_levels()` over the UNREDACTED Observations, which
+    `observations` (redacted) can no longer tell (#899).
     """
     gaps = build_care_gaps(care_gap_result)
     return BriefResult(
         problems=count_unnamed(build_problems(conditions)),
         medications=build_medications(medication_requests, voice),
-        labs=build_results(observations, voice),
+        labs=build_results(observations, voice, lab_levels),
         lab_trends=build_lab_trends(lab_trends or []),
         care_gaps=gaps.fields,
         visits=build_visits(encounters, today),
