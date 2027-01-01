@@ -7,6 +7,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Visit brief: a client can ask for allergies, shots and reported medicines
+  with `?include=allergies,immunizations,medication-statements`. When the
+  records list no allergy, the section says so and to tell the clinic about
+  any; it never says "no known allergies". A reported medicine we can't name
+  is not called taken, because it may say that there are none. Without the
+  parameter the answer is unchanged (#1289).
 - Searches on an upstream FHIR server that sends no total: the total we fill in
   now counts only records of the type searched for, not warnings or included
   records. A warning could make the Telegram bot refuse to save a blood

@@ -341,3 +341,22 @@ def test_the_brief_names_medicines_before_conditions(
                      {"system": RXNORM, "code": "99999991"}]}}, tenant_id)
     body = client.get(_URL, headers=tenant_headers).get_data(as_text=True)
     assert "Live 99999991" in body and len(live) == 8
+
+
+@pytest.mark.extension
+def test_the_brief_names_allergies_it_is_asked_for_before_conditions(
+        app, client, tenant_id, tenant_headers, live):
+    """The file holds no SNOMED CT, so an allergy may need the live service.
+    MUTATION: read the asked-for sections after Condition -> red."""
+    from tests.test_brief_routes import _URL, _store
+    for n in range(10):
+        _store(app, {"resourceType": "Condition", "id": f"c{n}",
+                     "clinicalStatus": {"coding": [{"code": "active"}]},
+                     "code": {"coding": [{"system": ICD10,
+                                          "code": f"L40.7{n}"}]}}, tenant_id)
+    _store(app, {"resourceType": "AllergyIntolerance", "id": "a",
+                 "code": {"coding": [{"system": "http://snomed.info/sct",
+                                      "code": "300916003"}]}}, tenant_id)
+    body = client.get(_URL + "?include=allergies",
+                      headers=tenant_headers).get_data(as_text=True)
+    assert "Live 300916003" in body and len(live) == 8
