@@ -102,14 +102,20 @@ def test_result_on_file_never_carries_the_spoofed_unit_or_the_number():
     assert "42.5" not in text and "142" not in text
 
 
-def test_a_value_that_is_not_a_number_is_still_dropped():
+def test_a_value_that_is_not_a_number_is_never_shown():
+    """The value stays out. The first two rows used to go with it, in
+    silence; now they say we could not read them (#1301)."""
     rows = build_labs([
         _obs("nan", {"value": "NaN", "unit": "kg"}),
         _obs("str", {"value": f"81 kg {PLANTED}", "unit": "kg"}),
         _obs("none", {"unit": "kg"}),
         _obs("vstr", valueString=f"7.1 {PLANTED}"),
     ])
-    assert rows == []
+    unread = "We couldn't read this result (Sep 1, 2026)"
+    assert [(r.source_id, r.value) for r in rows] == [
+        ("nan", unread), ("str", unread)]
+    text = json.dumps([r.__dict__ for r in rows])
+    assert "81" not in text and PLANTED not in text and "NaN" not in text
 
 
 # --- F5 across the boundary: the engine's wire carries `cause` --------------

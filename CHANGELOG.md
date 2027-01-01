@@ -7,6 +7,28 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Visit brief: these malformed fields no longer cause a 500: a medicine's
+  `medicationReference`; the `coding` of a medicine, a condition, a lab, a
+  coded lab result or a visit type; a condition's clinical status,
+  verification status and onset; and a blood pressure's `component`.
+- Visit brief: any other record that fails while it is read, such as a lab
+  with a malformed date or a visit with a malformed period, keeps a row that
+  says we couldn't read all of it. When a list is full, its last row says
+  there are more. It no longer causes a 500. A failed database read or audit
+  write still does.
+- Visit brief: a condition whose clinical status is malformed, `unknown` or a
+  code FHIR does not define is listed and says so, unless another record of
+  the same condition says it is current;
+  before, it caused a 500 or was left out. One with no clinical status at all
+  is still left out (#1306). A malformed onset falls back to the recorded
+  date.
+- Visit brief: a lab or a blood pressure whose number is malformed says we
+  couldn't read the result. Before, it was left off without a word.
+- Visit brief: a coded lab result sent only as words reads "Result on file";
+  one sent as plain text is still left off. One odd part of a blood pressure
+  no longer hides its numbers. A result that can be shown now takes one of the
+  ten places before one that cannot, and a last row says how many more labs
+  are on file.
 - Searches on an upstream FHIR server that sends no total: the total we fill in
   now counts only records of the type searched for, not warnings or included
   records. A warning could make the Telegram bot refuse to save a blood

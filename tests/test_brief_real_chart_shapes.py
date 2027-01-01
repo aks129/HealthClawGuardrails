@@ -128,7 +128,9 @@ def test_other_records_only_fill_the_places_labs_leave():
     assert [f.source_id[:3] for f in rows] == ["lab"] * 3 + [
         f"s{n}"[:3] for n in range(7)]
     many = [_lab("2345-7", 90 + n, f"2026-04-{n + 1:02}") for n in range(12)]
-    assert len(_results(survey + many)) == 10
+    # Ten labs, and the row that says there are more.
+    rows = _results(survey + many)
+    assert [f.source_id[:3] for f in rows] == ["lab"] * 10 + [""]
 
 
 def test_an_odd_category_is_not_fatal():

@@ -178,9 +178,11 @@ def test_a_blood_pressure_panel_shows_its_numbers():
     assert field.value == "120/80 mmHg (Oct 6, 2026)"
 
 
-#: Not shown: no number can be, so the row is left off the brief (visit
-#: brief, 2026-10-26, item 4). It used to read "Result not listed".
-NOT_LISTED = None
+#: Something is there and it is not a number. It is never shown, but the row
+#: says so (#1301). It was left off, because rows with no result pushed real
+#: ones out of the ten (visit brief, 2026-10-26, item 4); now a result we can
+#: show takes its place first.
+UNREADABLE = "We couldn't read this result"
 #: A number in a unit the brief does not recognise: the row stays, the
 #: number does not (#1038 ruling F4).
 ON_FILE = "Result on file \u2014 see your record"
@@ -190,9 +192,9 @@ UCUM = "http://unitsofmeasure.org"
 
 @pytest.mark.parametrize("loinc,vq,shown", [
     # Not a finite number: never shown.
-    (A1C, {"value": float("nan"), "unit": "%"}, NOT_LISTED),
-    (A1C, {"value": True, "unit": "%"}, NOT_LISTED),
-    (A1C, {"value": "6.1", "unit": "%"}, NOT_LISTED),
+    (A1C, {"value": float("nan"), "unit": "%"}, UNREADABLE),
+    (A1C, {"value": True, "unit": "%"}, UNREADABLE),
+    (A1C, {"value": "6.1", "unit": "%"}, UNREADABLE),
     # The reading's own unit, by an exact allowlist token in its code (any
     # system, or none) or in its unit string.
     (A1C, {"value": 6.1, "unit": "%"}, "6.1 %"),
@@ -224,9 +226,6 @@ def test_a_lab_value_shows_only_the_unit_the_reading_stated(loinc, vq,
         "resourceType": "Observation", "id": "o1",
         "code": {"coding": [{"system": "http://loinc.org", "code": loinc}]},
         "valueQuantity": vq, "effectiveDateTime": "2026-09-01"}])
-    if shown is NOT_LISTED:
-        assert fields == []
-        return
     [field] = fields
     assert field.value == f"{shown} (Sep 1, 2026)"
 
