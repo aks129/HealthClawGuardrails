@@ -349,11 +349,19 @@ def test_consumer_summary_without_trends_is_unchanged():
     assert "trends" not in build_consumer_summary([])
 
 
+#: A lab range with only a lower bound. 1.5 mg/dL is above the table's 1.3,
+#: on the side the lab did not assert, so the range check does not score it
+#: (RANGE_NOT_ASSERTED) while the trend compares it.
+_LOW_ONLY = [{"low": {"value": 0.5, "unit": "mg/dL"}}]
+
+
 def test_unevaluated_note_does_not_contradict_the_trend():
-    # A umol/L result is a unit mismatch for the range check, but the trend
-    # converts it. The note must not read as "creatinine was not looked at".
-    latest = _cr(133, T0 + timedelta(days=6), unit="umol/L")
-    r = evaluate_creatinine_aki([_cr(80, T0, unit="umol/L"), latest])
+    # A result the range check did not score, which the trend still
+    # compared. The note must not read as "creatinine was not looked at".
+    # Pin moved for #899: this used a umol/L creatinine, a unit mismatch for
+    # the range check until the level rules made it score umol/L too.
+    latest = _cr(1.5, T0 + timedelta(days=6), referenceRange=_LOW_ONLY)
+    r = evaluate_creatinine_aki([_cr(0.8, T0), latest])
     out = build_consumer_summary([interpret_observation(latest)], trends=[r])
     assert out["unevaluated_analytes"] == ["Creatinine"]
     assert ("Creatinine was still compared with its own earlier results"
@@ -361,10 +369,20 @@ def test_unevaluated_note_does_not_contradict_the_trend():
 
 
 def test_unevaluated_note_unchanged_when_the_trend_did_not_fire():
-    latest = _cr(133, T0 + timedelta(days=60), unit="umol/L")
-    r = evaluate_creatinine_aki([_cr(80, T0, unit="umol/L"), latest])
+    # Pin moved for #899, as above.
+    latest = _cr(1.5, T0 + timedelta(days=60), referenceRange=_LOW_ONLY)
+    r = evaluate_creatinine_aki([_cr(0.8, T0), latest])
     out = build_consumer_summary([interpret_observation(latest)], trends=[r])
     assert "compared with its own earlier" not in out["unevaluated_note"]
+
+
+def test_a_umol_creatinine_is_now_scored_by_the_range_check():
+    # What the two tests above used to rely on, now the other way (#899):
+    # 133 umol/L is 1.5 mg/dL, above the table's 1.3 converted (114.9).
+    r = interpret_observation(_cr(133, T0, unit="umol/L"))
+    assert r["flag"] == "H" and r["range_source"] == "table"
+    assert r["high"] == 114.9 and r["unit"] == "umol/L"
+    assert r.get("indeterminate_reason") != UNIT_MISMATCH
 
 
 # --- F1: malformed shapes never raise -----------------------------------------
