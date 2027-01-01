@@ -978,6 +978,7 @@ ENGINE_ANALYTE_LABELS = {
     "33914-3": "eGFR", "718-7": "Hemoglobin",
     "6690-2": "White blood cell count", "777-3": "Platelets",
     "2093-3": "Total cholesterol", "13457-7": "LDL cholesterol",
+    "2089-1": "LDL cholesterol",
     "2085-9": "HDL cholesterol", "2571-8": "Triglycerides",
     "4548-4": "Hemoglobin A1c",
 }
