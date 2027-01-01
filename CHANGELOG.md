@@ -30,8 +30,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   date.
 - Visit brief: a lab or a blood pressure whose number is malformed says we
   couldn't read the result. Before, it was left off without a word.
-- Visit brief: a lab result sent only as words reads "Result on file". A
-  result that can be shown now takes one of the ten places before one that
+- Visit brief: a coded lab result sent only as words reads "Result on file";
+  one sent as plain text is still left off. One odd part of a blood pressure
+  no longer hides its numbers. A result that can be shown now takes one of the ten places before one that
   cannot, and a last row says how many more labs are on file.
 - Delegated calls: a playbook may set `"identifies": "service"`. Such a call
   names the operator's service and gives its calling line

@@ -292,3 +292,18 @@ def test_the_route_still_fails_when_a_read_or_its_audit_does(
     monkeypatch.setitem(app.config, "TESTING", False)
     resp = client.get("/r6/fhir/AppointmentBrief", headers=auth_headers)
     assert resp.status_code >= 500
+
+
+@pytest.mark.parametrize("odd", [None, 5, "x", []])
+def test_one_odd_component_does_not_hide_a_blood_pressure(odd):
+    """MUTATION: give up on the panel at the first odd component -> red."""
+    def part(code, value):
+        return {"code": _coded(_LOINC, code),
+                "valueQuantity": {"value": value, "unit": "mm[Hg]"}}
+    good = [part("8480-6", 182), part("8462-4", 121)]
+    for components in (good + [odd], [odd] + good):
+        [row] = build_labs([{
+            "resourceType": "Observation", "id": "bp",
+            "effectiveDateTime": "2026-01-01",
+            "code": _coded(_LOINC, "85354-9"), "component": components}])
+        assert row.value == "182/121 mmHg (Jan 1, 2026)"

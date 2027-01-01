@@ -139,8 +139,8 @@ NOT_TO_USE_UNNAMED = "a medicine we can't name"
 #: number is not shown (R884-1: only an allowlisted unit is ever paired with
 #: one), but the row stays, so a clinician knows the test was done (#1038
 #: ruling F4). Also a coded result the source sent only as words, which are
-#: never shown (#877), or sent empty. Only a lab with no value element, or a
-#: null one, is left off.
+#: never shown (#877), or sent empty. A lab with no value element, or a null
+#: one, is left off, and so is one sent as plain text (`valueString`).
 RESULT_ON_FILE = "Result on file \u2014 see your record"
 #: A malformed number, coded result or `component`. The row stays, named by its own
 #: code: a lab that vanished would look not done.
@@ -411,15 +411,17 @@ def _blood_pressure(obs: dict) -> str:
     """"120/80 mmHg" from a panel's components (#884 G7: the row showed a
     date and no numbers), RESULT_ON_FILE when a reading is in a unit the
     brief does not recognise, RESULT_UNREADABLE when `component` is not a
-    list of components or a number in it is malformed, or ""."""
+    list or something malformed in it leaves no whole reading, or ""."""
     values = {}
     unit = ""
     odd = False
     components = obs.get("component")
-    if components is not None and not (isinstance(components, list) and all(
-            isinstance(c, dict) for c in components)):
+    if components is not None and not isinstance(components, list):
         return RESULT_UNREADABLE
     for comp in components or []:
+        if not isinstance(comp, dict):
+            odd = True
+            continue
         comp_codes = codes(comp.get("code"))
         vq = as_dict(comp.get("valueQuantity"))
         value = _number(vq.get("value"))
@@ -794,8 +796,9 @@ def build_labs(observations: list[dict],
     A result we can name and show takes a place before one we cannot, however
     much older it is; the ten then read newest first. Vitals can take a place
     but are not counted in the last row, which is about labs, unless we could
-    not read them. A lab with no value element, or a null one, is left off; an
-    empty coded value, or a result we cannot read, keeps its row. `voice`
+    not read them. A lab with no value element, or a null one, is left off, and
+    so is one sent as plain text (`valueString`); an empty coded value, or a
+    result we cannot read, keeps its row. `voice`
     words the rows about the sample person on made-up records."""
 
     def _sort_key(obs: dict) -> str:
