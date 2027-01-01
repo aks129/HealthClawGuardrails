@@ -151,6 +151,8 @@ PAYLOAD_JSON_WRITER_ALLOWLIST = {
     # writes.
     'r6/actions/confirmations.py',
     'r6/actions/routes.py',
+    # READS it to check the approval credential's binding; never assigns it.
+    'r6/actions/call_transcript.py',
 }
 
 

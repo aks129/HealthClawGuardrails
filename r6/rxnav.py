@@ -67,6 +67,10 @@ class Unavailable(Exception):
     """RxNav could not be asked, or did not answer in the expected shape."""
 
 
+class NoRoom(Unavailable):
+    """The caller had no budget left for the second request. RxNav is well."""
+
+
 @dataclass(frozen=True)
 class Concept:
     """What RxNav says about one code. ``label`` is None when it has no name
@@ -256,7 +260,7 @@ def fetch(code: str, session=None, may_follow=None) -> Concept | None:
         # name_for sees the Remapped concept itself and names nothing.
         if len(targets) == 1 and is_rxcui(targets[0]):
             if may_follow is not None and not may_follow():
-                raise Unavailable("no room for the second request")
+                raise NoRoom("no room for the second request")
             remapped_to = targets[0]
             concept = history(remapped_to, session)
     label, kind = name_for(concept)

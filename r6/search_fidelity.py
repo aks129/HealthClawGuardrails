@@ -102,13 +102,20 @@ def upstream_entry(host_url, resource):
     return entry
 
 
-def upstream_total(total, count):
+def upstream_total(bundle, entries, resource_type):
     """An upstream Bundle.total, kept only as a non-negative int (not a
-    bool); otherwise the entry count. A string there can carry the upstream
-    host, a cursor or free text, and CareAgents' int() raises on it."""
+    bool). A string there can carry the upstream host, a cursor or free text,
+    and CareAgents' int() raises on it.
+
+    Otherwise the number of `entries` of the type searched for. A total
+    counts matches, not a warning or an included record: counting a warning
+    made the Telegram bot take one patient for two and refuse a reading. The
+    bot cannot tell a filled-in total from a real one."""
+    total = bundle.get('total')
     if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
         return total
-    return count
+    return sum(e['resource'].get('resourceType') == resource_type
+               for e in entries)
 
 # Query keys are untrusted input too. Only these locally defined semantic
 # aliases may be named in responses or audit evidence; every other unsupported

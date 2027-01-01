@@ -102,7 +102,7 @@ def test_an_invalid_bearer_on_a_closed_tenant_is_not_told_it_is_closed(
     unauthenticated caller cannot tell a closed tenant from an open one: the
     same status, the same body, the same audit rows, and no closure row.
 
-    MUTATION: ask _oauth_tenant_closed before _oauth_authorizes in
+    MUTATION: ask _oauth_grant_refused before _oauth_authorizes in
     r6/read_auth.authorize_tenant_read -> the closed tenant gains a
     "tenant disconnected" row the open one does not have."""
     _close(app, TENANT)

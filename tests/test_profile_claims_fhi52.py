@@ -178,7 +178,8 @@ def test_the_share_bundle_carries_the_filtered_claim(client, auth_headers,
                                                      profile):
     _upload(client, [_condition(profile=[
         _PROBLEM + "|7.0.0", _PROBLEM + "|9.9.9",
-        "https://ehr.example/patients/someone/profile"])])
+        "https://ehr.example/patients/someone/profile"]),
+        {"resourceType": "Patient", "id": "pc-p-1"}])
     share = client.post("/r6/fhir/$share-bundle",
                         json={"resource_types": ["Condition"],
                               "profile": profile},
@@ -210,11 +211,19 @@ _FIXTURE_CLAIMS = {
 def test_the_check_in_patient_claims_round_trip(client, tenant_headers,
                                                 auth_headers):
     """Every claim the fixture carries survives ingest, read and both share
-    profiles intact, and its unprofiled second Condition stays unprofiled."""
+    profiles intact, and its unprofiled second Condition stays unprofiled.
+    An Organization and a Practitioner name no patient, so no share
+    carries them (#1312)."""
+    own = {"reference": "Patient/fx-patient"}
+    names = {"Patient": {}, "Organization": {}, "Practitioner": {},
+             "AllergyIntolerance": {"patient": own},
+             "Immunization": {"patient": own},
+             "Coverage": {"beneficiary": own}}
     resources = [{"resourceType": rtype, "id": f"fx-{rtype.lower()}",
-                  "meta": {"profile": [claim]}}
+                  "meta": {"profile": [claim]},
+                  **names.get(rtype, {"subject": own})}
                  for rtype, claim in _FIXTURE_CLAIMS.items()]
-    resources.append(_condition(cid="fx-condition-2"))
+    resources.append({**_condition(cid="fx-condition-2"), "subject": own})
     _upload(client, resources)
     for rtype, claim in _FIXTURE_CLAIMS.items():
         got = client.get(f"/r6/fhir/{rtype}/fx-{rtype.lower()}",
@@ -234,7 +243,8 @@ def test_the_check_in_patient_claims_round_trip(client, tenant_headers,
         got = {e["resource"]["id"]: e["resource"]["meta"].get("profile")
                for e in share.get_json()["entry"]}
         want = {f"fx-{rtype.lower()}": [claim]
-                for rtype, claim in _FIXTURE_CLAIMS.items()}
+                for rtype, claim in _FIXTURE_CLAIMS.items()
+                if rtype not in ("Organization", "Practitioner")}
         want["fx-condition-2"] = None
         assert got == want, profile
 

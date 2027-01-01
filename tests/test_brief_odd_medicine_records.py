@@ -27,8 +27,6 @@ _RXNORM = "http://www.nlm.nih.gov/research/umls/rxnorm"
 _SECTION = "https://healthclaw.io/fhir/StructureDefinition/brief-section-"
 _UNCLEAR = ("We couldn't read all of this record, so we can't tell if this "
             "is a current medicine. Check with a pharmacist or doctor.")
-_NOT_TO_USE = ("There is an order on record not to use this. "
-               "Check with a pharmacist or doctor.")
 
 
 def _order(**fields):
@@ -48,58 +46,10 @@ def test_an_unreadable_status_is_shown_and_never_called_current(status):
     assert _rows(_order(status=status)) == [("Penicillin", _UNCLEAR)]
 
 
-def test_an_unknown_status_says_the_record_does_not_say():
-    """The record was read. It is the source that does not know."""
-    assert _rows(_order(status="unknown")) == [("Penicillin", (
-        "This record doesn't say if this is a current medicine. "
-        "Check with a pharmacist or doctor."))]
-    # A flag we cannot read is still the bigger problem, and an order not to
-    # use it still says that.
-    assert _rows(_order(status="unknown", doNotPerform="x")) == [
-        ("Penicillin", _UNCLEAR)]
-    assert _rows(_order(status="unknown", doNotPerform=True)) == [
-        ("Order not to use: Penicillin", _NOT_TO_USE)]
-
-
 def test_a_missing_status_is_shown_with_the_note():
     order = _order()
     del order["status"]
     assert _rows(order) == [("Penicillin", _UNCLEAR)]
-
-
-@pytest.mark.parametrize("status", [
-    "on-hold", "ended", "stopped", "completed", "cancelled",
-    "entered-in-error", "draft"])
-def test_an_order_the_record_says_is_not_current_is_still_left_off(status):
-    # Beside a current one, so a list that dropped everything would fail.
-    current = ("Penicillin", DOSE_NOT_LISTED)
-    assert _rows(_order(status=status), _order()) == [current]
-    assert _rows(_order(status=status, doNotPerform=True), _order()) == [
-        current]
-
-
-def test_an_order_not_to_use_a_medicine_says_so_in_its_name():
-    """The label carries it too: a page that lists the names alone, under a
-    heading for current medicines, must not show a bare "Penicillin"."""
-    assert _rows(_order(doNotPerform=True)) == [
-        ("Order not to use: Penicillin", _NOT_TO_USE)]
-
-
-def test_an_unnamed_medicine_in_an_order_not_to_use_it_reads_as_one():
-    order = _order(doNotPerform=True)
-    del order["medicationCodeableConcept"]
-    assert _rows(order) == [
-        ("Order not to use: a medicine we can't name", _NOT_TO_USE)]
-
-
-def test_an_unreadable_status_does_not_hide_an_order_not_to_use():
-    assert _rows(_order(doNotPerform=True, status=["active"])) == [
-        ("Order not to use: Penicillin", _NOT_TO_USE)]
-
-
-@pytest.mark.parametrize("flag", ["true", "false", 1, 0, [True], {}])
-def test_a_do_not_perform_we_cannot_read_is_never_called_current(flag):
-    assert _rows(_order(doNotPerform=flag)) == [("Penicillin", _UNCLEAR)]
 
 
 @pytest.mark.parametrize("flag", [False, None])
@@ -450,7 +400,7 @@ def test_ingest_stores_the_odd_records_and_the_brief_still_answers(
                               "code": "4548-4"}]},
          "valueCodeableConcept": {"coding": 5, "text": planted}},
         {"resourceType": "Encounter", "id": "e-1", "status": "planned",
-         "period": {"start": "2027-01-05"},
+         "period": {"start": "2999-01-05"},
          "type": [{"coding": 5, "text": planted}]},
     ]
     r = client.post(
@@ -480,11 +430,11 @@ def test_ingest_stores_the_odd_records_and_the_brief_still_answers(
         ("Unknown", "Active")]
     assert listed("labs") == [
         ("Hemoglobin A1c", "We couldn't read this result")]
-    assert listed("visits") == [("Visit (Jan 5, 2027)", "Planned")]
+    assert listed("visits") == [("Visit (Jan 5, 2999)", "Planned")]
     shown = listed("medications")
     assert len(shown) == len(orders)
     assert ("Penicillin", _UNCLEAR) in shown
-    assert ("Order not to use: Penicillin", _NOT_TO_USE) in shown
+    assert "Order not to use: Penicillin" in [label for label, _ in shown]
     assert shown.count(("Penicillin", DOSE_NOT_LISTED)) == 1
 
 

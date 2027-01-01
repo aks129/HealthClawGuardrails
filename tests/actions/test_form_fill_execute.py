@@ -37,8 +37,10 @@ def _reviewed_qr(subject_id='test-patient-1', nka=True):
         'subject': {'reference': 'Patient/%s' % subject_id},
         'item': [
             {'linkId': 'medications', 'item': [
-                {'linkId': 'medications.med', 'text': 'Metformin 500 mg tablet',
-                 'answer': [{'valueString': 'Metformin 500 mg tablet'}]},
+                {'linkId': 'medications.item', 'item': [
+                    {'linkId': 'medications.item.name',
+                     'answer': [{'valueString': 'Metformin 500 mg tablet'}]},
+                ]},
             ]},
             {'linkId': 'allergies', 'item': [
                 {'linkId': 'allergies.no-known-allergies',
@@ -64,15 +66,21 @@ def _action(tenant, payload, action_id='act-form-fill-unit'):
 
 def _reviewed_action(tenant, qr_id, action_id='act-form-fill-unit'):
     """An action carrying the reviewed response the way the review route
-    leaves it: the id AND the keyed digest of the row as stored (#1163)."""
+    leaves it: the id AND the keyed digest of the row as stored (#1163).
+    Stored and executing, as confirm leaves it before it calls execute():
+    the rail records the document's id on that row (#1171)."""
     from r6.actions.confirmations import reviewed_answers_digest
     row = db.session.get(R6Resource, (tenant, 'QuestionnaireResponse', qr_id))
-    return _action(tenant, {
+    action = _action(tenant, {
         'questionnaire': 'healthclaw-intake', 'body': 'x',
         'reviewed_qr_id': qr_id,
         'reviewed_qr_digest': reviewed_answers_digest(action_id,
                                                       row.resource_json)},
         action_id=action_id)
+    action.status = 'executing'
+    db.session.add(action)
+    db.session.commit()
+    return action
 
 
 # ---------------------------------------------------------------------------
@@ -141,8 +149,8 @@ def test_a_soft_deleted_reviewed_qr_fails_loud_like_a_missing_one(
         row.is_deleted = True
         db.session.commit()
 
-        result = FormFillExecutor().execute(_reviewed_action(tenant_id,
-                                                             gone_id))
+        result = FormFillExecutor().execute(_reviewed_action(
+            tenant_id, gone_id, action_id='act-form-fill-gone'))
 
     assert result.status == 'failed', (
         'a deleted QuestionnaireResponse was rendered into a form')

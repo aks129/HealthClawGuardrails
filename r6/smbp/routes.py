@@ -228,3 +228,7 @@ register_trend_routes(smbp_blueprint, {
     "operation_outcome": _oo,
     "authenticate_tenant_read": authenticate_tenant_read,
 })
+
+
+# --- Triage band without storing a reading (POST /r6/smbp/classify) ---
+import r6.smbp.classify_routes  # noqa: E402,F401

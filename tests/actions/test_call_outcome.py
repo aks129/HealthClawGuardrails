@@ -39,12 +39,13 @@ PYTHONDONTWRITEBYTECODE=1); the PR's mutation table is the full record:
   leave the other yes words out of the caveat -> ..._answer_has_exactly_these_keys
   call any unreadable turn no_readable_callee_speech -> ..._bool_quote_must_carry_the_value
   evaluate only a call that quoted a field -> ..._bool_quote_must_carry_the_value
-  serve call text from another route     -> ..._only_two_modules_touch_the_call_text
+  serve call text from another route     -> ..._only_these_modules_touch_the_call_text
   evaluate despite a playbook mismatch   -> ..._outcome_says_which_case_applies
   report no fields as evaluated          -> ..._outcome_says_which_case_applies
   type only the playbook's own fields    -> ..._engine_fields_are_typed_by_the_one_owner
   audit the 404 miss                     -> ..._a_miss_is_unaudited_and_names_nothing
   echo the action id in the 404          -> ..._a_miss_is_unaudited_and_names_nothing
+  drop each clause of _urgent_care_possible -> ..._possible_urgent_care_advice_...
 """
 import json
 from datetime import timedelta
@@ -489,12 +490,19 @@ def test_the_answer_has_exactly_these_keys(client, fake):
     a reader of the JSON needs."""
     body = _outcome(client, fake, {}, ['Yes.'])
     assert set(body) == {'action_id', 'status', 'disposition', 'duration_s',
-                         'evaluation', 'quoted', 'not_quoted', 'caveat'}
+                         'evaluation', 'quoted', 'not_quoted', 'caveat',
+                         'possible_urgent_care_advice'}
     assert body['caveat'] == call_outcome.CAVEAT
     for said in ('not confirmed', 'week, month and year were not',
                  'local time of the office', 'not_quoted is unknown, not false',
                  'no question mark', 'no exclamation mark',
                  'turn holds nothing but the no',
+                 'possible_urgent_care_advice true means',
+                 'and that is not confirmed',
+                 'False does not mean no such advice was given',
+                 'When possible_urgent_care_advice is true, or '
+                 'callee_advised_urgent_care is true in quoted, tell the '
+                 'person at once',
                  'other yes words such as "correct"'):
         assert said in body['caveat']
 
@@ -565,19 +573,24 @@ def test_no_values_extracted_is_not_evaluated(client, fake, extracted,
         'callee_advised_urgent_care', 'follow_up'}
 
 
-def test_only_two_modules_touch_the_call_text():
-    """The transcript and the raw extracted fields are written by
-    call_records and read only by call_outcome, which serves typed values
-    rebuilt from them. Any other module that names either column is a new
-    reader to check."""
+def test_only_these_modules_touch_the_call_text():
+    """call_records writes the transcript and the raw extracted fields.
+    call_outcome reads both and serves typed values rebuilt from them.
+    call_transcript reads the transcript alone and serves it to the
+    action-approval credential (test_call_transcript.py). Any other module
+    that names either column is a new reader to check."""
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[2]
-    touching = sorted(
-        str(path.relative_to(root)) for path in (root / 'r6').rglob('*.py')
-        if 'transcript_json' in path.read_text()
-        or 'outcome_json' in path.read_text())
-    assert touching == ['r6/actions/call_outcome.py',
-                        'r6/actions/call_records.py']
+    files = [root / 'main.py', *(root / 'r6').rglob('*.py')]
+    touching = {column: sorted(str(path.relative_to(root)) for path in files
+                               if column in path.read_text())
+                for column in ('transcript_json', 'outcome_json')}
+    assert touching == {
+        'transcript_json': ['r6/actions/call_outcome.py',
+                            'r6/actions/call_records.py',
+                            'r6/actions/call_transcript.py'],
+        'outcome_json': ['r6/actions/call_outcome.py',
+                         'r6/actions/call_records.py']}
 
 
 def test_outcome_needs_a_tenant_token(client, fake):
@@ -718,6 +731,114 @@ def test_a_yes_to_another_question_is_quoted(client, fake):
         'callee_advised_urgent_care_quote': 'yes'},
         ['Yes, we are open.'])
     assert body['quoted'] == {'callee_advised_urgent_care': True}
+
+
+URGENT = 'callee_advised_urgent_care'
+_ADVICE = ['callee', 'She needs to be seen in the ER tonight.']
+_READ_BACK = 'she should go to the emergency room'
+_BACK = ['agent', 'So she should go to the emergency room?']
+_NEGATED = 'she does not need to go to the emergency room'
+
+
+@pytest.mark.parametrize('value,quote,turns,possible', [
+    # The callee's own words, which no rule here can match.
+    (True, 'go to urgent care', [['callee', 'Please go to urgent care.']],
+     True),
+    (True, 'Yes, go to urgent care.', [['callee', 'Yes, go to urgent care.']],
+     True),
+    (True, 'Go to the emergency room now',
+     [['callee', 'Go to the emergency room now!']], True),
+    # Characters that are not read.
+    (True, 'vaya a urgencias', [['callee', 'S\u00ed, vaya a urgencias.']], True),
+    # No quote, or one found in nobody's turn.
+    (True, None, [['callee', 'You need to be seen today.']], True),
+    (True, '', [['callee', 'You need to be seen today.']], True),
+    (True, 7, [['callee', 'You need to be seen today.']], True),
+    (True, 'you need to go to urgent care',
+     [['callee', 'You need to, uh, go to urgent care.']], True),
+    # Our agent's words as the evidence, whatever the callee said to them.
+    (True, _READ_BACK, [_ADVICE, _BACK, ['callee', 'Yes.']], True),
+    (True, _READ_BACK, [_BACK, ['callee', 'Mm-hmm.']], True),
+    (True, _READ_BACK, [_BACK, ['callee', 'I cannot say.']], True),
+    #  a "No." to a negated question means she should go
+    (True, _NEGATED, [['agent', 'So %s?' % _NEGATED], ['callee', 'No.']],
+     True),
+    #  a no corrected in a later turn
+    (True, _READ_BACK,
+     [_BACK, ['callee', 'No.'], ['callee', 'Sorry, yes, send her in.']],
+     True),
+    #  advice given before our read-back, and nothing after it
+    (True, _READ_BACK, [_ADVICE, _BACK], True),
+    #  a false alarm, pinned so it stays visible: a plain no is told too
+    (True, _READ_BACK, [_BACK, ['callee', 'No.'], ['callee', 'Goodbye.']],
+     True),
+    # The callee said nothing.
+    (True, _READ_BACK, [], False),
+    (True, _READ_BACK, [_BACK], False),
+    (True, _READ_BACK, [_BACK, ['callee', '...'], ['callee', '']], False),
+    # Not marked.
+    (False, 'go to urgent care', [['callee', 'Go to urgent care.']], False),
+    (None, 'go to urgent care', [['callee', 'Go to urgent care.']], False),
+    ('yes', 'go to urgent care', [['callee', 'Go to urgent care.']], False),
+])
+def test_possible_urgent_care_advice_is_told_if_marked_and_the_callee_spoke(
+        client, fake, value, quote, turns, possible):
+    """And it never makes the field quoted. The PR lists the mutations."""
+    action_id = _recorded(client, fake, turns=turns, extracted={
+        URGENT: value, URGENT + '_quote': quote})
+    resp = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token())
+    body = resp.get_json()
+    assert body['possible_urgent_care_advice'] is possible
+    assert body['quoted'] == {} and URGENT in body['not_quoted']
+
+
+def test_possible_urgent_care_advice_is_not_told_twice(client, fake):
+    """A quoted yes is told in `quoted` alone."""
+    body = _outcome(client, fake, {URGENT: True, URGENT + '_quote': 'yes'},
+                    ['Yes.'])
+    assert body['quoted'] == {URGENT: True}
+    assert body['possible_urgent_care_advice'] is False
+
+
+def test_possible_urgent_care_advice_carries_no_words(client, fake):
+    action_id = _recorded(client, fake, turns=[['callee', SENTINEL]],
+                          extracted={URGENT: True,
+                                     URGENT + '_quote': SENTINEL})
+    resp = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token())
+    assert resp.get_json()['possible_urgent_care_advice'] is True
+    assert SENTINEL not in resp.get_data(as_text=True)
+
+
+def test_no_other_field_is_possible_urgent_care_advice(client, fake):
+    """The same words under another field stay in not_quoted, untold."""
+    body = _outcome(client, fake, {
+        'business_confirmed': True,
+        'business_confirmed_quote': 'go to urgent care'},
+        ['Go to urgent care.'])
+    assert body['possible_urgent_care_advice'] is False
+    assert 'business_confirmed' in body['not_quoted']
+
+
+@pytest.mark.parametrize('change,possible', [
+    ({'playbook': {'id': 'office-info', 'version': 99}}, True),
+    ({'outcome_fields': ['answer_given']}, False),
+])
+def test_possible_urgent_care_advice_needs_the_sealed_field_alone(
+        client, fake, change, possible):
+    """A changed playbook does not hide it. A plan that never asked does."""
+    from tests.actions.test_delegated_call_rail import _sealed_payload
+    action_id = _row_with(dict(_sealed_payload(), **change))
+    raw = json.dumps({'provider_ref': 'fake_ref_1', 'action_id': action_id,
+                      'tenant_id': TENANT,
+                      'terminal': True, 'disposition': 'human',
+                      'turns': [['callee', 'Go to urgent care.']],
+                      'extracted': {URGENT: True}}).encode()
+    assert _post(client, fake, raw).status_code == 200
+    body = client.get('/r6/actions/%s/outcome' % action_id,
+                      headers=_tenant_token()).get_json()
+    assert body['possible_urgent_care_advice'] is possible
 
 
 @pytest.mark.parametrize('value', ['0001-01-01T00:00:00Z',

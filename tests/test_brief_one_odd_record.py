@@ -14,6 +14,7 @@ from r6.audit import AuditWriteError
 from r6.brief import engine
 from r6.brief.engine import (
     CONDITION_UNCLEAR,
+    CHECK_WITH,
     MEDICINE_UNCLEAR,
     MORE_RESULTS_NAME,
     RECORD_UNREADABLE,
@@ -229,7 +230,7 @@ def test_a_condition_or_medicine_that_fails_keeps_a_row(monkeypatch):
         ("good", "Active"), ("odd", CONDITION_UNCLEAR)]
     rows = build_medications([_order(id="odd"), _order(id="good")])
     assert [r.source_id for r in rows] == ["odd", "good"]
-    assert rows[0].value == MEDICINE_UNCLEAR
+    assert rows[0].value == MEDICINE_UNCLEAR + CHECK_WITH
     # An order NOT to use one says so even when its name is what failed.
     [row] = build_medications([_order(id="odd", doNotPerform=True)])
     assert row.label.startswith("Order not to use: ")
