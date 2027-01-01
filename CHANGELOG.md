@@ -10,8 +10,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Visit brief: a client can ask for allergies, shots and reported medicines
   with `?include=allergies,immunizations,medication-statements`. When the
   records list no allergy, the section says so and to tell the clinic about
-  any; it never says "no known allergies". Without the parameter the answer
-  is unchanged (#1289).
+  any; it never says "no known allergies". A reported medicine we can't name
+  is not called taken, because it may say that there are none. Without the
+  parameter the answer is unchanged (#1289).
 - Names for ICD-10-CM, RxNorm and CVX codes now ship with the app, in
   `r6/data/code_names.sqlite3`. They are used after our own wording and before
   the live lookup, which still answers for other codes when it is switched on.

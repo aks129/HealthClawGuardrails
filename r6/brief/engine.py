@@ -161,12 +161,12 @@ def _names_an_absence(concept: dict) -> bool:
     return any(_is_absence(c) for c in codings(concept))
 
 
-def _only_absences(resource: dict) -> bool:
-    """Coded as an absence and nothing else: no clinical finding, so not a
-    condition or a result. Shown as "Recorded, name unavailable · Active"
-    it read as a mystery illness (#949 patient tester). Any other coding,
-    odd or not, keeps the row, unlabeled."""
-    codings = as_dict(resource.get("code")).get("coding")
+def _only_absences(resource: dict, concept=None) -> bool:
+    """`concept`, or the resource's `code`, is coded as an absence and nothing
+    else: no clinical finding, so not a condition or a result. Shown as
+    "Recorded, name unavailable · Active" it read as a mystery illness (#949
+    patient tester). Any other coding, odd or not, keeps the row, unlabeled."""
+    codings = as_dict(concept or resource.get("code")).get("coding")
     return (isinstance(codings, list) and bool(codings)
             and all(_is_absence(c) for c in codings))
 
@@ -721,6 +721,11 @@ def _statement_value(m: dict, voice: str) -> str:
             + ("" if voice == SAMPLE else CHECK_WITH))
 
 
+#: A reported medicine with no code, or with a code we cannot name. It may say
+#: that there are no medicines, so the row does not say that there is one.
+MEDICINE_ENTRY_UNREADABLE = "A medicine entry we can't read"
+
+
 def build_medication_statements(statements: list[dict], as_of: str,
                                 voice: str = PATIENT) -> list[BriefField]:
     """Medicines the record lists for the person (MedicationStatement), and
@@ -731,13 +736,15 @@ def build_medication_statements(statements: list[dict], as_of: str,
     out = []
     for m in statements:
         value = _statement_value(m, voice)
-        if not value or _has_ended(m, as_of):
+        concept = (m.get("medicationCodeableConcept")
+                   or as_dict(m.get("medication")).get("concept"))
+        if not value or _has_ended(m, as_of) or _only_absences(m, concept):
             continue
+        name = _concept_label(concept)
+        if not name:
+            value = ENTRY_NOT_SHOWN + ("" if voice == SAMPLE else CHECK_WITH)
         out.append(BriefField(
-            label=_concept_label(
-                m.get("medicationCodeableConcept")
-                or as_dict(m.get("medication")).get("concept"))
-            or MEDICINE_UNNAMED,
+            label=name or MEDICINE_ENTRY_UNREADABLE,
             value=value,
             source_type="MedicationStatement",
             source_id=m.get("id", ""),
@@ -757,8 +764,8 @@ ALLERGIES_NONE_LISTED = ("None are listed in these records. That does not "
 #: allergies. So nothing on the row says that there is one. Not UNKNOWN: under
 #: "Allergies" that reads as "it is not known if there are any".
 ALLERGY_UNREADABLE = "An allergy entry we can't read"
-#: After the status of such an entry.
-ALLERGY_NOT_SHOWN = "We can't show what this entry says."
+#: After the status of such an entry, and on a reported medicine we can't name.
+ENTRY_NOT_SHOWN = "We can't show what this entry says."
 #: Added to that for the person whose records they are.
 ALLERGY_TELL = " Tell the clinic about any allergy you have."
 
@@ -793,7 +800,7 @@ def build_allergies(allergies: list[dict],
         if "unconfirmed" in verification:
             word += ", not confirmed"
         if not name:
-            word += ". " + ALLERGY_NOT_SHOWN
+            word += ". " + ENTRY_NOT_SHOWN
             word += "" if voice == SAMPLE else ALLERGY_TELL
         rows.append((rank, BriefField(
             label=name or ALLERGY_UNREADABLE,
@@ -813,10 +820,21 @@ def build_allergies(allergies: list[dict],
 DATE_NOT_SHOWN = "Date isn't shown here"
 
 
+def _no_shot(immunization: dict) -> bool:
+    """Coded only as CVX 998, "no vaccine administered"."""
+    coded = [c for c in codings(immunization.get("vaccineCode"))
+             if c.get("code")]
+    return bool(coded) and all(
+        c["code"] == "998"
+        and terminology.canonical_system(c.get("system")) == terminology.CVX
+        for c in coded)
+
+
 def build_immunizations(immunizations: list[dict]) -> list[BriefField]:
     """Shots the record says were given, newest first. Only `completed`: a
     shot refused or entered in error was not given."""
-    given = [i for i in immunizations if i.get("status") == "completed"]
+    given = [i for i in immunizations
+             if i.get("status") == "completed" and not _no_shot(i)]
     given.sort(key=lambda i: string_field(i, "occurrenceDateTime"),
                reverse=True)
     out = []

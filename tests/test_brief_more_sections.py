@@ -14,13 +14,13 @@ import json
 import pytest
 
 from r6.brief.engine import (
-    ALLERGY_NOT_SHOWN,
     ALLERGY_TELL,
     ALLERGY_UNREADABLE,
     ALLERGIES_NONE_LISTED,
     DATE_NOT_SHOWN,
     DOSE_NOT_LISTED,
-    MEDICINE_UNNAMED,
+    ENTRY_NOT_SHOWN,
+    MEDICINE_ENTRY_UNREADABLE,
     UNKNOWN,
     CHECK_WITH,
     MEDICINE_NOT_STATED,
@@ -120,7 +120,7 @@ def test_an_allergy_is_never_hidden_for_its_status_or_its_code():
          "code": "x", "clinicalStatus": {"coding": []},
          "verificationStatus": ["x"]},
     ])
-    unread = ". " + ALLERGY_NOT_SHOWN + ALLERGY_TELL
+    unread = ". " + ENTRY_NOT_SHOWN + ALLERGY_TELL
     assert [(f.source_id, f.label, f.value) for f in fields] == [
         ("odd", ALLERGY_UNREADABLE, "Marked active in the record" + unread),
         ("bare", "Allergy to penicillin", "Status not listed"),
@@ -180,7 +180,7 @@ def test_each_status_an_allergy_can_show(
     allergy = _allergy("a1", clinical=clinical, verification=verification)
     assert [f.value for f in build_allergies([allergy])] == [named + said]
     [field] = build_allergies([dict(allergy, code=None)], SAMPLE)
-    assert field.value == f"{unread}{said}. {ALLERGY_NOT_SHOWN}"
+    assert field.value == f"{unread}{said}. {ENTRY_NOT_SHOWN}"
 
 
 @pytest.mark.parametrize("verification", ["confirmed", "presumed", None])
@@ -273,7 +273,8 @@ def test_a_reported_medicine_is_named_by_code_and_says_it_was_reported():
             for f in fields] == [
         ("Penicillin", f"Listed as taken. {DOSE_NOT_LISTED}",
          "MedicationStatement", "m1"),
-        (MEDICINE_UNNAMED, DOSE_NOT_LISTED, "MedicationStatement", "m2")]
+        (MEDICINE_ENTRY_UNREADABLE, ENTRY_NOT_SHOWN + CHECK_WITH,
+         "MedicationStatement", "m2")]
 
 
 def _r5(adherence=None, status="recorded", **extra):
@@ -303,6 +304,55 @@ def test_a_recorded_r5_statement_is_listed_by_its_code(adherence, value):
     _r5("taking", effectivePeriod={"end": "2025-01-01"})])
 def test_a_stopped_r5_statement_is_left_out(statement):
     assert build_medication_statements([statement], "2026-06-01") == []
+
+
+_NOT_ASKED = {"system": _SNOMED, "code": "1631000175102"}
+
+
+def _shapes(concept):
+    """A statement of `concept` marked as taken, as R4 and as R5/R6 write it."""
+    return [dict(_statement("m1"), medicationCodeableConcept=concept),
+            dict(_r5("taking"), medication={"concept": concept})]
+
+
+def test_an_entry_coded_only_as_an_absence_is_not_a_medicine():
+    """MUTATION: list it -> red."""
+    for statement in _shapes({"text": _CANARY, "coding": [_NOT_ASKED]}):
+        assert build_medication_statements([statement], "2026-06-01") == []
+
+
+@pytest.mark.parametrize("concept", [
+    {"text": "No known medications"}, {}, None, "No known medications",
+    {"coding": [{"system": "urn:local", "code": "none"}]},
+    {"coding": [_NOT_ASKED, {"system": _RXNORM, "code": "7980"}]}], ids=repr)
+def test_an_entry_we_cannot_name_is_not_listed_as_taken(concept):
+    """It may say that there are no medicines, so the row does not say that
+    there is one. MUTATION: call it a medicine, or taken -> red."""
+    for statement in _shapes(concept):
+        for voice, tell in ((PATIENT, CHECK_WITH), (SAMPLE, "")):
+            [field] = build_medication_statements(
+                [statement], "2026-06-01", voice)
+            assert (field.label, field.value) == (
+                MEDICINE_ENTRY_UNREADABLE, ENTRY_NOT_SHOWN + tell)
+
+
+_NONE_GIVEN = {"system": _CVX, "code": "998"}
+
+
+@pytest.mark.parametrize("coding", [
+    [_NONE_GIVEN], [_NONE_GIVEN, {"display": _CANARY}],
+    [{"system": "urn:oid:2.16.840.1.113883.12.292", "code": "998"}]])
+def test_no_vaccine_administered_is_not_a_shot(coding):
+    """CVX 998 is "no vaccine administered". MUTATION: list it -> red."""
+    assert build_immunizations(
+        [dict(_shot("s1"), vaccineCode={"coding": coding})]) == []
+
+
+def test_a_shot_with_another_code_beside_998_is_kept():
+    """MUTATION: drop a shot with 998 anywhere -> red."""
+    [field] = build_immunizations([dict(_shot("s1"), vaccineCode={
+        "coding": [_NONE_GIVEN, {"system": _CVX, "code": "140"}]})])
+    assert field.value == "Given Oct 6, 2025"
 
 
 def test_ended_medicines_are_left_out_when_no_date_is_given():
@@ -537,5 +587,5 @@ def test_the_route_words_the_sections_for_the_sample_person(
         "include": _ALL, "voice": SAMPLE})
     said = r.get_data(as_text=True)
     assert MEDICINE_NOT_STATED in said and CHECK_WITH.strip() not in said
-    assert ALLERGY_NOT_SHOWN in said and ALLERGY_TELL not in said
+    assert ENTRY_NOT_SHOWN in said and ALLERGY_TELL not in said
     assert "no known" not in said.lower()
