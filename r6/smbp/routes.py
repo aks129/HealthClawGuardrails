@@ -130,6 +130,20 @@ def reading():
         return jsonify(_oo("error", "invalid",
                            "patient_ref, systolic, diastolic, effective required")), 400
 
+    # Plausibility at entry (#903): an implausible or transposed pair is not
+    # stored; the person is asked to measure again. A red-flag symptom is an
+    # emergency whatever the number, so it is answered first.
+    if not (50 <= systolic <= 300 and 20 <= diastolic <= 220) or systolic <= diastolic:
+        triage = classify(systolic, diastolic, body.get("symptoms"))
+        if triage["emergency"]:
+            return jsonify({**_oo(
+                "error", "invalid",
+                "That symptom needs emergency care now. Please call 911. Do "
+                "not wait for another reading. This reading was not saved."),
+                "triage": triage}), 400
+        return jsonify(_oo("error", "invalid",
+                           "That number doesn't look right, can you take it again?")), 400
+
     triage = classify(systolic, diastolic, body.get("symptoms"))
     obs = build_bp_observation(patient_ref, systolic, diastolic, effective)
     # grant.tenant_id, not the header: the handler must not be able to write to
