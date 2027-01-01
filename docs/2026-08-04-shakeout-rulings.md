@@ -34,6 +34,12 @@ docstring and by tests:
 2. **The fallback is bounded** by `STORED_OBSERVATION_CAP`, matching the
    search route's `_count` ceiling, so no surface can quietly read more than
    another.
+   *Change proposed in #1292; it stands when the owner approves it there.*
+   Reading the newest 200 imports let vitals push older cholesterol out, so
+   the bound becomes two: at most 200 results are interpreted and returned, as
+   ruled, and they are chosen from at most 10,000 stored rows of the caller's
+   own tenant (`r6/labs/select.py`). `summary.read_capped` says when there
+   were more.
 3. **The response says how much it interpreted** (`summary.total`), which is
    also what makes shakeout row S1 measurable from the audit trail.
 

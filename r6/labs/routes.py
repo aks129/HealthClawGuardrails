@@ -15,6 +15,7 @@ from models import db
 from r6.models import R6Resource
 from r6.audit import add_audit_event
 from r6.labs.interpret import interpret_observation
+from r6.labs.select import OBSERVATION_READ_CAP, RESULT_CAP, newest_by_test
 from r6.labs.trend import evaluate_creatinine_aki
 from r6.redaction import apply_redaction
 from r6.safe_read import strict_dumps, subject_reference
@@ -24,9 +25,10 @@ from r6.labs.report import (
 
 logger = logging.getLogger(__name__)
 
-# Upper bound on the no-input fallback below. Matches the search route's
-# _count ceiling so one surface cannot quietly read more than the other.
-STORED_OBSERVATION_CAP = 200
+# Upper bound on the stored results one call interprets and returns. Matches
+# the search route's _count ceiling so one surface cannot quietly return more
+# than the other. Which results fill it is r6/labs/select.py's decision.
+STORED_OBSERVATION_CAP = RESULT_CAP
 
 _DISCLAIMER = ("Advisory decision support, not a diagnosis. Reference ranges are "
                "adult population defaults and vary by lab, age, sex, and clinical "
@@ -37,7 +39,8 @@ def register_labs_routes(blueprint, deps):
     authenticate_tenant_read = deps["authenticate_tenant_read"]
 
     def _stored_observations(tenant_id):
-        """The tenant's own live Observations, newest first, capped.
+        """The tenant's own live Observations, newest import first, and
+        one more than the read cap so the caller can tell there are more.
 
         Every read in this module skips soft-deleted rows (is_deleted=False):
         a tombstoned result must not be interpreted back to the patient, and
@@ -49,14 +52,17 @@ def register_labs_routes(blueprint, deps):
                            is_deleted=False)
                 .order_by(R6Resource.last_updated.desc(),
                           R6Resource.id.desc())
-                .limit(STORED_OBSERVATION_CAP)
+                .limit(OBSERVATION_READ_CAP + 1)
                 .all())
         return [row.to_fhir_json() for row in rows]
 
     def _observations_from_request(tenant_id):
-        """Return (observations, ignored_count, subject). Tolerates
-        malformed input. `subject` is set only on the ?subject branch, the
-        one input guaranteed to hold a single patient's results.
+        """Return (observations, history, ignored_count, subject, read_capped).
+        Tolerates malformed input. `observations` are the ones to interpret,
+        chosen from `history`, every result read. `subject` is set only on
+        the ?subject branch, the one input guaranteed to hold a single
+        patient's results.
+        `read_capped` is True when stored results were left unread.
 
         Four inputs, in precedence order: an explicit ?subject (or Parameters
         subject), a Bundle, a single Observation, or NOTHING — in which case
@@ -94,19 +100,20 @@ def register_labs_routes(blueprint, deps):
                     ref = p.get("valueReference")
                     if isinstance(ref, dict):
                         subject = ref.get("reference") or subject
-        observations, ignored = [], 0
+        observations, ignored, stored = [], 0, False
         if subject:
             # The reader care gaps and the brief use, so the three agree
             # about whose result a row is: relative, absolute and urn:uuid
             # references all resolve, and on a one-Patient tenant a result
             # with no subject is that patient's (#867). A subject we cannot
             # read is counted in `ignored`, never a 500 for the tenant
-            # (#869). Capped like the fallback below, in the same order, so
-            # with one Patient the two branches read the same rows.
+            # (#869). Read and chosen like the fallback below, so with one
+            # Patient the two branches interpret the same rows.
             from r6.caregaps.routes import subject_rows
             observations, ignored = subject_rows(
                 "Observation", subject, tenant_id,
-                limit=STORED_OBSERVATION_CAP)
+                limit=OBSERVATION_READ_CAP + 1)
+            stored = True
         elif body.get("resourceType") == "Bundle":
             for e in body.get("entry", []):
                 res = e.get("resource", {}) if isinstance(e, dict) else {}
@@ -120,7 +127,13 @@ def register_labs_routes(blueprint, deps):
             ignored += 1
         else:
             observations = _stored_observations(tenant_id)
-        return observations, ignored, (subject or None)
+            stored = True
+        read_capped = stored and len(observations) > OBSERVATION_READ_CAP
+        history = observations
+        if stored:
+            history = observations[:OBSERVATION_READ_CAP]
+            observations = newest_by_test(history)
+        return observations, history, ignored, (subject or None), read_capped
 
     def _patient_for(obs, tenant_id, cache):
         # Resolved the way the ?subject branch matches (#867), so an
@@ -146,7 +159,8 @@ def register_labs_routes(blueprint, deps):
         if auth_err is not None:
             return auth_err[0], auth_err[1]
 
-        observations, ignored, subject = _observations_from_request(tenant_id)
+        observations, history, ignored, subject, read_capped = \
+            _observations_from_request(tenant_id)
         cache, results, annotated = {}, [], []
         for obs in observations:
             patient = _patient_for(obs, tenant_id, cache)
@@ -174,17 +188,24 @@ def register_labs_routes(blueprint, deps):
         # Trend checks need one patient's history, so they run on the
         # ?subject branch only. A Bundle or the stored fallback can hold
         # several people, and a creatinine "rise" across two of them is
-        # arithmetic on the wrong person. Computed from the stored
+        # arithmetic on the wrong person. They read the whole history: the
+        # result a rise is measured from may not be among those interpreted,
+        # and no warning would look like no rise. Computed from the stored
         # resources, before redaction; the result carries values, times and
         # ids, never upstream display or text.
         trends = []
         if subject:
-            aki = evaluate_creatinine_aki(observations)
+            aki = evaluate_creatinine_aki(history)
             if aki is not None:
                 trends.append(aki)
 
         summary = build_interpretation_summary(results)
         summary["ignored"] = ignored
+        if read_capped:
+            # Older imports exist that this call did not look at, so "no
+            # result here" is not "no result in the record". No client reads
+            # this yet.
+            summary["read_capped"] = True
         if trends:
             summary["trends"] = trends
         consumer = build_consumer_summary(results, trends=trends)

@@ -253,8 +253,8 @@ def test_a_resolved_reference_still_selects_the_sex_specific_range(
 @pytest.mark.extension
 def test_the_subject_branch_is_capped_like_the_fallback(
         app, client, tenant_id, tenant_headers):
-    """Newest 200 by last update, the fallback's order: with one Patient
-    the two branches read the very same rows."""
+    """The newest 200 results of the one test: with one Patient the two
+    branches read the very same rows."""
     from r6.labs.routes import STORED_OBSERVATION_CAP
     _patient(app, tenant_id)
     base = datetime(2026, 1, 1)
@@ -274,14 +274,16 @@ def test_the_subject_branch_is_capped_like_the_fallback(
 @pytest.mark.extension
 def test_at_the_cap_a_last_update_tie_is_broken_by_id(
         app, client, tenant_id, tenant_headers):
-    """Every row updated at the same instant: which 200 are kept is decided
-    by id, highest first, on both branches, not by the database's whim."""
+    """Same test date and same last update: which 200 are kept is decided by
+    id, highest first, on both branches, not by the database's whim."""
     from r6.labs.routes import STORED_OBSERVATION_CAP
     _patient(app, tenant_id)
     same = datetime(2026, 1, 1)
     n = STORED_OBSERVATION_CAP + 1
     for i in range(n):
-        _row(app, tenant_id, _obs(f"o{i:03d}", f"Patient/{PID}"), when=same)
+        _row(app, tenant_id, {**_obs(f"o{i:03d}", f"Patient/{PID}"),
+                              "effectiveDateTime": "2026-01-01T08:00:00Z"},
+             when=same)
     _, ids_with = _interpret(client, tenant_headers, f"Patient/{PID}")
     _, ids_without = _interpret(client, tenant_headers)
     assert ids_with == ids_without
