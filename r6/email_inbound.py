@@ -2,10 +2,13 @@
 
 support@ / privacy@ healthclaw.io are MX-routed to Resend; Resend POSTs an
 `email.received` (svix-signed) webhook here. We verify the signature, fetch
-the received message from the Resend API, and re-send it to FORWARD_TO with
-the original sender as Reply-To.
+the received message from the Resend API, and re-send it with the original
+sender as Reply-To. Any address on the domain is accepted. Mail goes to
+SUPPORT_FORWARD_TO unless SUPPORT_FORWARD_ROUTES sends that address elsewhere.
+Both are settings, not code: this repository is public.
 
-Fail-closed: RESEND_INBOUND_WEBHOOK_SECRET unset -> 503; bad signature -> 403.
+Fail-closed: RESEND_INBOUND_WEBHOOK_SECRET or SUPPORT_FORWARD_TO unset -> 503;
+bad signature -> 403.
 No PHI concerns beyond ordinary support mail; message bodies are relayed, not
 stored, and nothing is logged beyond ids/status.
 """
@@ -18,6 +21,7 @@ import logging
 import os
 
 import re
+from email.utils import parseaddr
 
 import requests
 from flask import Blueprint, request
@@ -29,7 +33,6 @@ logger = logging.getLogger(__name__)
 email_blueprint = Blueprint("email_inbound", __name__)
 
 RESEND_API = "https://api.resend.com"
-FORWARD_TO = os.environ.get("SUPPORT_FORWARD_TO", "eugene.vestel@gmail.com")
 _SIG_TOLERANCE_SECONDS = 5 * 60
 
 # Resend webhooks are account-wide: this endpoint also receives events for
@@ -48,6 +51,37 @@ def _own_recipients(data: dict) -> list:
         for addr in value:
             if isinstance(addr, str) and _OWN_ADDRESS.search(addr.strip()) and addr not in found:
                 found.append(addr)
+    return found
+
+
+def _forward_routes() -> dict:
+    """Per-address destinations from SUPPORT_FORWARD_ROUTES.
+
+    Format: "name=inbox@example.com,other=inbox@example.com", where name is the
+    part before @healthclaw.io. Repeat a name to send its mail to several
+    inboxes. Malformed entries are skipped, so that mail still reaches the
+    default inbox.
+    """
+    routes = {}
+    for entry in os.environ.get("SUPPORT_FORWARD_ROUTES", "").split(","):
+        name, _, dest = entry.partition("=")
+        name, dest = name.strip().lower(), dest.strip()
+        if name and "@" in dest:
+            routes.setdefault(name, []).append(dest)
+        elif entry.strip():
+            logger.warning("SUPPORT_FORWARD_ROUTES: skipped a malformed entry")
+    return routes
+
+
+def _destinations(own: list, default: str) -> list:
+    """Inboxes for our recipients, in order and without duplicates."""
+    routes = _forward_routes()
+    found = []
+    for addr in own:
+        name = parseaddr(addr)[1].split("@", 1)[0].lower()
+        for dest in routes.get(name, [default]):
+            if dest not in found:
+                found.append(dest)
     return found
 
 
@@ -76,7 +110,8 @@ def _verify_svix(secret: str, headers, payload: bytes) -> bool:
 @email_blueprint.route("/email/inbound", methods=["POST"])
 def inbound_email():
     secret = os.environ.get("RESEND_INBOUND_WEBHOOK_SECRET")
-    if not secret:
+    forward_to = os.environ.get("SUPPORT_FORWARD_TO", "").strip()
+    if not secret or not forward_to:
         return {"error": "inbound relay not configured"}, 503
 
     payload = request.get_data()
@@ -131,7 +166,7 @@ def inbound_email():
     to_addr = own[0]
     fwd = {
         "from": "HealthClaw Support <support@healthclaw.io>",
-        "to": [FORWARD_TO],
+        "to": _destinations(own, forward_to),
         "reply_to": sender,
         "subject": f"[{to_addr}] {subject}",
         "text": f"From: {sender}\nTo: {to_addr}\n\n{body_text}",

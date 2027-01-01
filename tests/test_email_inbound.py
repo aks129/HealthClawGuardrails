@@ -1,4 +1,4 @@
-"""Inbound email webhook (Resend -> forward to maintainer Gmail).
+"""Inbound email webhook (Resend -> forward to the maintainer).
 
 support@/privacy@healthclaw.io are received by Resend (MX) which POSTs an
 email.received webhook here; we verify the svix signature and forward the
@@ -12,7 +12,15 @@ import hmac
 import json
 import time
 
+import pytest
+
 SECRET_B64 = base64.b64encode(b"test-webhook-secret-32-bytes!!").decode()
+
+
+@pytest.fixture(autouse=True)
+def _default_inbox(monkeypatch):
+    monkeypatch.setenv("SUPPORT_FORWARD_TO", "default@example.com")
+    monkeypatch.delenv("SUPPORT_FORWARD_ROUTES", raising=False)
 
 
 def _sign(payload: bytes, msg_id="msg_1", secret_b64=SECRET_B64, ts=None):
@@ -80,7 +88,7 @@ def test_valid_signature_forwards(client, monkeypatch):
                     content_type="application/json")
     assert r.status_code == 200
     assert sent["url"].endswith("/emails")
-    assert sent["json"]["to"] == ["eugene.vestel@gmail.com"]
+    assert sent["json"]["to"] == ["default@example.com"]
     assert "Help please" in sent["json"]["subject"]
     assert sent["json"]["reply_to"] == "someone@example.com"
 
@@ -245,3 +253,59 @@ def test_own_recipient_found_in_received_for_and_named_form(client, monkeypatch)
                     content_type="application/json")
     assert r.status_code == 200
     assert calls["post_json"]["subject"].startswith("[Privacy <privacy@HealthClaw.io>]")
+
+
+def _forwarded_to(client, monkeypatch, routes, to):
+    monkeypatch.setenv("RESEND_INBOUND_WEBHOOK_SECRET", f"whsec_{SECRET_B64}")
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+    monkeypatch.setenv("SUPPORT_FORWARD_ROUTES", routes)
+    calls = _stub_resend(monkeypatch, get_body={"subject": "Hi", "text": "x"})
+    body = _event_to(to)
+    r = client.post("/email/inbound", data=body, headers=_sign(body),
+                    content_type="application/json")
+    assert r.status_code == 200
+    return calls["post_json"]["to"]
+
+
+def test_routed_addresses_go_to_their_own_inbox(client, monkeypatch):
+    routes = "ann=owner@example.com, bob=owner@example.com"
+    for to in ("ann@healthclaw.io", "Bob <BOB@HealthClaw.io>"):
+        assert _forwarded_to(client, monkeypatch, routes, [to]) == ["owner@example.com"]
+
+
+def test_unrouted_address_keeps_the_default_inbox(client, monkeypatch):
+    routes = "ann=owner@example.com"
+    for to in ("support@healthclaw.io", "joann@healthclaw.io"):
+        assert _forwarded_to(client, monkeypatch, routes, [to]) == ["default@example.com"]
+
+
+def test_mail_to_two_addresses_reaches_each_inbox_once(client, monkeypatch):
+    routes = "ann=owner@example.com,bob=owner@example.com"
+    to = ["ann@healthclaw.io", "bob@healthclaw.io", "support@healthclaw.io"]
+    assert _forwarded_to(client, monkeypatch, routes, to) == [
+        "owner@example.com", "default@example.com"]
+
+
+def test_malformed_route_falls_back_to_the_default_inbox(client, monkeypatch):
+    for routes in ("ann", "ann=", "ann=not-an-address", "=owner@example.com", ",,"):
+        assert _forwarded_to(client, monkeypatch, routes, ["ann@healthclaw.io"]) == [
+            "default@example.com"]
+
+
+def test_repeated_name_forwards_to_every_inbox(client, monkeypatch):
+    routes = "ann=owner@example.com,ann=second@example.com"
+    assert _forwarded_to(client, monkeypatch, routes, ["ann@healthclaw.io"]) == [
+        "owner@example.com", "second@example.com"]
+
+
+def test_no_default_inbox_fails_closed(client, monkeypatch):
+    # 503 makes Resend retry, so mail is not lost while the setting is missing.
+    monkeypatch.setenv("RESEND_INBOUND_WEBHOOK_SECRET", f"whsec_{SECRET_B64}")
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+    monkeypatch.delenv("SUPPORT_FORWARD_TO")
+    calls = _stub_resend(monkeypatch)
+    body = _event()
+    r = client.post("/email/inbound", data=body, headers=_sign(body),
+                    content_type="application/json")
+    assert r.status_code == 503
+    assert calls == {}
