@@ -12,7 +12,32 @@
       <h1 class="legal__title">Privacy Policy</h1>
       <p class="legal__meta">
         <strong>HealthClaw Guardrails</strong> &middot; healthclaw.io &middot;
-        Effective: March 29, 2026 &middot; Last updated: October 19, 2026
+        Effective: March 29, 2026 &middot; Last updated: December 22, 2026
+      </p>
+      <p class="legal__meta">
+        Changes on December 22, 2026: section 4 now says that a call which meets a phone menu leaves a count of the
+        keys the assistant pressed and a note of whether it looked like more than a menu choice, not which keys, and
+        that both stay in our activity log.
+      </p>
+      <p class="legal__meta">
+        Changes on December 21, 2026: section 5 now says that a simple question to an office, such as its
+        opening hours, names our service and gives our calling line, not your name or callback number.
+      </p>
+      <p class="legal__meta">
+        Changes on December 16, 2026: section 5 now lists Retell AI, which places phone calls when calling is
+        turned on, and says what a call sends, what comes back, what Retell keeps and when we ask it to delete the
+        script. Section 4 now says how long we keep what comes back from a call, and what stays after you delete.
+      </p>
+      <p class="legal__meta">
+        Changes on December 15, 2026: section 5 now lists the two public directories used, when provider
+        search is enabled, to find pharmacies, doctors and other providers: the NPPES NPI Registry and AINPI. It says
+        what a search sends to them.
+      </p>
+      <p class="legal__meta">
+        Changes on November 26, 2026: sections 1, 5 and 7 now describe Vercel Web Analytics, which counts
+        page views on the public information pages. Before this, server logs were the only analytics.
+        Sections 1 and 7 no longer say that no behavioral tracking is used; section 7 says what is
+        recorded instead.
       </p>
       <p class="legal__meta">
         Changes on October 19, 2026: rewrote the CareAgents beta testers section (testers' own records, what
@@ -53,9 +78,9 @@
       <p>When you visit healthclaw.io or interact with this demo application, we may collect:</p>
       <ul>
         <li>Standard web server logs (IP address, browser type, referring URL, pages visited, timestamp)</li>
-        <li>Aggregate, anonymized usage statistics</li>
+        <li>Page-view counts on the public information pages, through Vercel Web Analytics (see section 7)</li>
       </ul>
-      <p>We do not use third-party behavioral tracking or advertising cookies.</p>
+      <p>We do not use advertising cookies.</p>
 
       <h3>Self-Hosted / API Users</h3>
       <p>If you deploy HealthClaw Guardrails yourself:</p>
@@ -126,6 +151,16 @@
         Data submitted to the public demo may be retained for up to 30 days for debugging purposes, then deleted.
         No backups are made of demo data. Do not submit real PHI to the public demo.
       </p>
+      <h3>Phone calls</h3>
+      <p>
+        When calling is turned on and you approve a call, HealthClaw keeps what came back from it in your private
+        space: the transcript, the answers drawn from it, when the call started and ended, and how it ended. We also
+        keep how many keys the assistant pressed in a phone menu, and whether it may have keyed in more than a menu
+        choice. We do not note which keys, though a menu that reads them back is in the transcript. We do not keep the recording. These stay until that space is deleted, and deleting it deletes them. If a call is
+        still running when you delete the space, we do not keep what is said on it. Our activity log also notes each
+        call: how it ended and how long it lasted, with nothing that was said, and the same two notes about keys. Like the rest of that
+        log, the note stays after you delete.
+      </p>
       <h3>Self-Hosted Deployments</h3>
       <p>
         You control all retention. The software does not phone home. No data leaves your infrastructure unless
@@ -162,7 +197,9 @@
         Some things stay after you delete, and none of them are health records:
       </p>
       <ul>
-        <li>our log of when your records were looked at or shared, including the deletion itself;</li>
+        <li>our log of when your records were looked at or shared, including the deletion itself, and of how each
+            phone call ended, how long it lasted, how many keys the assistant pressed and whether that looked like more than a menu
+            choice;</li>
         <li>a note that each deleted space was closed, with only its id and the time;</li>
         <li>records of the permissions you gave apps through the connector: which app, what it could do, and
             when; they hold no health data and expire after 31 days;</li>
@@ -172,6 +209,10 @@
         <li>daily totals that count everyone together, and records that a text was delivered, with no
             number or words in them.</li>
       </ul>
+      <p>
+        One more thing can stay, outside HealthClaw: the script of a phone call, at Retell, if it was not deleted
+        there (see <a href="#third-party">section 5</a> for when that happens).
+      </p>
 
       <h2 id="third-party">5. Third-Party Services</h2>
       <p>The software may connect to the following external services, depending on configuration:</p>
@@ -180,9 +221,17 @@
         <li><strong>NLM Clinical Tables API</strong> — used by Curatr for ICD-10-CM code validation. No PHI is sent; only code values.</li>
         <li><strong>HL7 tx.fhir.org</strong> — used by Curatr for SNOMED CT / LOINC validation. No PHI is sent; only code values.</li>
         <li><strong>NLM RxNav API</strong> — used by Curatr for RxNorm drug code validation. No PHI is sent; only code values.</li>
+        <li><strong>NPPES NPI Registry</strong> (npiregistry.cms.hhs.gov) — the federal government's public directory of health care providers, run by the Centers for Medicare &amp; Medicaid Services (CMS). Used, when provider search is enabled, to find a pharmacy, doctor or other provider. Our server sends the type of provider and what is being searched for: a ZIP code, or a provider's name with a state or ZIP code.</li>
+        <li><strong>AINPI</strong> (ainpi.dev) — a public search of the CMS National Provider Directory, run by FHIR IQ, not by CMS. FHIR IQ and HealthClaw share an owner. Used, when provider search is enabled, to find a doctor or practice. Our server sends the provider's name and a state.</li>
+        <li><strong>Retell AI</strong> (retellai.com) — places phone calls for you and speaks on them as an AI assistant. Used only when calling is turned on and you have approved the call. Our server sends it the number to call, the script for the call, the voicemail message, the list of what to find out, the time limit, and four IDs: one for the action, one for the attempt, one for your private space, and Retell's own ID for the script. On a call that speaks for you by name, the script includes the name you asked to be called, the office's name, your callback number and the details you approved. A simple question to an office, such as its opening hours, names our service and gives our calling line instead: its script includes the office's name and the question you chose, but not your name or callback number. Retell sends back a transcript, its answers to that list, when the call started and ended, and how it ended. We keep those: see <a href="#data-storage">section 4</a>. Retell records the call while it runs. We place a call only if our Retell account is set not to keep the recording or transcript; Retell's documentation says it then deletes them about 10 minutes after it finishes processing the call. We do not use the recording. Retell also stores the script for the call to use, with your name and callback number in it on a call that names you. If Retell turns the call down, we ask it to delete the script at once. Otherwise we ask when the call's report reaches us and we can match it to the call you approved, or when we check on a call whose report did not come. If that request fails, if a report cannot be matched (for example, because you deleted your data first), or if we never learn that the call ended, the script stays at Retell until we find and delete it by hand.</li>
+        <li><strong>Vercel</strong> — hosts this site, and counts page views on the public information pages through Vercel Web Analytics. See <a href="#cookies">section 7</a>.</li>
         <li><strong>Fasten Health</strong> — if the Fasten Connect integration is enabled, patient-authorized FHIR exports flow through Fasten's infrastructure. Subject to <a href="https://www.fastenhealth.com/privacy" target="_blank" rel="noopener noreferrer">Fasten's Privacy Policy</a>.</li>
         <li><strong>Redis</strong> — used for session management and rate limiting when configured. Data remains within your infrastructure.</li>
       </ul>
+      <p>
+        A provider search does not tell either directory who is searching, and our server adds nothing else to it. The
+        search itself can still say something about you: the ZIP code may be your own, and the name may be your doctor's.
+      </p>
       <p>
         Upstream FHIR server URLs are never exposed to end users (URL rewriting is enforced by the proxy layer).
       </p>
@@ -214,9 +263,22 @@
 
       <h2 id="cookies">7. Cookies &amp; Analytics</h2>
       <p>
-        The public demo site uses only session cookies required for Flask operation. No advertising cookies,
-        third-party trackers, or behavioral analytics are used. Server-side access logs are the only analytics
-        collected and are not shared with any third party.
+        The public demo site uses only session cookies required for Flask operation. No advertising cookies
+        are used.
+      </p>
+      <p>
+        The public information pages (home, about, FAQ, wiki, skills, security, privacy and terms) load
+        Vercel Web Analytics, served from this domain by Vercel, which hosts the site. It counts page views.
+        With each one it records the page address, including any query string, the referring page, the
+        approximate location, and the device and browser type. It is not loaded on the dashboards, the
+        command center, or any connect, review or intake page. Server-side access logs are the only other
+        analytics collected.
+      </p>
+      <p>
+        How Vercel handles that data is Vercel's to state, and this site does not control it. Its
+        <a href="https://vercel.com/docs/analytics/privacy-policy" target="_blank" rel="noopener noreferrer">documentation</a> says
+        the service uses no third-party cookies, tells visitors apart by a hash made from the request, and
+        discards that hash after 24 hours.
       </p>
 
       <h2 id="your-rights">8. Your Rights and Controls</h2>

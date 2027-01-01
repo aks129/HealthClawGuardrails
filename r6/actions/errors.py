@@ -2,10 +2,15 @@
 API responses and tests both reference these constants (never string literals)."""
 
 PROVIDER_NOT_CONFIGURED = 'provider_not_configured'
-# A contact allowlist (`contact_not_allowlisted`) was reserved here and never
-# enforced; it is removed rather than left to read as a control (#216,
-# human-gate spec 6.2). It needs a store of contacts the person attested,
-# which does not exist.
+# A delegated call's number is not on the operator's DELEGATED_CALLS_NUMBERS.
+# Revived now that saved contacts exist (human-gate spec 6.2).
+CONTACT_NOT_ALLOWLISTED = 'contact_not_allowlisted'
+# A delegated call proposed outside the office's local calling window.
+OUTSIDE_CALLING_HOURS = 'outside_calling_hours'
+# The tenant is not on DELEGATED_CALLS_TENANTS (unset means none is).
+CALLS_NOT_ENABLED = 'calls_not_enabled'
+# Another delegated call for the tenant is still executing or unknown.
+CALL_IN_PROGRESS = 'call_in_progress'
 # Per-tenant, per-kind, per-UTC-day cap on calls and texts, checked at
 # confirm before any provider request (#216, human-gate spec 6.1).
 DAILY_CAP_REACHED = 'daily_cap_reached'
@@ -23,6 +28,8 @@ ALL = (
     PROVIDER_NOT_CONFIGURED, DAILY_CAP_REACHED,
     PAYLOAD_INVALID, PROVIDER_ERROR, EXTRACTION_AMBIGUOUS,
     EMERGENCY_INDICATED, STALE_SOURCE_DATA, APPROVED_PAYLOAD_MISMATCH,
+    CONTACT_NOT_ALLOWLISTED, OUTSIDE_CALLING_HOURS, CALLS_NOT_ENABLED,
+    CALL_IN_PROGRESS,
 )
 
 

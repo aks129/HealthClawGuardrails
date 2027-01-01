@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 #: (table, label) for the tenant-keyed tables purged by name, in delete order.
 #: The labels are the keys of the summary purge_tenant returns.
 _TENANT_TABLES = (
+    # What a delegated call said: the transcript and the provider's
+    # extracted fields.
+    ("call_records", "call_records"),
     ("proposed_actions", "proposed_actions"),
     ("agent_run_events", "agent_run_events"),
     ("agent_tool_calls", "agent_tool_calls"),

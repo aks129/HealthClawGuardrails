@@ -12,6 +12,7 @@ import pytest
 
 from r6.actions.playbooks import PlaybookError, load_all, load_playbook
 from r6.actions.playbooks.render import RenderError, render_call_script
+from tests.call_playbook_helpers import person_office_info
 
 NAME = 'Sunny'
 LEGAL = 'Sentinel Q Sample'
@@ -23,7 +24,8 @@ FACTS = {'preferred_name': NAME, 'legal_name': LEGAL, 'date_of_birth': DOB,
 
 
 def _office_info():
-    return load_all()['office-info']
+    # The person-identified path: see tests/call_playbook_helpers.py.
+    return person_office_info()
 
 
 def _render(playbook=None, **over):
@@ -60,7 +62,9 @@ def test_every_shipped_playbook_loads_and_office_info_is_one():
     books = load_all()
     assert 'office-info' in books
     book = books['office-info']
-    assert book.version == 1
+    # Version 2: office-info gained "identifies" (service identification).
+    assert book.version == 2
+    assert book.identifies == 'service'
     assert set(book.slots) == {'topic'}
     assert book.commitments == ()
 
@@ -113,6 +117,8 @@ _DELETE = object()
     (('slots', 'when', 'choices', 'later'), 'later'),     # no card text
     (('slots', 'when', 'choices', 'today', 'note'), 'x'),
     (('outcome', 'reached'), {'type': 'bool'}),           # engine-owned field
+    (('outcome', 'follow_up'), {'type': 'bool'}),         # engine-owned field
+    (('outcome', 'done_quote'), {'type': 'bool'}),        # a quote's name
     (('outcome', 'done', 'type'), 'string'),
     (('callee_kinds',), ['clinic', 'anyone']),
     (('callee_kinds',), []),
@@ -262,12 +268,13 @@ def test_any_name_and_label_the_stores_accept_renders():
 
 # --- the opening line: AI and recording notice first ------------------------
 
-def test_the_opening_line_discloses_ai_and_transcription_first():
+def test_the_opening_line_discloses_ai_and_recording_first():
     first = _render().first_message
     assert first.startswith(
-        'Hi, this is an AI assistant, and this call is being transcribed.')
+        'Hi, this is an AI assistant, and this call is being recorded and '
+        'transcribed.')
     assert first.index('AI assistant') < first.index(NAME)
-    assert first.index('transcribed') < first.index(NAME)
+    assert first.index('recorded and transcribed') < first.index(NAME)
     assert first.index(NAME) < first.index(LABEL)
     assert first.endswith('Am I speaking with %s?' % LABEL)
 

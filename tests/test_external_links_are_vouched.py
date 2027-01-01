@@ -49,6 +49,7 @@ VOUCHED = {
     "stitch.fastenhealth.com": "that vendor's service",
     "resources.anthropic.com": "vendor documentation",
     "resend.com": "the email provider we run on",
+    "vercel.com": "the host and page-view analytics we run on",
     "ngrok.com": "named in developer setup instructions",
     "agents-assemble.devpost.com": "a hackathon listing we entered",
 }

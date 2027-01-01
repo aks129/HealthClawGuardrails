@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 
 from careagents.healthclaw import HealthClawError
-from tests.test_beta_acceptance_rows import BASE, Chain, ba
+from tests.test_beta_acceptance_rows import BASE, Chain, ba, form_review
 from tests.test_careagents import _chat_app, cfg, svc  # noqa: F401
 import pytest
 
@@ -114,7 +114,7 @@ def test_after_approving_the_texted_link_opens_the_pdf(
     chain = Chain(cfg, svc, monkeypatch, allergy=True)
     action_id = chain.start_form()
     run = ba.Run(None)
-    page = ba.row_form_review(chain.s, BASE, chain.agent, action_id, run)
+    page = form_review(chain, action_id, run)
     ba.row_form_approve(chain.s, BASE, chain.agent, action_id, page, run,
                         fetch=chain.relay.get)
     assert run.steps[-1]["status"] == "PASS", run.steps[-1]

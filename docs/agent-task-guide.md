@@ -41,6 +41,7 @@ Breaking one fails CI, but more importantly it breaks the product's core claim.
   authorizes everything.
 - **Every FHIR resource access emits an AuditEvent**, and audit `detail` stays
   **PHI-free**. Never interpolate a caller-supplied value into audit detail.
+  See "What audit detail may carry" below.
 - Writes require a step-up token. **Clinical** writes additionally require
   out-of-band human confirmation. The mechanism is the action rail's separate
   approval endpoint, which consumes a single-use credential bound to the
@@ -58,6 +59,28 @@ Breaking one fails CI, but more importantly it breaks the product's core claim.
   query must be tenant-scoped.** Ids can collide across tenants.
 - CareAgents and SmartHealthConnect store **no PHI**.
 - Never print, log, or commit secrets or PHI. Demo/test data is synthetic only.
+
+### What audit detail may carry
+
+Audit detail carries **no value, band, symptom, code or reference. Counts are
+allowed.** It says what operation ran and how much it touched, never what it
+found about a person. In practice:
+
+- Allowed: a fixed operation name, a fixed outcome reason drawn from code
+  (`emergency_indicated`), a fixed state name from a code-owned set, and
+  counts (`readings=12`, `evaluated=5`).
+- Not allowed: a measurement (a blood pressure, a lab value), a triage band or
+  risk level, a matched symptom or red-flag phrase, a clinical code or
+  category, a per-patient yes/no result (whether one patient is controlled or
+  in a measure numerator), and a reference to the patient or one of their
+  records (`Patient/…`, `Observation/…`). The row's own `resource_id` field
+  is where the record it touched is named.
+
+A clinical finding stays out even when it is derived from code-owned data,
+such as a phrase from our own lexicon or a boolean we computed. Where the
+operation needs to record what it found, the finding belongs in the response
+or a tenant-scoped record, not the audit row. This section is the one place
+the rule is written down; other documents point here.
 
 ### The reflection rule (easy to get wrong)
 

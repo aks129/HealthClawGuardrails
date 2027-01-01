@@ -1804,6 +1804,9 @@ def test_outcome_response_is_the_shipped_shape_with_a_status(app):
 #: which is what this pin asks for.
 _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      'r6/smbp/trend_routes.py',
+                     # The triage band for a reading that is not stored
+                     # (#1345): the write grant /reading takes. A new module.
+                     'r6/smbp/classify_routes.py',
                      'r6/fasten/routes.py', 'r6/wearables/routes.py',
                      # slice 10: _tenant_or_none resolves through the kernel.
                      # r6/actions/review.py imports that helper rather than
@@ -1824,6 +1827,19 @@ _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      # Its gate is the internal secret, so it has no step-up
                      # site.
                      'r6/actions/facts.py',
+                     # The delegated-call builder: its write grant and open
+                     # tenant check go through the kernel. A new module.
+                     'r6/actions/calls.py',
+                     # The signed voice webhook: its refusals go through the
+                     # kernel's bounded refusal audit. A new module, written
+                     # against the kernel from the start.
+                     'r6/actions/call_routes.py',
+                     # The outcome read: require_grant and audit, from the
+                     # start.
+                     'r6/actions/call_outcome.py',
+                     # The transcript read: the same two, asking for the
+                     # approval credential.
+                     'r6/actions/call_transcript.py',
                      # slice 10a: the four FHIR resource handlers (create,
                      # read, update, search) read the tenant through the
                      # kernel. This is the god module's FIRST kernel import
@@ -1875,7 +1891,15 @@ _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      'r6/checkin.py',
                      # SHL PR 1: the ktc branch, the check-in's sibling,
                      # born on the kernel the same way.
-                     'r6/ktc.py'}
+                     'r6/ktc.py',
+                     # The provider-directory search route, born on the
+                     # kernel: tenant_from_request and require_grant.
+                     'r6/directory_routes.py',
+                     # The operator's caller settings: the bounded refusal
+                     # audit and the save's audit row, through the kernel.
+                     # Its gate is the internal secret; no tenant, no
+                     # step-up site.
+                     'r6/actions/caller_settings.py'}
 
 
 def test_no_request_handler_has_adopted_the_kernel():

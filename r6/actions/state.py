@@ -9,6 +9,21 @@ from r6.actions.events import ActionEvent
 class IllegalTransition(Exception):
     pass
 
+#: Kinds whose outcome is a third party's claim. A call that connected to
+#: anything said something to someone, so the person must read what: it
+#: ends needs_review, never completed.
+NEVER_COMPLETES = frozenset({'delegated-call'})
+
+
+def verdict_state(kind, status):
+    """The state a provider's verdict lands as. The confirm resolver, the
+    reaper and the voice webhook call this; transition_action raises for
+    any writer that does not."""
+    if status == 'completed' and kind in NEVER_COMPLETES:
+        return 'needs_review'
+    return status
+
+
 def transition_action(action_id, from_states, to_state, actor, detail=None,
                       extra_criteria=None, **fields):
     """Guarded transition. Flips action_id from any of from_states to to_state
@@ -42,6 +57,14 @@ def transition_action(action_id, from_states, to_state, actor, detail=None,
     for fs in from_states:
         if to_state not in _TRANSITIONS.get(fs, set()):
             raise IllegalTransition('%s -> %s not permitted' % (fs, to_state))
+    if to_state == 'completed':
+        # The backstop behind verdict_state: a writer that skipped it fails
+        # loud here instead of recording a call as done. It costs one
+        # SELECT of the kind, and only on the completed path.
+        kind = db.session.query(ProposedAction.kind).filter(
+            ProposedAction.id == action_id).scalar()
+        if kind in NEVER_COMPLETES:
+            raise IllegalTransition('%s never ends completed' % kind)
     updates = dict(fields)
     updates['status'] = to_state
     criteria = [

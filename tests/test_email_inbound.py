@@ -195,3 +195,53 @@ def test_unconfigured_secret_makes_no_resend_call(client, monkeypatch):
                     content_type="application/json")
     assert r.status_code == 503
     assert calls == {}
+
+
+def _event_to(to, received_for=None):
+    data = {"email_id": "em_123", "from": "someone@example.com",
+            "to": to, "subject": "Help please"}
+    if received_for is not None:
+        data["received_for"] = received_for
+    return json.dumps({"type": "email.received", "data": data}).encode()
+
+
+def test_other_domain_mail_is_not_forwarded(client, monkeypatch):
+    # Resend webhooks are account-wide: mail for another domain on the same
+    # account must not be fetched or forwarded as HealthClaw support mail.
+    monkeypatch.setenv("RESEND_INBOUND_WEBHOOK_SECRET", f"whsec_{SECRET_B64}")
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+    calls = _stub_resend(monkeypatch)
+
+    body = _event_to(["hello@example.org"], received_for=["hello@example.org"])
+    r = client.post("/email/inbound", data=body, headers=_sign(body),
+                    content_type="application/json")
+    assert r.status_code == 200
+    assert r.get_json()["status"] == "ignored"
+    assert calls == {}
+
+
+def test_lookalike_domain_is_not_forwarded(client, monkeypatch):
+    monkeypatch.setenv("RESEND_INBOUND_WEBHOOK_SECRET", f"whsec_{SECRET_B64}")
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+    calls = _stub_resend(monkeypatch)
+
+    body = _event_to(["support@healthclaw.io.example.org", "x@nothealthclaw.io"])
+    r = client.post("/email/inbound", data=body, headers=_sign(body),
+                    content_type="application/json")
+    assert r.status_code == 200
+    assert calls == {}
+
+
+def test_own_recipient_found_in_received_for_and_named_form(client, monkeypatch):
+    # Mail Bcc'd to us has our address only in received_for; display-name
+    # form "Name <addr>" must match too. The subject tag uses our address.
+    monkeypatch.setenv("RESEND_INBOUND_WEBHOOK_SECRET", f"whsec_{SECRET_B64}")
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+    calls = _stub_resend(monkeypatch, get_body={"subject": "Help please", "text": "x"})
+
+    body = _event_to(["someone-else@example.org"],
+                     received_for=["Privacy <privacy@HealthClaw.io>"])
+    r = client.post("/email/inbound", data=body, headers=_sign(body),
+                    content_type="application/json")
+    assert r.status_code == 200
+    assert calls["post_json"]["subject"].startswith("[Privacy <privacy@HealthClaw.io>]")

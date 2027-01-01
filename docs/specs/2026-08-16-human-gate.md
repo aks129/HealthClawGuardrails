@@ -164,7 +164,8 @@ not depend on the agent's word: who, when, via which channel. Our rail:
 `ActionConfirmation` (`r6/actions/confirmations.py`) plus an AuditEvent whose
 `detail` stays PHI-free.
 
-**H6 does not hold today, and the counter-example is a live route.**
+**H6 did not hold, and the counter-example was a live route.** See the
+updates below (#1104, #1116).
 `POST /r6/actions/<id>/review` (`r6/actions/review.py:377`) is gated by
 `X-Tenant-Id` plus `_require_step_up(tenant)` — `Scope.WRITE`, which is inside
 `C_agent`. It then calls
@@ -178,6 +179,21 @@ This is **not** an execution bypass — `/confirm` still requires a grant with
 (`r6/actions/routes.py:509`), unmintable without `INTERNAL_TOKEN_MINT_SECRET`.
 H3 and H4 hold. What fails is the evidentiary layer this set's claim rests on,
 which is the half a reviewer would otherwise take on trust.
+
+*Update (#1104):* closed for every kind but form-fill. That branch of the
+review POST no longer records a confirmation; the only one is minted at
+`/confirm`, under the approval credential. The form-fill branch still mints
+from the write token, because the reviewed answers arrive only on that
+request; closing it needs the approve surface to present the approval
+credential there (#1116).
+
+*Update (#1116, #1163):* the form-fill review POST now requires that
+credential, not the write token, so H6 holds for every kind once the approve
+surface sends it. The payload also carries a keyed digest of the reviewed
+QuestionnaireResponse as stored, so the approval covers the answers and not
+only their id. The form-fill executor renders nothing (`needs_review`) when
+the stored response no longer matches it, or when it is absent, as for an id
+planted at propose.
 
 ### 2.3 The in-band tells
 
@@ -228,7 +244,7 @@ Read from the code on `main` at `4cb3771`, not from the docs describing it.
 |---|---|---|---|
 | propose | `POST /r6/actions/propose` (`routes.py:318`) | write step-up (tenant header only until #1001) | 201, `proposed` |
 | commit | `POST /r6/actions/<id>/commit` (`routes.py:369`) | write step-up | **202, `awaiting_confirmation`** — nothing executes |
-| mint | `POST /r6/actions/<id>/approval-token` (`routes.py:630`) | `X-Internal-Secret` | 403 without it, for public tenants too |
+| mint | `POST /r6/actions/<id>/approval-token` (`routes.py:630`) | `X-Internal-Secret` | 403 without it, for public tenants too. Also mints for a delegated call that has ended, for the read of its transcript, with no approval window: today such a credential can approve nothing, because the state table lets no action return to `awaiting_confirmation`. A status write that skips the table would break that. `test_only_the_state_machine_writes_an_actions_status` is a tripwire for one, not a proof, so review any new writer of the status |
 | approve | `POST /r6/actions/<id>/confirm` (`routes.py:462`) | audience + operation + nonce | the only place an executor runs |
 
 Against §2.2 the engine side already satisfies H1, H3 and H4. **H6 it does
@@ -245,7 +261,8 @@ not** — see §2.2 — which makes five gaps, not four:
   immutable after commit — verified, not merely unpinned. See §9, R2 and #528.
 - **H6 is satisfiable by the agent.** `POST /r6/actions/<id>/review` mints a
   consent record on a write-scoped step-up token (§2.2). A record that the
-  agent can write is not independent of it.
+  agent can write is not independent of it. *Closed since, by #1104 and
+  #1116: see the updates in §2.2.*
 - **Decline is not representable.** `_TRANSITIONS` in
   `r6/actions/models.py` gives `awaiting_confirmation → {executing, expired}`.
   A human who reads the script and says no produces the same record as a
@@ -495,6 +512,13 @@ one; the mechanism is what this document fixes.
 
 ### 6.2 `CONTACT_NOT_ALLOWLISTED` — the prerequisite does not exist
 
+> **Status, later:** the store now exists. Saved contacts (#1128) are
+> written only with the internal secret, from the approval surface. The
+> code is back in `errors.py` and `errors.ALL`. The delegated-call builder
+> (`POST /r6/actions/calls/propose`, #1247) emits it at propose when a
+> contact's number is not on `DELEGATED_CALLS_NUMBERS`. The re-check at
+> confirm is not built yet. The text below is the original finding.
+
 The acceptance bar in spec v3 is "allowlisted referenced contact". Enforcing
 that requires a store of contacts **the account holder saved**, tenant-keyed,
 attested by a human on an authenticated surface. I checked: no such store
@@ -637,8 +661,11 @@ guard written narrower than its property:
    | `POST /<id>/commit` | 409 | none (already `awaiting_confirmation`) |
    | `POST /<id>/confirm` | 401 | none (audience/operation/nonce unmet) |
    | `POST /<id>/approval-token` | 403 | none (internal secret unmet) |
-   | `GET`/`POST /<id>/review` | 200 | **must be none** — see below |
+   | `GET`/`POST /<id>/review` | 200; `POST` for form-fill 401 | **must be none** — see below |
    | `POST /r6/actions/callback/<provider>` | 403 | none (webhook secret unmet) |
+   | `POST /r6/actions/voice-callback/<provider>` | 401 | none (provider signature unmet) |
+   | `GET /<id>/outcome` | 404 | none (no call record before execution) |
+   | `GET /<id>/transcript` | 401 | none (approval credential unmet) |
 
    Every route the enumeration finds gets a row; a route with no row fails the
    test. **`/review` is the row that matters**: it answers 200 on a
@@ -646,6 +673,10 @@ guard written narrower than its property:
    its state effect is currently non-empty and this row is red until #528 and
    the H6 gap close. A red row is the correct output — narrowing the
    enumeration to make it green is the failure mode.
+
+   *Update (#1104, #1116):* the review POST no longer mints a consent record
+   on a write-scoped step-up. For form-fill it answers 401 to that token; for
+   every other kind it answers 200 and records no approval.
 
    A blanket "assert the refusal" cannot be written against this route set:
    `propose` returns 201 by design. Instructed literally it yields a

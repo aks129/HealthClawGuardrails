@@ -1,0 +1,54 @@
+{
+  "event": "call_analyzed",
+  "call": {
+    "call_type": "phone_call",
+    "from_number": "+14125550100",
+    "to_number": "+14125550177",
+    "direction": "outbound",
+    "call_id": "call_fixture",
+    "agent_id": "agent_fixture",
+    "agent_version": 3,
+    "call_status": "ended",
+    "metadata": {
+      "action_id": "act-1",
+      "attempt_id": "attempt-1",
+      "tenant_id": "tenant-sample-1",
+      "llm_id": "llm_percall"
+    },
+    "start_timestamp": 1765900800000,
+    "end_timestamp": 1765900872000,
+    "duration_ms": 72000,
+    "disconnection_reason": "agent_hangup",
+    "transcript": "User: Northside Family Practice.\nAgent: Hi, this is an AI assistant...",
+    "transcript_object": [
+      {
+        "role": "user",
+        "content": "Northside Family Practice, how can I help?",
+        "words": []
+      },
+      {
+        "role": "agent",
+        "content": "Hi, this is an AI assistant calling on behalf of Sunny.",
+        "words": []
+      },
+      {
+        "role": "user",
+        "content": "Yes, this is the front desk. We open at nine.",
+        "words": []
+      }
+    ],
+    "call_analysis": {
+      "call_summary": "The office gave its hours.",
+      "in_voicemail": false,
+      "user_sentiment": "Neutral",
+      "call_successful": true,
+      "custom_analysis_data": {
+        "answer_given": true,
+        "answer_given_quote": "We open at nine.",
+        "reached": "human",
+        "reached_quote": "this is the front desk"
+      }
+    },
+    "data_storage_setting": "basic_attributes_only"
+  }
+}

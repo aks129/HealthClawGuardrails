@@ -2,8 +2,8 @@
 
 A contact is a destination, so who may write one decides who may choose
 where a call goes. Only the server-to-server secret writes; a tenant write
-token, which an agent holds, is refused before anything is stored or
-audited. The agent's read lists contacts without their numbers. Synthetic
+token, which an agent holds, is refused before anything is stored, and the
+refusal leaves one fixed audit row (#1131). The agent's read lists contacts without their numbers. Synthetic
 data only: 555-01xx numbers and made-up labels.
 
 MUTATIONS, each caught by the test named beside it:
@@ -84,7 +84,7 @@ def test_a_write_token_saves_nothing(client, app, method, path):
     saved = _save(client)
     path = path.replace('c_0000', saved['id'])
     with app.app_context():
-        audited = len(_audit_rows())
+        audited = {a.id for a in _audit_rows()}
     resp = getattr(client, method)(
         path, headers=_agent(),
         json=dict(BODY, label='Agent Chosen', phone_e164='+14125550199'))
@@ -92,10 +92,11 @@ def test_a_write_token_saves_nothing(client, app, method, path):
     with app.app_context():
         row = DelegationContact.query.one()
         assert (row.label, row.phone_e164) == (LABEL, NUMBER)
-        # No audit row for the refusal. A bounded refusal row is #1131,
-        # which moves this pin; an unbounded one would let any caller
-        # write rows for a tenant id it names.
-        assert len(_audit_rows()) == audited
+        # One row for the refusal, fixed wording, nothing the caller sent.
+        # Bounded per client: tests/actions/
+        # test_internal_secret_refusals_are_audited.py (#1131).
+        details = [a.detail for a in _audit_rows() if a.id not in audited]
+        assert details == ['contact write refused; reason=no-secret']
 
 
 def test_an_unset_secret_refuses_every_write(client, app, monkeypatch):
@@ -105,7 +106,8 @@ def test_an_unset_secret_refuses_every_write(client, app, monkeypatch):
     assert resp.status_code == 403
     with app.app_context():
         assert DelegationContact.query.count() == 0
-        assert _audit_rows() == []
+        assert [a.detail for a in _audit_rows()] == [
+            'contact write refused; reason=no-secret']
 
 
 def test_a_save_stores_the_contact_and_audits_it(client, app):
@@ -215,9 +217,20 @@ def test_the_agents_list_carries_no_number(client):
     assert NUMBER[2:] not in resp.get_data(as_text=True)
 
 
-def test_a_label_may_carry_a_store_number_but_not_a_phone_number(client):
+def test_a_label_may_carry_a_store_number(client):
     assert _save(client, label='Corner Pharmacy #10442')['label'] == (
         'Corner Pharmacy #10442')
+
+
+def test_a_number_spelled_out_in_a_label_is_not_screened(client):
+    # The limit of the digit rule, pinned so nothing claims more for it:
+    # the label is free text and the agent reads it as typed.
+    spelled = 'Call four one two five five five oh one four two'
+    saved = _save(client, label=spelled)
+    resp = client.get('/r6/actions/contacts', headers=_agent())
+    assert resp.get_json()['contacts'] == [
+        {'id': saved['id'], 'label': spelled, 'callee_kind': 'pharmacy',
+         'status': 'active'}]
 
 
 def test_the_form_read_returns_the_number(client):
@@ -278,6 +291,27 @@ def test_a_re_save_runs_the_same_rules(client, app):
 
 
 # --- audit and purge -------------------------------------------------------
+
+def test_an_agent_id_outside_the_id_rule_is_audited_as_a_hash(client, app):
+    # The list read passes X-Agent-Id to the audit row. The audit writer
+    # keeps one that fits the engine's id rule and hashes any other, so
+    # free text sent in the header does not land in the row.
+    _save(client)
+    with app.app_context():
+        before = len(_audit_rows())
+    resp = client.get('/r6/actions/contacts', headers=dict(
+        _agent(), **{'X-Agent-Id': LABEL + ' ' + NUMBER}))
+    assert resp.status_code == 200
+    with app.app_context():
+        rows = _audit_rows()
+        assert len(rows) == before + 1
+        reads = [row for row in rows if row.event_type == 'read']
+        assert len(reads) == 1
+        agent_id = reads[0].agent_id
+        assert agent_id
+        assert 'Sentinel' not in agent_id
+        assert '4125550142' not in agent_id
+
 
 def test_no_label_or_number_in_audit(client, app):
     saved = _save(client)

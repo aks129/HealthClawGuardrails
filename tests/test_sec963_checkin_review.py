@@ -124,13 +124,13 @@ def test_F5_a_display_nested_in_a_verbatim_patient_field_never_leaves(
 
 # --- held: attacks the PR refuses -------------------------------------------
 
-def test_a_cross_patient_id_in_another_tenant_exports_nothing(app, client):
+def test_a_cross_patient_id_in_another_tenant_is_refused(app, client):
     f.seed(app, f.patient('ci-pt-foreign'), tenant=f.OTHER_TENANT)
     f.seed(app, f.patient())
     resp = f.export(client, f.token(client, ['Patient']), ['Patient'],
                     patient_id='ci-pt-foreign')
-    assert resp.status_code == 200
-    assert f.resources(resp) == []
+    assert resp.status_code == 422
+    assert 'entry' not in resp.get_json()
 
 
 def test_a_sibling_subscriber_and_patient_payor_are_dropped(app, client):

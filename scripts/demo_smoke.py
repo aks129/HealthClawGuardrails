@@ -58,8 +58,8 @@ def main() -> int:
     version = r.json().get("version")
     _ok(f"health: {r.json().get('status')} (version {version})")
 
-    # 1. Mint the tenant-bound write credential used for commit/review. Human
-    #    approval gets a separate, action-bound token at step 7.
+    # 1. Mint the tenant-bound write credential used for propose/commit. The
+    #    person's review and approval each get an action-bound token below.
     r = s.post(f"{fhir}/internal/step-up-token", json={"tenant_id": tenant},
                headers={"X-Tenant-Id": tenant}, timeout=args.timeout)
     token = (r.json() or {}).get("token") if r.ok else None
@@ -90,12 +90,32 @@ def main() -> int:
         _fail(f"review page {r.status_code}")
     _ok("review page rendered")
 
+    # The person's credential, minted with the internal secret and bound to
+    # the action as it stands. The review takes one (#1116); confirm takes a
+    # second, because the review changes what the first is bound to.
+    if not args.mint_secret:
+        _fail("--mint-secret (or INTERNAL_TOKEN_MINT_SECRET) is required "
+              "for the person's review and approval steps")
+
+    def approval_headers():
+        r = s.post(
+            f"{actions}/{aid}/approval-token",
+            headers={"X-Tenant-Id": tenant,
+                     "X-Internal-Secret": args.mint_secret},
+            timeout=args.timeout)
+        approval_token = (r.json() or {}).get("token") if r.ok else None
+        if not approval_token:
+            _fail(f"approval token mint {r.status_code}: {r.text[:120]}")
+        return {"X-Tenant-Id": tenant, "X-Step-Up-Token": approval_token}
+
+    review_headers = approval_headers()
+
     # 5. THE SAFETY BEAT: a submit that attests nothing about allergies (no
     #    confirmed allergy, no explicit "no known allergies") must be rejected
     #    server-side. Silence is never consent; NKA is never inferred.
     over = {f"med-{i}": "yes" for i in range(10)}
     over.update({f"allergy-{i}": "remove" for i in range(10)})  # no nka key
-    r = s.post(f"{actions}/{aid}/review", json=over, headers=h,
+    r = s.post(f"{actions}/{aid}/review", json=over, headers=review_headers,
                timeout=args.timeout)
     if r.status_code != 422:
         _fail(f"allergy-attestation gate should reject with 422, got "
@@ -107,7 +127,7 @@ def main() -> int:
     honest.update({f"med-{i}": "yes" for i in range(10)})
     honest.update({f"allergy-{i}": "confirm" for i in range(10)})
     honest.update({f"condition-{i}": "confirm" for i in range(10)})
-    r = s.post(f"{actions}/{aid}/review", json=honest, headers=h,
+    r = s.post(f"{actions}/{aid}/review", json=honest, headers=review_headers,
                timeout=args.timeout)
     if r.status_code != 200:
         _fail(f"honest review submit {r.status_code}: {r.text[:160]}")
@@ -115,20 +135,7 @@ def main() -> int:
 
     # 7. Out-of-band confirm EXECUTES: reviewed answers → PDF →
     #    DocumentReference → signed link.
-    if not args.mint_secret:
-        _fail("--mint-secret (or INTERNAL_TOKEN_MINT_SECRET) is required "
-              "for the human approval step")
-    r = s.post(
-        f"{actions}/{aid}/approval-token",
-        headers={"X-Tenant-Id": tenant,
-                 "X-Internal-Secret": args.mint_secret},
-        timeout=args.timeout)
-    approval_token = (r.json() or {}).get("token") if r.ok else None
-    if not approval_token:
-        _fail(f"approval token mint {r.status_code}: {r.text[:120]}")
-    approval_headers = {"X-Tenant-Id": tenant,
-                        "X-Step-Up-Token": approval_token}
-    r = s.post(f"{actions}/{aid}/confirm", headers=approval_headers,
+    r = s.post(f"{actions}/{aid}/confirm", headers=approval_headers(),
                timeout=args.timeout)
     data = r.json() if r.ok else {}
     import json as _json

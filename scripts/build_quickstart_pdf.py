@@ -735,6 +735,10 @@ def build(out: Path) -> None:
         "./scripts/bot_commands_install.sh   # installs ~/.healthclaw/commands.py", sty))
 
     story.append(Paragraph("Connect Claude Desktop / Code via MCP", sty["h2"]))
+    story.append(Paragraph(
+        "Add this block to your own MCP config. The repository's "
+        "<font face='Courier'>.mcp.json</font> does not include it.",
+        sty["body"]))
     story.append(code_block(
         "{\n"
         '  "mcpServers": {\n'

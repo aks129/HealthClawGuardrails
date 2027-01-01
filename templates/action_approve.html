@@ -17,6 +17,9 @@
     <form id="review-form" method="post"
           action="/r6/actions/{{ action_id }}/review">
 
+      {% if call %}
+      {% include "_call_plan_card.html" %}
+      {% else %}
       <div class="card mb-4">
         <div class="card-header d-flex justify-content-between align-items-center">
           <span>{{ kind_label }}</span>
@@ -37,6 +40,7 @@
           </dl>
         </div>
       </div>
+      {% endif %}
 
       {% if fixes %}
       <div class="card mb-4">

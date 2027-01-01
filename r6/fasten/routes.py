@@ -31,13 +31,15 @@ from r6.fasten.enrollment import (
     enrollment_tenant,
     establish_enrollment,
 )
-from r6.fasten.models import FastenConnection, FastenJob, tenant_closed
+from r6.fasten.models import (FastenConnection, FastenJob, TenantClosure,
+                              tenant_closed)
 from r6.fasten.verify import verify_webhook
 from r6.fasten.ingester import stream_ingest
+from r6.fasten.catalog import organization_name
 from r6.read_auth import authorize_tenant_read
 from r6.stepup import (PATIENT_CONNECT_SUBJECT, READ_TOKEN_TTL_SECONDS,
                        generate_step_up_token)
-from r6.fasten.api import trigger_ehi_export
+from r6.fasten.api import fetch_connection_status, trigger_ehi_export
 
 logger = logging.getLogger(__name__)
 
@@ -133,9 +135,20 @@ def _handle_export_success(payload: dict) -> None:
         if (d.get('url') if isinstance(d, dict) else d)
     ]
 
-    if not task_id or not org_connection_id or not download_links:
-        logger.warning('Fasten export_success: missing required fields')
+    empty = not raw_links and _is_empty_export(payload)
+    if not task_id or not org_connection_id or not (download_links or empty):
+        logger.warning(
+            'Fasten export_success: missing or unusable required fields')
         return
+    if empty:
+        counts = _export_counts(payload)
+        if any(counts):
+            logger.warning('Fasten export_success: no links, but stats count '
+                           'records')
+            return
+        if not counts:
+            logger.warning('Fasten export_success: no links, and no count to '
+                           'check')
 
     conn = FastenConnection.query.filter_by(
         org_connection_id=org_connection_id
@@ -151,25 +164,26 @@ def _handle_export_success(payload: dict) -> None:
     # for this one connection (security review of #904, F2). Acknowledged
     # and dropped, so Fasten stops redelivering.
     if tenant_closed(conn.tenant_id) or conn.connection_status == 'revoked':
-        add_audit_event(
-            event_type='fasten_import_refused',
-            agent_id='fasten-connect',
-            tenant_id=conn.tenant_id,
-            outcome='failure',
-            # task_id is not type-checked yet here; only a string id
-            # reaches the audit row, never a payload object.
-            detail=('job=' + (task_id[:64] if isinstance(task_id, str)
-                              else '<invalid>') + ' connection revoked'),
-        )
-        db.session.commit()
+        _refuse_import(conn.tenant_id, task_id, 'connection revoked')
         return
 
-    # Idempotency with recovery: skip only a COMPLETED job. A job stranded in
-    # a non-terminal state (a redeploy/crash killed the daemon thread) or a
-    # failed one is reset and re-run — otherwise the records are stuck forever.
+    # Idempotency with recovery. An event with links skips a COMPLETED job,
+    # unless that job was an empty export ('[]'): then the links still run. A
+    # job stranded in a non-terminal state (a redeploy/crash killed the daemon
+    # thread) or a failed one is reset and re-run — otherwise the records are
+    # stuck forever. An empty event finishes only a pending job with no stored
+    # links (the boot reaper leaves those), and no other existing job.
     existing = FastenJob.query.filter_by(task_id=task_id).first()
+    if existing and _of_another_connection(existing, org_connection_id, conn):
+        _refuse_import(conn.tenant_id, task_id, 'other connection')
+        return
     if existing:
-        if existing.status == 'complete':
+        if empty and not (existing.status == 'pending'
+                          and not existing.download_links_json):
+            logger.info('Fasten: empty delivery for job %s in state %s — '
+                        'skipping', task_id, existing.status)
+            return
+        if existing.status == 'complete' and existing.download_links_json != '[]':
             logger.info('Fasten: job %s complete — skipping (idempotent)', task_id)
             return
         logger.info('Fasten: job %s in state %s — reprocessing',
@@ -202,6 +216,69 @@ def _handle_export_success(payload: dict) -> None:
     _launch_ingest(job.id, download_links, conn.tenant_id, task_id)
 
 
+def _of_another_connection(job, org_connection_id, conn) -> bool:
+    """True when an event's connection is not the one this job was made for.
+
+    The job is found by task_id alone. Acting on it anyway would import into
+    one tenant while finishing, or failing, another tenant's job (#1326).
+    `conn` is None when the event names no registered connection. An event
+    that names no connection at all has nothing to compare.
+    """
+    if conn is not None and job.tenant_id != conn.tenant_id:
+        return True
+    return bool(org_connection_id) \
+        and job.org_connection_id != org_connection_id
+
+
+def _refuse_import(tenant_id, task_id, reason) -> None:
+    """Record that an event was refused, and nothing else."""
+    add_audit_event(
+        event_type='fasten_import_refused',
+        agent_id='fasten-connect',
+        tenant_id=tenant_id,
+        outcome='failure',
+        # task_id may not be type-checked yet; only a string id reaches the
+        # audit row, never a payload object.
+        detail=('job=' + (task_id[:64] if isinstance(task_id, str)
+                          else '<invalid>') + f' {reason}'),
+    )
+    db.session.commit()
+
+
+def _is_empty_export(payload: dict) -> bool:
+    """True when a success event says plainly that it has no links.
+
+    False too when an id is not text, so such an event records nothing.
+
+    Without a job a client that polls job status waits forever, so an empty
+    export runs the ordinary ingest with no links and finishes with zero
+    records. `download_links` must be there, as [] or null: a missing or
+    unreadable field may be a changed payload.
+    """
+    return ('download_links' in payload
+            and payload['download_links'] in ([], None)
+            and all(isinstance(payload.get(k), str)
+                    for k in ('task_id', 'org_connection_id')))
+
+
+def _export_counts(payload: dict) -> list:
+    """The record counts in an event's `stats`; [] when none can be read.
+
+    Only a whole number of zero or more is a count. Anything else is skipped.
+
+    Both fields are in Fasten's documented example of the success event
+    (https://docs.connect.fastenhealth.com/webhooks/events, read 2026-12-25).
+    """
+    stats = payload.get('stats')
+    if not isinstance(stats, dict):
+        return []
+    by_type = stats.get('total_by_resource_type')
+    counts = [stats.get('total_resources'),
+              *(by_type.values() if isinstance(by_type, dict) else ())]
+    # type(), not isinstance: True is an int too.
+    return [c for c in counts if type(c) is int and c >= 0]
+
+
 def _launch_ingest(job_id, download_links, tenant_id, task_id):
     """Start the background ingest thread (webhook must return 200 quickly)."""
     app = current_app._get_current_object()
@@ -220,7 +297,8 @@ def retry_job(task_id):
 
     Recovery hatch for jobs stuck by a redeploy/crash mid-ingest, or failed
     ones. Tenant-scoped; refuses completed jobs (409) and jobs without stored
-    links (409, cannot recover without the signed URLs).
+    links (409, cannot recover without the signed URLs). A stranded empty
+    export ('[]') has no URLs to need, so it runs and finishes.
 
     A retry writes a full ingest into the tenant, so it needs what any other
     write needs: a step-up token bound to that tenant (#912). The grant is
@@ -302,10 +380,24 @@ def _handle_export_failed(payload: dict) -> None:
             # A concurrent delivery inserted it first: use that row.
             db.session.rollback()
             job = FastenJob.query.filter_by(task_id=task_id).first()
+    if job and _of_another_connection(job, org_connection_id, conn):
+        _refuse_import(tenant_id, task_id, 'other connection')
+        return
     if job:
-        job.status = 'failed'
-        job.failure_reason = failure_reason
-        job.completed_at = datetime.now(timezone.utc)
+        # The event may name no connection, or one whose row is gone; the
+        # job still knows whose it is.
+        tenant_id = job.tenant_id
+        # In the UPDATE, not on the loaded row: the ingest thread may finish
+        # the job after it was read above (#1349).
+        failed = db.session.execute(
+            db.update(FastenJob)
+            .where(FastenJob.id == job.id, FastenJob.status != 'complete')
+            .values(status='failed', failure_reason=failure_reason,
+                    completed_at=datetime.now(timezone.utc))
+            .execution_options(synchronize_session=False)).rowcount
+        if not failed:
+            _refuse_import(tenant_id, task_id, 'already complete')
+            return
 
     add_audit_event(
         event_type='fasten_import_failed',
@@ -332,6 +424,63 @@ def _handle_revoked(payload: dict) -> None:
             outcome='success',
         )
         db.session.commit()
+
+
+def _reauthorize(conn: FastenConnection, payload: dict) -> bool:
+    """Open a revoked connection again after a new portal sign-in, or refuse.
+
+    Do not set 'revoked' back to 'authorized' anywhere else: it would skip
+    these checks (tests/test_fasten_reconnect.py holds the browser route to
+    that). The caller has checked the webhook signature and that the tenant is
+    open. A revoked row in an open tenant was revoked by Fasten: when the
+    account holder disconnects, revoke_tenant closes the tenant in the same
+    transaction.
+
+    The event alone does not prove the sign-in came after the revocation.
+    Fasten retries a delivery for about 24 hours, signs each attempt afresh,
+    and its `date` is the time of the attempt, not of the event
+    (https://docs.connect.fastenhealth.com/webhooks/introduction, read
+    2026-12-26). So the order comes from Fasten's own record of the
+    connection as it is now; no clear answer leaves it revoked.
+
+    On Postgres a disconnect still uncommitted when the UPDATE runs is not
+    seen, so the row can end up authorized in a closed tenant. No records
+    can arrive that way: every import path asks tenant_closed first.
+    """
+    refused = None
+    if payload.get('external_id') != conn.tenant_id:
+        refused = 'external_id is not this tenant'
+    elif (status := fetch_connection_status(conn.org_connection_id)) is None:
+        # Missing keys, a failed call, or an answer that says nothing about
+        # this connection. Not recorded as Fasten's decision.
+        refused = 'no usable answer from Fasten'
+    elif status != 'authorized':
+        refused = 'not authorized at Fasten'
+    else:
+        # The conditions are in the UPDATE, not on the loaded row: the
+        # account holder may disconnect while Fasten is being asked.
+        reopened = db.session.execute(
+            db.update(FastenConnection)
+            .where(FastenConnection.org_connection_id
+                   == conn.org_connection_id,
+                   FastenConnection.connection_status == 'revoked',
+                   ~db.exists().where(
+                       TenantClosure.tenant_id == FastenConnection.tenant_id))
+            .values(connection_status='authorized')
+            .execution_options(synchronize_session=False)).rowcount
+        if not reopened:
+            refused = 'changed meanwhile'
+    add_audit_event(
+        event_type=('fasten_import_refused' if refused
+                    else 'fasten_connection_reauthorized'),
+        agent_id='fasten-connect',
+        tenant_id=conn.tenant_id,
+        outcome='failure' if refused else 'success',
+        detail=(f'reconnect refused: {refused}' if refused
+                else 'reopened: Fasten reports the connection authorized'),
+    )
+    db.session.commit()
+    return refused is None
 
 
 def _handle_connection_success(payload: dict) -> None:
@@ -365,6 +514,10 @@ def _handle_connection_success(payload: dict) -> None:
             detail='connection_success after disconnect',
         )
         db.session.commit()
+        return
+
+    if existing and existing.connection_status == 'revoked' \
+            and not _reauthorize(existing, payload):
         return
 
     if existing:
@@ -464,6 +617,8 @@ def list_connections():
             'org_connection_id': c.org_connection_id,
             'connection_status': c.connection_status,
             'platform_type': c.platform_type,
+            # Public catalog name, or null when not known (yet).
+            'organization_name': organization_name(c),
             'tefca_mode': c.tefca_directory_id is not None,
             'connected_at': c.connected_at.isoformat() if c.connected_at else None,
             'last_export_at': c.last_export_at.isoformat() if c.last_export_at else None,

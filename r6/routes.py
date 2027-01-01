@@ -31,14 +31,16 @@ from werkzeug.http import (
 )
 from models import db
 from r6 import checkin as _checkin, ktc as _ktc
-from r6 import constant_time
-from r6.models import R6Resource, ContextEnvelope, ContextItem, AuditEventRecord
+from r6 import constant_time, record_lock
+from r6.models import (R6Resource, ContextEnvelope, ContextItem,
+                       AuditEventRecord, RecordLocked)
 from r6.validator import R6Validator
 from r6.audit import add_audit_event, record_audit_event
 from r6.log_safety import loggable_id, payload_shape, vendor_request_id
 from r6.discovery_paths import (_is_exempt_discovery_path,
                                 refuse_resource_rule_on_exempt_path)
 from r6.resource_ids import refuse_malformed_resource_id
+from r6.safe_read import patient_named
 from r6.search_fidelity import (_SEARCH_PARAMETER_SPECS, _SUPPORTED_PARAMS_TEXT,
                                 _SUPPORTED_SEARCH_PARAMS, classify_search_args,
                                 error_fidelity_outcome, lenient_search_warnings,
@@ -48,9 +50,11 @@ from r6.search_fidelity import (_SEARCH_PARAMETER_SPECS, _SUPPORTED_PARAMS_TEXT,
 from r6.redaction import apply_patient_controlled_redaction
 from r6.redaction import apply_redaction, unit_is_shaped
 from r6.access import (Scope, Tenant, TenantRejected, TenantSource,
-                       require_grant, require_open_tenant, tenant_from_request)
+                       patient_identity, require_grant, require_open_tenant,
+                       tenant_from_request)
 from r6.stepup import generate_step_up_token
 from r6.oauth import register_oauth_routes
+from r6.reused_patient_id import ReusedPatientId, refuse_import
 from r6.read_auth import (
     authenticate_tenant_read,
     read_auth_enabled as _read_auth_enabled,
@@ -618,7 +622,9 @@ def update_resource(resource_type, resource_id):
                                       'Resource has been modified (ETag mismatch)'), 409
 
     resource_json = json.dumps(body, separators=(',', ':'), sort_keys=True)
-    resource.update_resource(resource_json)
+    refused = record_lock.update(resource, resource_json)  # #1171
+    if refused:
+        return refused
 
     try:
         add_audit_event('update', resource_type, resource_id,
@@ -796,7 +802,7 @@ def search_resources(resource_type):
         result = {
             'resourceType': 'Bundle',
             'type': 'searchset',
-            'total': upstream_total(bundle.get('total'), len(entries)),
+            'total': upstream_total(bundle, entries, resource_type),
             'link': [{'relation': 'self', 'url': self_link}],
             'entry': entries + warning_entries,
             '_source': 'upstream',
@@ -874,18 +880,28 @@ def search_resources(resource_type):
     # --- code filter (matches code.coding[].code in JSON) ---
     code_param = request.args.get('code')
     if code_param:
-        # Match "code":"<value>" inside the JSON — works for coding arrays
+        # Match "code":"<value>" inside the JSON — works for coding arrays.
+        # Both forms: the write routes store compact JSON, the seed stores
+        # json.dumps' default `"code": "<value>"`.
         query = query.filter(
-            R6Resource.resource_json.contains(
-                f'"code":"{code_param}"', autoescape=True)
+            db.or_(
+                R6Resource.resource_json.contains(
+                    f'"code":"{code_param}"', autoescape=True),
+                R6Resource.resource_json.contains(
+                    f'"code": "{code_param}"', autoescape=True),
+            )
         )
 
-    # --- status filter (matches "status":"<value>" in JSON) ---
+    # --- status filter (matches "status":"<value>" in JSON, either form) ---
     status_param = request.args.get('status')
     if status_param:
         query = query.filter(
-            R6Resource.resource_json.contains(
-                f'"status":"{status_param}"', autoescape=True)
+            db.or_(
+                R6Resource.resource_json.contains(
+                    f'"status":"{status_param}"', autoescape=True),
+                R6Resource.resource_json.contains(
+                    f'"status": "{status_param}"', autoescape=True),
+            )
         )
 
     # --- _lastUpdated filter (ge/le prefix on DB column) ---
@@ -1090,8 +1106,17 @@ def ingest_context():
                                    if types_summary else '')))
         db.session.commit()
         return jsonify(result), 201
+    except RecordLocked as e:
+        # Audited like the PUT refusal; nothing of the bundle is kept.
+        db.session.rollback()
+        record_lock.audit_refusal(tenant_id, e.resource_type, e.resource_id)
+        return _operation_outcome('error', 'invalid', str(e)), 400
     except ValueError as e:
         return _operation_outcome('error', 'invalid', str(e)), 400
+    except ReusedPatientId:
+        refused = refuse_import(tenant_id, 'create', resource_type='Bundle',
+                                agent_id=request.headers.get('X-Agent-Id'))
+        return _operation_outcome('error', 'conflict', refused['message']), 409
     except Exception as exc:
         db.session.rollback()
         logger.error('Failed to ingest bundle: %s', type(exc).__name__)
@@ -2113,7 +2138,8 @@ def seed_tenant():
 
     Body (all optional):
         tenant_id: str  — defaults to 'desktop-demo'
-        bundle: dict    — custom FHIR Bundle; if omitted, uses built-in sample
+        bundle: dict    — custom FHIR Bundle; if omitted, uses built-in sample.
+            409 `patient_id_in_use`: its Patient id is someone else's here.
     """
     from r6.seed import seed_demo_data
 
@@ -2139,7 +2165,11 @@ def seed_tenant():
     else:
         resources = None  # use built-in defaults
 
-    count = seed_demo_data(tenant_id, resources=resources)
+    try:
+        count = seed_demo_data(tenant_id, resources=resources)
+    except ReusedPatientId:  # only a caller's bundle, before any of it lands
+        return jsonify(refuse_import(tenant_id, 'create', 'seed',
+                                     resource_type='Bundle')), 409
 
     token = None
     try:
@@ -2250,11 +2280,11 @@ def ingest_bundle():
       - wrong content-type (415), malformed JSON (400)
       - body larger than INGEST_BUNDLE_MAX_BYTES via streaming cap (413)
       - not a FHIR Bundle, or entry count over INGEST_BUNDLE_MAX_ENTRIES (400)
-      - legacy `tenant_id` in body (400)
+      - legacy `tenant_id` in body (400); closed tenant, `patient_id_in_use` (409)
 
-    Per-entry failures are ATOMIC per-entry via SAVEPOINT: a failure rolls
-    back only that row, so a mid-Bundle DB exception can never delete
-    earlier successes while still counting them as ingested. Every failure
+    Per-entry failures are ATOMIC via SAVEPOINT: a failure rolls back only that
+    row (`patient_id_in_use` alone drops them all), so a DB exception can never
+    delete earlier successes still counted as ingested. Every failure
     is surfaced in `errors[]` with a stable code; exception text is NEVER
     returned to the caller (SQL/driver messages can carry PHI). Instead a
     correlation id is logged server-side and returned as an opaque handle.
@@ -2364,6 +2394,14 @@ def ingest_bundle():
                     agent_id='direct-upload',
                     detail='Ingested via patient direct upload',
                     allowed_types=_INGEST_BUNDLE_ALLOWED_TYPES, source='upload')
+        except ReusedPatientId:
+            # The one entry that refuses the whole upload (#1321): the other
+            # entries may be this second person's records.
+            body = refuse_import(
+                tenant_id, 'ingest_bundle', 'direct-upload',
+                f'entries={len(entries_raw)} correlation={correlation_id}')
+            record_lock.keep_refusals(tenant_id, 'direct-upload', entries_raw, errors)
+            return jsonify(body), 409
         except Exception as exc:  # noqa: BLE001
             # NEVER return `str(exc)` — SQL driver messages can echo
             # statements and parameters that carry PHI. Log ONLY the
@@ -2395,6 +2433,11 @@ def ingest_bundle():
                            'code': 'invalid_resource_id',
                            'message': 'entry.resource.id is not a valid '
                                       'FHIR id and was refused'})
+        elif result == 'locked':
+            skipped += 1
+            errors.append({'index': idx, 'resourceType': rtype,
+                           'code': 'locked_record',
+                           'message': record_lock.LOCKED_RECORD_MESSAGE})
         else:
             skipped += 1
             errors.append({'index': idx, 'resourceType': rtype,
@@ -3257,11 +3300,14 @@ def mcp_app_wearables():
 # --- $share-bundle Export (SMART Health Link feed) ---
 
 def _intake_strip(original):
-    """Intake: Patient name/birthDate/address/telecom verbatim; all else
-    apply_redaction (strip, then relabel by code); no SSN or free text (#282)."""
+    """Intake: Patient name/birthDate/address/telecom rebuilt element by
+    element (patient_identity, #964); all else apply_redaction (strip, then
+    relabel by code); no SSN or free text (#282)."""
     res = apply_redaction(original)
     if original.get('resourceType') == 'Patient':
-        res.update({k: original[k] for k in ('name', 'birthDate', 'address', 'telecom') if k in original})
+        for k in ('name', 'birthDate', 'address', 'telecom'):
+            res.pop(k, None)
+        res.update(patient_identity(original))
     for key in ('note', 'text', 'conclusion'):
         res.pop(key, None)
     _SSN_SYSTEMS = ('http://hl7.org/fhir/sid/us-ssn', 'urn:oid:2.16.840.1.113883.4.1')
@@ -3280,7 +3326,8 @@ def share_bundle():
 
     Profiles:
         intake (default) — identified; Patient name/birthDate/address/telecom
-                           verbatim, everything else apply_redaction (upstream
+                           from allow-listed sub-elements (no nested text,
+                           display or extension, #964), everything else apply_redaction (upstream
                            display/text stripped, relabelled by code); SSN-class
                            identifiers, text, note and conclusion removed;
                            meta.tag stamped intake-identified (#282).
@@ -3293,9 +3340,16 @@ def share_bundle():
                           (birthDate is preserved, which Safe Harbor strips).
 
     Body (all optional JSON):
-        patient_id      — if given, restrict to resources whose subject/patient/
-                          beneficiary reference resolves to this patient id, plus
-                          the Patient resource itself.
+        patient_id      — whose records to share: a live Patient's id. May be
+                          left out when the account holds exactly one. The
+                          bundle is that Patient and the records that name
+                          them, and nobody else, as subject, patient or
+                          beneficiary. A record we cannot give to any live
+                          patient is left out: the audit entry has the count,
+                          and the Bundle a `may-be-incomplete` tag. No tag is
+                          not proof of a complete record. No such live
+                          Patient, several and none named, or not text: 400
+                          (#1312).
         resource_types  — list of FHIR resource types to include; defaults to
                           the SHL intake set.
 
@@ -3323,7 +3377,7 @@ def share_bundle():
                   absent_status=401, rejected_status=401)
 
     body = request.get_json(silent=True) or {}
-    patient_id = body.get('patient_id') or None
+    patient_id = body.get('patient_id')
     requested_types = body.get('resource_types')
     profile = body.get('profile', 'intake')
 
@@ -3350,38 +3404,55 @@ def share_bundle():
             ), 400
         resource_types = list(requested_types)
 
-    # Query resources for this tenant
-    query = R6Resource.query.filter(
-        R6Resource.tenant_id == tenant_id,
-        R6Resource.is_deleted == False,  # noqa: E712
-        R6Resource.resource_type.in_(resource_types),
-    )
+    # Whose share is this? Always one live Patient's (#1312). Asked of the
+    # whole account, not of the types requested: two people's Conditions mix
+    # just as well without a Patient. After the grant, so only a token holder
+    # learns who is or is not here.
+    def refused(code, reason, diagnostics):
+        add_audit_event(
+            'read', resource_type='Bundle', resource_id='share-bundle',
+            agent_id=request.headers.get('X-Agent-Id'), tenant_id=tenant_id,
+            outcome='failure',
+            detail=f'share-bundle export (profile={profile}) refused: {reason}')
+        db.session.commit()
+        return _operation_outcome('error', code, diagnostics), 400
 
-    all_rows = query.all()
+    if patient_id is not None and not isinstance(patient_id, str):
+        return refused('value', 'patient_id is not text',
+                       'patient_id must be text. Nothing was shared.')
+    # Compared here, not in SQL: a NUL or a lone surrogate in the caller's
+    # text would be a database error, not a miss.
+    live = [pid for (pid,) in R6Resource.query.filter_by(
+        resource_type='Patient', tenant_id=tenant_id, is_deleted=False
+    ).with_entities(R6Resource.id)]
+    people = [pid for pid in live if not patient_id or pid == patient_id]
+    if len(people) > 1:
+        return refused(
+            'multiple-matches',
+            'more than one patient record and no patient_id',
+            'This account holds more than one patient record, so nothing was '
+            'shared. Name the patient with patient_id.')
+    if not people:
+        return refused(
+            'not-found', 'no such patient record',
+            ('No live patient record matches patient_id' if patient_id else
+             'There is no patient record to share') + ', so nothing was shared.')
+    [patient_id] = people
 
-    # Apply patient filter when patient_id is supplied
-    if patient_id:
-        filtered = []
-        for row in all_rows:
-            if row.resource_type == 'Patient':
-                # Include the Patient resource whose stored id matches
-                data = json.loads(row.resource_json)
-                if data.get('id') == patient_id or row.id == patient_id:
-                    filtered.append(row)
-            else:
-                data = json.loads(row.resource_json)
-                subject = data.get('subject', {}) or {}
-                patient_ref = data.get('patient', {}) or {}
-                beneficiary_ref = data.get('beneficiary', {}) or {}
-                ref = (
-                    subject.get('reference')
-                    or patient_ref.get('reference')
-                    or beneficiary_ref.get('reference')
-                    or ''
-                )
-                if ref == f'Patient/{patient_id}':
-                    filtered.append(row)
-        all_rows = filtered
+    # That Patient, and the records naming them and nobody else. One naming no
+    # patient stays out: a deleted person's leftovers look the same. `left_out`
+    # counts what no live patient can be given; another live one's is not in it.
+    all_rows, left_out = [], 0
+    for row in R6Resource.query.filter(
+            R6Resource.tenant_id == tenant_id,
+            R6Resource.is_deleted == False,  # noqa: E712
+            R6Resource.resource_type.in_(resource_types)).all():
+        whose = (row.id if row.resource_type == 'Patient'
+                 else patient_named(json.loads(row.resource_json)))
+        if whose == patient_id:
+            all_rows.append(row)
+        elif whose not in live:
+            left_out += 1
 
     # Apply profile-appropriate handling to every resource
     entries = []
@@ -3389,14 +3460,7 @@ def share_bundle():
     for row in all_rows:
         fhir_json = row.to_fhir_json()
         if profile == 'deidentified':
-            # Determine the patient_id to pass to redaction; for Patient resources
-            # the resource itself is the patient.
-            redact_pid = (
-                (patient_id or fhir_json.get('id'))
-                if row.resource_type == 'Patient'
-                else (patient_id or '')
-            )
-            resource = apply_patient_controlled_redaction(fhir_json, redact_pid)
+            resource = apply_patient_controlled_redaction(fhir_json, patient_id)
         else:
             # intake profile: identity fields kept, the rest redacted, then
             # stamp meta.tag so receivers know this is an identified share.
@@ -3412,18 +3476,21 @@ def share_bundle():
         entries.append({'resource': resource})
         type_set.add(row.resource_type)
 
-    # Detect multi-patient tenant when no patient_id filter was applied
-    patient_rows = [r for r in all_rows if r.resource_type == 'Patient']
-    multi_patient_note = ''
-    if not patient_id and len(patient_rows) > 1:
-        multi_patient_note = ' [multi-patient tenant, no patient filter]'
-
     bundle = {
         'resourceType': 'Bundle',
         'type': 'collection',
         'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z',
         'entry': entries,
     }
+    if left_out:
+        # On the Bundle, so it reaches whoever opens it, and with no number.
+        bundle['meta'] = {'tag': [{
+            'system': 'https://healthclaw.io/share-completeness',
+            'code': 'may-be-incomplete',
+            'display': 'Some records were left out because they could not be '
+                       "shown to be this patient's. This may not be a "
+                       'complete record.',
+        }]}
 
     add_audit_event(
         'read',
@@ -3432,7 +3499,8 @@ def share_bundle():
         tenant_id=tenant_id,
         detail=(
             f'share-bundle export (profile={profile}): {len(entries)} resources '
-            f'across {len(type_set)} type(s){multi_patient_note}'
+            f'across {len(type_set)} type(s); left_out={left_out}; '
+            f'other_patients={len(live) - 1}'
         ),
     )
     db.session.commit()

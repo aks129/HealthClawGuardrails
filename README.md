@@ -296,15 +296,15 @@ Tool names use underscores (not dots) for Claude Desktop / MCP client compatibil
 | `fhir_stats` | Observation statistics (count/min/max/mean) |
 | `fhir_lastn` | Most recent N observations per code |
 | `fhir_interpret_labs` | Lab reference-range interpretation (`$interpret`) — decision support, not diagnosis |
-| `care_gaps` | Preventive-care gaps (`$care-gaps`) — screenings/immunizations that may be due, from the patient's own records |
+| `care_gaps` | Preventive-care gaps (`$care-gaps`) — what the guideline recommends for each screening or vaccine, with its citation where one is on file, and whether the connected records hold a matching entry in time. Decision support, not a diagnosis or directive |
 | `guardrail_conformance` | Run the guardrail conformance self-test — graded A–F scorecard across all seven properties |
 | `fhir_permission_evaluate` | R6 Permission access control evaluation |
 | `fhir_subscription_topics` | List available SubscriptionTopics |
 | `questionnaire_populate` | SDC `$populate` — pre-fill a Questionnaire for a subject |
 | `curatr_evaluate` | Evaluate a FHIR resource for data quality issues |
 | `action_status` | Poll a real-world action (call/SMS) |
-| `search` | ChatGPT-connector-compatible search — thin wrapper over `fhir_search`, returns compact `{id, title, url}` results |
-| `fetch` | ChatGPT-connector-compatible fetch by `ResourceType/id` — thin wrapper over `fhir_read`, returns `{id, title, text, url, metadata}` |
+| `search` | Search by FHIR search string over the same endpoint as `fhir_search`; returns `{id, title}` per match plus `url` on the token path (the signed-in path omits `url`). Redacted and audited by the engine |
+| `fetch` | Fetch one record by `ResourceType/id` over the same endpoint as `fhir_read`; returns `{id, title, text, metadata}` plus `url` on the token path (the signed-in path omits `url`). Redacted and audited by the engine |
 
 **Write tools** (require step-up token):
 
@@ -581,6 +581,19 @@ Coverage, ServiceRequest, Specimen, FamilyMemberHistory
 | `SQLALCHEMY_DATABASE_URI` | Production | `sqlite:///mcp_server.db` | Database connection |
 | `SESSION_SECRET` | No | (dev key) | Flask session secret |
 | `READ_AUTH_ENABLED` | Production | `false` | Require tenant-bound credentials on protected reads |
+| `DELEGATED_CALLS_TENANTS` | No | — | Comma-separated tenants allowed to stage a delegated call (`POST /r6/actions/calls/propose`). Unset means none: the route answers 503 `calls_not_enabled`. A call sends the tenant id to the voice provider. A tenant id may be readable and may identify a person, so list only tenants with generated ids; nothing checks this |
+| `DELEGATED_CALLS_NUMBERS` | No | — | Comma-separated E.164 numbers a delegated call may go to. When set, a saved contact must also be on it (422 `contact_not_allowlisted`). Unset adds no number check beyond the saved-contact rules |
+| `DELEGATED_CALLS_HOURS` | No | `09:00-17:00` | Calling window, Monday to Saturday in the office's time zone, checked at propose and again at confirm (422 `outside_calling_hours`). A window outside 08:00-21:00 or unreadable falls back to the default |
+| `DELEGATED_CALLS_ANYTIME_NUMBERS` | No | — | Comma-separated E.164 numbers a delegated call may go to at any hour and on any day, such as a practice line or an office whose phone menu always answers. Each must also be on `DELEGATED_CALLS_NUMBERS`, or the window applies |
+| `DELEGATED_CALLS_DAILY_CAP` | No | `3` | Delegated calls per tenant per UTC day, checked at confirm (429 `daily_cap_reached`). Only calls that reached the provider count: an approval refused before dialling spends nothing. 0 refuses every call |
+| `DELEGATED_CALLS_CONTACT_DAILY_CAP` | No | `2` | Delegated calls to one saved contact per UTC day, checked at confirm (429 `daily_cap_reached`). Counted the same way: only calls that reached the provider |
+| `DELEGATED_CALLS_SERVICE_NAME` | For simple-question calls | — | The service a call names when its playbook has `"identifies": "service"` (office-info does): "I'm calling from {service} with a quick question." Such a call names no one and gives none of the person's details. Held to the saved-contact label rule and the red-flag screen. Unset, invalid or flagged, propose answers 503 `calls_not_enabled` (audited as `service_identity_unset` in each case) |
+| `DELEGATED_CALLS_SERVICE_CALLBACK` | For simple-question calls | — | E.164 number the same calls give as the number to call back, usually the provider's calling line. It must answer: give the line an inbound message (see `docs/runbooks/retell-voice-agent.md`). Unset or invalid, propose answers 503 |
+| `VOICE_PROVIDER` | No | — | Voice provider for delegated calls: `retell`. Unset means no call can be placed. Setup, and the checks to pass first: [docs/runbooks/retell-voice-agent.md](docs/runbooks/retell-voice-agent.md) |
+| `RETELL_API_KEY` | With `retell` | — | Retell API key that carries the webhook badge. It also verifies Retell's webhooks, so a leak allows forged call reports as well as full use of the Retell API |
+| `RETELL_AGENT_ID` | With `retell` | — | The Retell agent set up in the runbook |
+| `RETELL_FROM_NUMBER` | With `retell` | — | The number calls come from, E.164 |
+| `DIRECTORY_SEARCH_ENABLED` | No | `false` | Answer `GET /r6/directory/search` (public provider-directory lookups). Off, the route is a 404. Leave off until lookups are limited per tenant |
 | `PUBLIC_TENANTS` | Production | — | Explicit comma-separated synthetic/demo tenant allowlist |
 | `REDIS_URL` | Production | — | Shared nonce, OAuth, rate-limit, and worker state |
 | `MCP_AUTH_TOKEN` | HTTP MCP | — | Bearer credential required by MCP HTTP transports |
@@ -653,7 +666,7 @@ python scripts/import_healthex.py \
 
 ### 3. Connect Claude Code via MCP
 
-`.mcp.json` in this repo auto-configures Claude Code when you open the project.
+Add this block to your own MCP config; this repository's `.mcp.json` does not include it.
 Update `X-Tenant-ID` to match your `--tenant-id`:
 
 ```json

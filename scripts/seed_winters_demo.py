@@ -69,9 +69,7 @@ def main():
     ok = 0
     failed = 0
     for p in data["patients"]:
-        er = requests.post(f"{args.base_url}/r6/smbp/enroll",
-                           headers={"X-Tenant-Id": args.tenant_id,
-                                    "Content-Type": "application/json"},
+        er = requests.post(f"{args.base_url}/r6/smbp/enroll", headers=headers,
                            data=json.dumps({"patient_ref": p["patient_ref"],
                                             "language": p["language"]}))
         if not er.ok:

@@ -87,11 +87,26 @@ Flask/DB), report builders, and a `register_*_routes` function wired in
 - `validate_step_up_token` returns `(bool, str)` — **destructure both**; never
   truthiness-test the tuple.
 - Every FHIR resource access emits an AuditEvent; audit `detail` is PHI-free.
+  What detail may carry is written once, in `docs/agent-task-guide.md` §2
+  ("What audit detail may carry").
 - Writes require a step-up token; **clinical** writes additionally require a
   human. The one mechanism that provides that is the **action rail**
   (`r6/actions/`): `commit` only submits the action, and a separate approval
   endpoint consumes a single-use credential bound to that action. Calls,
   texts and forms all go through it.
+- A written exception to step-up: a write of person-attested configuration
+  (saved contacts, attested facts) may take the internal secret alone, under
+  the five conditions in `.github/REVIEW_STANDARDS.md` standard 4. It waives
+  step-up only, and it is not a human gate.
+- A second written exception, for signed provider webhooks: a provider's
+  signed report on an action may move it to `needs_review` or `failed`
+  without step-up or `X-Tenant-Id`, taking the tenant from the stored
+  action, under the five conditions in standard 4 (and standard 6's note).
+- A third written exception, for the operator's caller settings: a save of
+  the deployment-wide greeting and voicemail may take the internal secret
+  alone, without step-up or a tenant, under the five conditions in
+  `.github/REVIEW_STANDARDS.md` standard 4 (and standard 6's note). The
+  disclosure and the voicemail prefix are not settings.
 - **`X-Human-Confirmed` is not a human gate.** Direct clinical FHIR writes
   answer HTTP 428 until the header is present, but the caller sets it about
   itself, so an agent that already holds a write token passes it. It is a
@@ -174,12 +189,14 @@ Flask/DB), report builders, and a `register_*_routes` function wired in
   `build: unknown` — stage into a plain directory instead.
 
   Verify with `curl -s <deployment>/healthz` — `build` must be the commit you
-  deployed. `scripts/prod_watch.py --expect-sha <sha>` asserts the same thing,
-  and the scheduled prod-watch accepts any commit merged to `main` in the last
-  24h, exiting `2` (a separate, less urgent alarm than `1`) when the deployed
-  build matches none of them. Flask answers the same question at
-  `/r6/fhir/health` (`build`, from Railway's injected commit) and
-  `--expect-flask-sha <sha>` asserts it the same way. The marker is telemetry only — nothing branches
+  deployed. `scripts/prod_watch.py --expect-sha <sha>` asserts the same thing
+  by hand, exiting `2` (a separate, less urgent alarm than `1`) on a mismatch.
+  The scheduled prod-watch prints this marker without asserting it: CareAgents
+  is released on its own schedule, so pinning it to `main`'s last 24h raised a
+  false stale alarm on every run (#1111). Flask answers the same question at `/r6/fhir/health`
+  (`build`, from Railway's injected commit) and `--expect-flask-sha <sha>`
+  asserts it; the scheduled run pins that one to any commit merged to `main`
+  in the last 24h. The marker is telemetry only — nothing branches
   on it, and a missing one reports `unknown` and still serves normally.
 
 - **CareAgents: migrating from SQLite to Postgres.** CareAgents keeps its own

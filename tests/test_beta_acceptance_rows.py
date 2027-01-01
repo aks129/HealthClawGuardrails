@@ -252,12 +252,41 @@ def test_care_gaps_row_fails_an_item_that_shows_a_record_type(run):
 
 # --- rows 9 and 10 -----------------------------------------------------------
 
+def form_review(chain, action_id, run):
+    """Row 9 on `chain`, or an xfail when the frozen relay is what stops it.
+
+    The engine refuses a form review sent on the write token: it wants the
+    person's own credential (#1116). The copy of the consumer app in this
+    repository predates that and is frozen, so its relay still sends the
+    write token and shows the engine's 401 as a 503. Both halves are checked
+    before the xfail, so any other failure of the row is a red test."""
+    posts = []
+    real_post = chain.relay.post
+
+    def post(url, **kw):
+        r = real_post(url, **kw)
+        if url.endswith(f"/{action_id}/review"):
+            posts.append(r.status_code)
+        return r
+    chain.relay.post = post
+    try:
+        page = ba.row_form_review(chain.s, BASE, chain.agent, action_id, run)
+    finally:
+        del chain.relay.post
+    if page is None:
+        assert posts == [401], (posts, run.steps)
+        assert "HTTP 503, not 422" in run.steps[-1]["detail"], run.steps
+        pytest.xfail("the in-repo copy of the consumer app is frozen: its "
+                     "relay sends the form review on the write token, which "
+                     "the engine refuses (401, shown as a 503)")
+    return page
+
+
 def test_form_rows_review_approve_and_deliver_the_pdf(cfg, svc, monkeypatch, run):
     chain = Chain(cfg, svc, monkeypatch, allergy=True)
     action_id = chain.start_form()
 
-    page = ba.row_form_review(chain.s, BASE, chain.agent, action_id, run)
-    assert page is not None, run.steps
+    page = form_review(chain, action_id, run)
     assert page["meds"] >= 1 and page["allergies"] == 1
     assert run.steps[-1]["status"] == "PASS"
 
@@ -276,8 +305,9 @@ def test_form_approve_never_attests_no_known_allergies_itself(cfg, svc,
                                                                 monkeypatch, run):
     chain = Chain(cfg, svc, monkeypatch)            # sample: no allergy on file
     action_id = chain.start_form()
-    page = ba.row_form_review(chain.s, BASE, chain.agent, action_id, run)
-    assert page is not None and page["allergies"] == 0, run.steps
+    # The page alone, not row 9: its submit is what the frozen relay fails.
+    status, page = ba._review_page(chain.s, BASE, chain.agent, action_id)
+    assert status == 200 and page["allergies"] == 0
 
     for nobody in (None, lambda: False):
         assert ba.row_form_approve(chain.s, BASE, chain.agent, action_id, page,
@@ -294,7 +324,7 @@ def test_form_approve_with_a_person_attesting_nka_delivers(cfg, svc,
                                                             monkeypatch, run):
     chain = Chain(cfg, svc, monkeypatch)
     action_id = chain.start_form()
-    page = ba.row_form_review(chain.s, BASE, chain.agent, action_id, run)
+    page = form_review(chain, action_id, run)
     decisions = ba.row_form_approve(chain.s, BASE, chain.agent, action_id, page,
                                     run, attest_nka=lambda: True,
                                     fetch=chain.relay.get)
@@ -345,7 +375,7 @@ def test_restart_row_finds_the_outcome_and_refuses_a_second_submit(
         cfg, svc, monkeypatch, run):
     chain = Chain(cfg, svc, monkeypatch, allergy=True)
     action_id = chain.start_form()
-    page = ba.row_form_review(chain.s, BASE, chain.agent, action_id, run)
+    page = form_review(chain, action_id, run)
     decisions = ba.row_form_approve(chain.s, BASE, chain.agent, action_id, page,
                                     run, fetch=chain.relay.get)
     assert run.steps[-1]["status"] == "PASS", run.steps[-1]

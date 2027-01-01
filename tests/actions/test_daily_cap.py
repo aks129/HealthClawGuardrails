@@ -115,7 +115,8 @@ def test_yesterdays_texts_do_not_count(client, auth_headers, app,
 
 def test_the_capped_kinds_are_the_ones_that_dial_or_text():
     from r6.actions.routes import DAILY_CAPPED_KINDS
-    assert set(DAILY_CAPPED_KINDS) == {'phone-call', 'insurance-call', 'sms'}
+    assert set(DAILY_CAPPED_KINDS) == {'phone-call', 'insurance-call', 'sms',
+                                       'delegated-call'}
 
 
 @pytest.mark.parametrize('raw', ['', 'ten', '-1', '2.5'])

@@ -73,6 +73,8 @@ class FastenJob(db.Model):
     failure_reason = db.Column(db.String(256), nullable=True)
     # Signed download URLs (JSON array) — persisted so a job stranded by a
     # redeploy/crash mid-ingest can be re-run without the original webhook.
+    # None: no usable links stored (not received yet, or cleared by the boot
+    # reaper). '[]': the export was empty.
     download_links_json = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     completed_at = db.Column(db.DateTime, nullable=True)
@@ -83,9 +85,18 @@ class TenantClosure(db.Model):
 
     Tenant-wide, and no new records may arrive in a closed tenant. The
     Fasten paths (webhooks, retry, the boot reaper, a running ingest, the
-    connect page) and the wearables poller ask `tenant_closed`; every
-    record-writing route asks it through r6.access.require_open_tenant.
+    connect page) and the wearables poller ask `tenant_closed`; a
+    record-writing route asks it through r6.access.require_open_tenant,
+    which refuses the request. Two writers ask `tenant_closed` themselves,
+    because the rest of their work must still happen: the SMBP report is
+    read but not filed, and a delegated call that was already placed still
+    ends, with its disposition kept and nothing said on it stored
+    (r6/actions/call_records.py). SMBP enroll does not ask yet (#914).
     Reads, audit writes and purge stay open.
+
+    Do not delete a row: r6.fasten.routes._reauthorize would then take a
+    connection the account holder disconnected for one Fasten revoked, and
+    reopen it on the next signed success.
 
     It lives with the Fasten models because Fasten is why it exists: a
     disconnect that lands before patient.connection_success has no

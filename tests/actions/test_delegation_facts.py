@@ -77,11 +77,11 @@ def test_every_fact_has_a_passing_example():
 # --- who may write and read ------------------------------------------------
 
 def test_a_tenant_token_neither_writes_nor_reads(client, app):
-    # No audit row for the refusals. A bounded refusal row is #1131; an
-    # unbounded one would let any caller write rows for a tenant id it names.
+    # One fixed row per refusal, naming no key and no value. Bounded per
+    # client: tests/actions/test_internal_secret_refusals_are_audited.py.
     assert _attest(client).status_code == 200
     with app.app_context():
-        before = len(_audit_rows())
+        before = {a.id for a in _audit_rows()}
     wrote = client.put('/r6/actions/facts', headers=_agent(),
                        json={'facts': {'member_id': 'AGENT-1'},
                              'attested': True})
@@ -91,7 +91,10 @@ def test_a_tenant_token_neither_writes_nor_reads(client, app):
     with app.app_context():
         assert db.session.get(DelegationFact,
                               (TENANT, 'member_id')).value == 'ZX-99817-A'
-        assert len(_audit_rows()) == before
+        assert sorted(a.detail for a in _audit_rows()
+                      if a.id not in before) == [
+            'facts read refused; reason=no-secret',
+            'facts write refused; reason=no-secret']
 
 
 def test_a_refused_request_reads_nothing(client, monkeypatch):

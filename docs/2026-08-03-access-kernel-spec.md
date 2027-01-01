@@ -892,6 +892,9 @@ Protect it.
   authenticate differently, and the callback's secret arrives as a query
   parameter (`tests/test_write_guard_matrix.py:433-437`). A header-oriented
   kernel must not assume it can absorb them.
+  `/r6/actions/voice-callback/<provider>`, added later, is a third shape:
+  the voice adapter's signature in headers over the raw body, with the
+  tenant taken from the stored action.
 - **Tenant filtering of queries.** See §3(e).
 - **Status-code normalization.** Open question 1. Founder's call, one PR,
   after every site is migrated.

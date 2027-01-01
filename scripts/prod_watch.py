@@ -227,6 +227,26 @@ def _human():
 build_info: dict = {"deployed": None, "built_at": None, "built": None,
                     "asserted": False, "ok": None}
 
+# Every build check this run ASSERTED, and the ones that failed, as
+# "name=deployed". Each of them makes the run exit 2, so each can open the
+# stale-build alarm, and the alarm may only close when every asserted one was
+# observed passing. build_info alone could not carry that: it describes only
+# CareAgents, so once the schedule stopped pinning CareAgents (#1111) a stale
+# engine or MCP build opened the alarm and nothing could ever close it.
+build_checks: dict = {"asserted": [], "failing": []}
+
+
+def _build_verdict(name: str, ok: bool, deployed) -> bool:
+    """Record one asserted build check's verdict; return it unchanged.
+
+    Wraps the `check(...)` call rather than replacing it, because
+    `_declared_checks` reads the literal `check(NAME, ...)` call sites.
+    """
+    build_checks["asserted"].append(name)
+    if not ok:
+        build_checks["failing"].append(f"{name}={deployed or 'unreadable'}")
+    return ok
+
 # Whether the run decided everything it declares, kept apart from `results` for
 # the same reason build_info is: this is a claim about the RUN, not about
 # production, and it drives a third alarm whose remedy is "fix this script".
@@ -321,7 +341,10 @@ def _declared_mcp_version() -> str | None:
 
 
 def _mcp_version_verdict(r, declared: str | None):
-    """(asserted, ok, detail) for one MCP service's version check.
+    """(asserted, ok, detail, deployed) for one MCP service's version check.
+
+    `deployed` is the version the server named, or "" when none was read; the
+    stale alarm fingerprints on it, so it must not be the prose in `detail`.
 
     Returns the verdict rather than recording it: `_declared_checks` can only
     read a `check(...)` whose name is a literal or module constant, so each
@@ -345,17 +368,17 @@ def _mcp_version_verdict(r, declared: str | None):
             "not asserted — /health "
             + (f"answered {code if code is not None else r}" if code != 200
                else "named no version")
-            + ", so no version was read")
+            + ", so no version was read"), ""
     if declared is None:
         return False, None, (
             f"{deployed} deployed; not asserted — could not read the version "
-            "from services/agent-orchestrator/package.json")
+            "from services/agent-orchestrator/package.json"), deployed
     if deployed == declared:
-        return True, True, deployed
+        return True, True, deployed, deployed
     return True, False, (
         f"deployed version {deployed} is not the {declared} this checkout "
         "declares. The MCP server does not auto-deploy — redeploy per "
-        "RELEASING.md §4.")
+        "RELEASING.md §4."), deployed
 
 
 def check(name: str, ok: bool, detail: str = "") -> bool:
@@ -442,6 +465,7 @@ def _run_checks(timeout: float, expect_sha: list[str],
     # process happens today; that is a property of main(), not of run().
     build_info.update(deployed=None, built_at=None, built=None,
                       asserted=False, ok=None)
+    build_checks.update(asserted=[], failing=[])
     # Both registers, together. The completeness guard reads them as "what
     # THIS run decided"; a name left behind by an earlier run would answer for
     # a check this one skipped, which is the guard being fooled by exactly the
@@ -471,13 +495,14 @@ def _run_checks(timeout: float, expect_sha: list[str],
         flask_ok = bool(flask_build and _SHA_RE.fullmatch(flask_build)
                         and any(full.startswith(flask_build)
                                 for full in expect_flask_sha))
-        stale = not check(
+        stale = not _build_verdict(FLASK_BUILD_CHECK, check(
             FLASK_BUILD_CHECK, flask_ok,
             flask_build if flask_ok else
             f"deployed build {flask_build or 'unreadable'} is not one of the "
             f"{len(expect_flask_sha)} commit(s) this run accepts (tip "
             f"{expect_flask_sha[0][:7]}). Flask auto-deploys main — a deploy "
-            "may be in flight, or the auto-deploy failed; check Railway.") or stale
+            "may be in flight, or the auto-deploy failed; check Railway."),
+            flask_build) or stale
 
     r = get(f"{HEALTHCLAW}/r6/fhir/$conformance", timeout)
     grade = None
@@ -663,14 +688,15 @@ def _run_checks(timeout: float, expect_sha: list[str],
             # auditing.
             ok = (bool(_SHA_RE.fullmatch(deployed))
                   and any(full.startswith(deployed) for full in expect_sha))
-            stale = not check(
+            stale = not _build_verdict(BUILD_CHECK, check(
                 BUILD_CHECK, ok,
                 marker if ok else
                 f"deployed build {deployed}"
                 + (f" (built {built})" if built else "")
                 + f" is not one of the {len(expect_sha)} commit(s) this run "
                 f"accepts (tip {expect_sha[0][:7]}). CareAgents does not "
-                "auto-deploy — redeploy per RELEASING.md §4.") or stale
+                "auto-deploy — redeploy per RELEASING.md §4."),
+                deployed) or stale
             build_info.update(asserted=True, ok=ok)
 
     # The Railway hostname, readiness only: everything user-facing above and
@@ -780,9 +806,11 @@ def _run_checks(timeout: float, expect_sha: list[str],
     # Same body, no second request. "alive" is satisfied just as well by a
     # server releases behind main, which is #155: the MCP server deploys by
     # hand, and nothing said when nobody had.
-    asserted, ok, detail = _mcp_version_verdict(r, declared_mcp)
+    asserted, ok, detail, version = _mcp_version_verdict(r, declared_mcp)
     if asserted:
-        stale = not check(MCP_LOCKED_VERSION_CHECK, ok, detail) or stale
+        stale = not _build_verdict(
+            MCP_LOCKED_VERSION_CHECK,
+            check(MCP_LOCKED_VERSION_CHECK, ok, detail), version) or stale
     else:
         report(MCP_LOCKED_VERSION_CHECK, detail)
 
@@ -800,9 +828,11 @@ def _run_checks(timeout: float, expect_sha: list[str],
     r = get(f"{MCP_DEMO}/health", timeout)
     check("mcp (public demo): alive", getattr(r, "status_code", None) == 200,
           str(getattr(r, "status_code", r)))
-    asserted, ok, detail = _mcp_version_verdict(r, declared_mcp)
+    asserted, ok, detail, version = _mcp_version_verdict(r, declared_mcp)
     if asserted:
-        stale = not check(MCP_DEMO_VERSION_CHECK, ok, detail) or stale
+        stale = not _build_verdict(
+            MCP_DEMO_VERSION_CHECK,
+            check(MCP_DEMO_VERSION_CHECK, ok, detail), version) or stale
     else:
         report(MCP_DEMO_VERSION_CHECK, detail)
 
@@ -990,7 +1020,11 @@ def main() -> int:
                # build is reported without being counted, so folding it in
                # would inflate the count. Omitting it entirely left --json as
                # blind to provenance as it was before #258.
-               "build": dict(build_info)}
+               "build": dict(build_info),
+               # Every asserted build check and the failing ones: what the
+               # stale-build alarm fires on and closes on (#1111).
+               "builds": {"asserted": list(build_checks["asserted"]),
+                          "failing": list(build_checks["failing"])}}
     if args.json:
         print(json.dumps(payload, indent=2))
     if args.json_out:

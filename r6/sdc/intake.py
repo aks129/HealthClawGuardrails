@@ -17,6 +17,9 @@ Sections:
     emitting one repeat per matching resource (see
     r6/sdc/populate.py:_populate_list_group and
     tests/test_populate_lists.py).
+  - medications-no-longer-taken: the medicines the person answers "Not
+    anymore" about on the review page. No `definition`, and $populate leaves
+    the section out (ANSWERED_IN_REVIEW_URL).
 
 NKA (no-known-allergies) invariant — READ THIS BEFORE TOUCHING
 `allergies.no-known-allergies`:
@@ -42,6 +45,12 @@ INITIAL_EXPRESSION_URL = (
     "http://hl7.org/fhir/uv/sdc/StructureDefinition/"
     "sdc-questionnaire-initialExpression"
 )
+
+#: On a section that only the person's answers on the review page can fill.
+#: $populate leaves it out: a blank row there reads as one more medicine
+#: (tests/actions/test_intake_no_longer_taken.py::test_only_the_person_can_say_it).
+ANSWERED_IN_REVIEW_URL = (
+    "http://healthclaw.io/fhir/StructureDefinition/answered-in-review")
 
 # NOTE: the root definitionExtract flag below only ever names ONE target
 # resource type (see r6/sdc/extract.py:_extract_by_definition) — a v1
@@ -208,6 +217,31 @@ INTAKE_QUESTIONNAIRE = {
             ],
         },
         {
+            # The rows the person answers "Not anymore" about (#1382). They
+            # carry no `definition` and no `code`, so $extract has nothing to
+            # read from them (test_nothing_is_extracted_from_it).
+            "linkId": "medications-no-longer-taken",
+            "type": "group",
+            "extension": [{"url": ANSWERED_IN_REVIEW_URL,
+                           "valueBoolean": True}],
+            "text": "Medications the patient says they no longer take",
+            "item": [
+                {
+                    "linkId": "medications-no-longer-taken.item",
+                    "type": "group",
+                    "text": "Medication",
+                    "repeats": True,
+                    "item": [
+                        {
+                            "linkId": "medications-no-longer-taken.item.name",
+                            "type": "string",
+                            "text": "Medication name",
+                        },
+                    ],
+                },
+            ],
+        },
+        {
             "linkId": "allergies",
             "type": "group",
             "text": "Allergies",
@@ -268,6 +302,18 @@ INTAKE_QUESTIONNAIRE = {
         },
     ],
 }
+
+
+#: Every way a form-fill proposal may name the built-in intake. The rail
+#: renders this Questionnaire and no other (#1170): a stored one is chosen
+#: by whoever holds the tenant's write token, which includes the agent that
+#: proposed the form, so a proposal naming anything else is refused.
+INTAKE_REFERENCES = frozenset((
+    INTAKE_QUESTIONNAIRE["id"],
+    "Questionnaire/" + INTAKE_QUESTIONNAIRE["id"],
+    INTAKE_QUESTIONNAIRE["url"],
+    "%s|%s" % (INTAKE_QUESTIONNAIRE["url"], INTAKE_QUESTIONNAIRE["version"]),
+))
 
 
 def intake_questionnaire() -> dict:

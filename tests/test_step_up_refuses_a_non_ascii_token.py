@@ -106,6 +106,24 @@ class Row:
             monkeypatch.setenv(name, value)
 
 
+#: A form-fill action awaiting review, at a fixed id. The form-fill review
+#: POST takes the approval credential (#1116), and which gate runs depends on
+#: the action's kind, so this row needs one that exists.
+_FORM_REVIEW_ACTION = 'non-ascii-form-review'
+
+
+def _seed_form_review(client, tenant_id, step_up_token):
+    from models import db
+    from r6.actions.models import ProposedAction
+    with client.application.app_context():
+        if db.session.get(ProposedAction, _FORM_REVIEW_ACTION) is None:
+            db.session.add(ProposedAction(
+                tenant_id, 'form-fill',
+                {'questionnaire': 'healthclaw-intake', 'body': 'x'},
+                id=_FORM_REVIEW_ACTION, status='awaiting_confirmation'))
+            db.session.commit()
+
+
 ROWS = [
     Row('fhir-create', 'r6/routes.py:create_resource',
         'POST', '/r6/fhir/Observation', 401,
@@ -124,6 +142,9 @@ ROWS = [
         body={'profile': 'ktc', 'patient_id': 'non-ascii-probe',
               'resource_types': ['Patient']},
         env={'KTC_EXPORT_ENABLED': 'true'}),
+    Row('directory-search', 'r6/directory_routes.py:search',
+        'GET', '/r6/directory/search?kind=pharmacy&zip=19103', 401,
+        env={'DIRECTORY_SEARCH_ENABLED': 'true'}),
     Row('actions-propose', 'r6/actions/routes.py:propose_action',
         'POST', '/r6/actions/propose', 401,
         body={'kind': 'sms', 'payload': {'phone': '+15555550100',
@@ -138,11 +159,31 @@ ROWS = [
         'GET', '/r6/actions/no-such-action/review', 401),
     Row('actions-review-post', 'r6/actions/review.py:_require_step_up',
         'POST', '/r6/actions/no-such-action/review', 401, body={}),
+    Row('actions-review-post-form',
+        'r6/actions/review.py:_require_approval_credential',
+        'POST', '/r6/actions/%s/review' % _FORM_REVIEW_ACTION, 401, body={},
+        seed=_seed_form_review),
     Row('actions-contacts-list', 'r6/actions/contacts.py:list_contacts',
         'GET', '/r6/actions/contacts', 401),
+    Row('actions-call-propose', 'r6/actions/calls.py:propose_call',
+        'POST', '/r6/actions/calls/propose', 401,
+        body={'playbook_id': 'office-info', 'contact_id': 'c_probe',
+              'stated': {'topic': 'hours'}}),
+    Row('actions-call-outcome', 'r6/actions/call_outcome.py:call_outcome',
+        'GET', '/r6/actions/no-such-action/outcome', 401),
+    Row('actions-call-transcript',
+        'r6/actions/call_transcript.py:call_transcript',
+        'GET', '/r6/actions/no-such-action/transcript', 401),
+    # #1217. The grant is checked before the body is parsed.
+    Row('smbp-enroll', 'r6/smbp/routes.py:enroll',
+        'POST', '/r6/smbp/enroll', 401,
+        body={'patient_ref': 'Patient/non-ascii-probe'}),
     Row('smbp-reading', 'r6/smbp/routes.py:reading',
         'POST', '/r6/smbp/reading', 401, body={'systolic': 120,
                                                'diastolic': 80}),
+    Row('smbp-classify', 'r6/smbp/classify_routes.py:classify_reading',
+        'POST', '/r6/smbp/classify', 401, body={'systolic': 120,
+                                                'diastolic': 80}),
     # The minority dialect: this gate answers 403, which is why the rows
     # assert sameness rather than 401.
     Row('wearables-sync-now', 'r6/wearables/routes.py:sync_now',
@@ -213,6 +254,22 @@ def test_a_non_ascii_token_is_refused_exactly_as_ascii_garbage_is(
         f'{row.id}: the refusal body distinguishes a non-ASCII token from an '
         f'ordinary wrong one — {non_ascii_resp.get_data(as_text=True)!r} vs '
         f'{ascii_resp.get_data(as_text=True)!r}')
+
+
+@pytest.mark.parametrize('row_id, expected', [
+    ('actions-review-post', 404), ('actions-review-post-form', 401)])
+def test_the_two_review_post_rows_reach_different_gates(
+        client, tenant_id, step_up_token, row_id, expected):
+    """The rows share a route and a refusal body, so only a VALID write token
+    tells which gate each reaches: the write-token gate lets it through to
+    the 404 for an unknown action, the approval gate refuses it (#1116).
+
+    MUTATION: gate the form-fill POST with _require_step_up -> red."""
+    row = next(r for r in ROWS if r.id == row_id)
+    if row.seed is not None:
+        row.seed(client, tenant_id, step_up_token)
+    assert _call(client, row, tenant_id,
+                 step_up_token).status_code == expected
 
 
 def test_the_refusal_does_not_name_the_encoding(client, tenant_id,

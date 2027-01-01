@@ -103,6 +103,29 @@
       style guide.</li>
   </ul>
 
+  {% if code_name_sources %}
+  <h2 id="code-names">Where the names of codes come from</h2>
+  <p>
+    Health records carry codes. Many of the names we show for them come from
+    these public lists:
+  </p>
+  <ul>
+    {% for source in code_name_sources %}
+    <li>{{ source.title }}, {{ source.publisher }}: {{ source.version }}</li>
+    {% endfor %}
+  </ul>
+  <p>
+    The names change only when we ship a new file, so they do not reflect the
+    most current data available from the publishers.
+  </p>
+  <p>
+    This product uses publicly available data courtesy of the U.S. National
+    Library of Medicine (NLM), National Institutes of Health, Department of
+    Health and Human Services; NLM is not responsible for the product and does
+    not endorse or recommend this or any other product.
+  </p>
+  {% endif %}
+
   <h2 id="work-together">Working together</h2>
   <p>
     Three ways, depending on what you need. All of them start at

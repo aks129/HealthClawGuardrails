@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "agent_id": "agent_fixture",
+      "is_suspended": false,
+      "agent_name": "Practice office: pharmacy",
+      "channel": "scrubbed",
+      "user_modified_timestamp": 1765650000000,
+      "response_engine_type": "retell-llm",
+      "is_multi_prompt": false,
+      "voice_id": "scrubbed",
+      "voice_name": "scrubbed",
+      "voice_avatar_url": "scrubbed",
+      "tags": {}
+    }
+  ],
+  "has_more": false
+}

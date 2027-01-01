@@ -1,0 +1,16 @@
+{
+  "call_type": "phone_call",
+  "from_number": "+14125550100",
+  "to_number": "+14125550177",
+  "direction": "outbound",
+  "call_id": "call_fixture",
+  "agent_id": "agent_fixture",
+  "agent_version": 3,
+  "call_status": "registered",
+  "metadata": {
+    "action_id": "act-1",
+    "attempt_id": "attempt-1",
+    "tenant_id": "tenant-sample-1",
+    "llm_id": "llm_percall"
+  }
+}
