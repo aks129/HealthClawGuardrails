@@ -88,12 +88,13 @@ def test_the_brief_shows_each_number_beside_its_own_unit(
     assert v["qa-a1c-ifcc"].startswith("43 mmol/mol"), v["qa-a1c-ifcc"]
     # A unit the brief does not recognise shows no number. The sample record
     # has ten results that can be shown, so these two are counted in the last
-    # row instead of taking a place from one of them. The words for one that
+    # row instead of taking a place from one of them. Blood pressures have a row
+    # of their own and take no place from a lab. The words for a result that
     # does get a place are pinned in tests/test_brief_visit_handoff.py.
     for oid in ("qa-chol-case", "qa-ldl-unknown"):
         assert oid not in v
     assert [f["value"] for f in _labs(chain) if f["label"] == "More results"
-            ] == ["15 more on file \u2014 see your record"]
+            ] == ["13 more on file \u2014 see your record"]
     text = json.dumps(v)
     for wrong in ("88 mg/dL", "5.4 mg/dL", "43 %", "190 mg/dL", "100 mg/dL",
                   "MG/DL", "mg/dl/x"):
