@@ -7,6 +7,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Inbound mail relay: an address on the domain can forward to its own inbox or
+  inboxes (`SUPPORT_FORWARD_ROUTES`). The default inbox is no longer written in
+  the code: `SUPPORT_FORWARD_TO` is now required, and without it the webhook
+  answers 503 so that Resend retries.
 - Searches on an upstream FHIR server that sends no total: the total we fill in
   now counts only records of the type searched for, not warnings or included
   records. A warning could make the Telegram bot refuse to save a blood
