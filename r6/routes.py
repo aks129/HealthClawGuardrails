@@ -802,7 +802,7 @@ def search_resources(resource_type):
         result = {
             'resourceType': 'Bundle',
             'type': 'searchset',
-            'total': upstream_total(bundle.get('total'), len(entries)),
+            'total': upstream_total(bundle, entries, resource_type),
             'link': [{'relation': 'self', 'url': self_link}],
             'entry': entries + warning_entries,
             '_source': 'upstream',

@@ -13,6 +13,33 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   any; it never says "no known allergies". A reported medicine we can't name
   is not called taken, because it may say that there are none. Without the
   parameter the answer is unchanged (#1289).
+- Searches on an upstream FHIR server that sends no total: the total we fill in
+  now counts only records of the type searched for, not warnings or included
+  records. A warning could make the Telegram bot refuse to save a blood
+  pressure because it took one patient record for two.
+- Fasten imports: a connection that Fasten reported revoked can bring records
+  again after the person signs in at the portal again. It takes a signed
+  `patient.connection_success` for the same account, and Fasten must confirm
+  that the connection is authorized now, so an event from before the
+  revocation cannot reopen it on its own. A browser request never reopens it,
+  and an account that was disconnected stays closed. Reopening and refusing are
+  both recorded in the audit trail.
+- Intake form: the PDF no longer prints a dash for the name of an allergy we
+  cannot name, or for its reaction, which read as "none on record". It says in
+  words that there is an allergy, that we could not show the reaction, and to
+  ask the patient. The form cannot tell a reaction we could not show from none
+  on record, so it says this for both. A recorded "no known allergy" entry
+  keeps the dash for its reaction (#1403, #1408).
+- Fasten imports: a failure event that arrives after an import has finished no
+  longer marks it failed. The late event is recorded in the audit trail, and a
+  failure that names no connection is now recorded under the account the
+  import belongs to (#1349).
+- Fasten imports: `GET /fasten/connections` returns `organization_name`, the
+  health system's public name from Fasten's catalog, so two portals can be
+  told apart. It is looked up in the background and kept in memory, so it is
+  null on the first read after a restart, and whenever the catalog gave no
+  usable name. Only connections that a signed Fasten webhook confirmed are
+  looked up. Reads only `data.name` from Fasten's catalog.
 - Names for ICD-10-CM, RxNorm and CVX codes now ship with the app, in
   `r6/data/code_names.sqlite3`. They are used after our own wording and before
   the live lookup, which still answers for other codes when it is switched on.

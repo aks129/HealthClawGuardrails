@@ -1065,7 +1065,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             '\n\n'.join(emergency + [
                 f'Not saved: *{systolic}/{diastolic}*. This account has more '
                 'than one patient record, and I cannot tell which one this '
-                'reading belongs to.',
+                'reading belongs to.']
+                + _unsaved_next_step(systolic, diastolic, symptoms) + [
                 'Please write it down and share it with your care team. '
                 'Sending it again here will not save it.']),
             agent_id, parse_mode='Markdown')
@@ -1100,16 +1101,35 @@ def _smbp_reading(systolic: int, diastolic: int, symptoms: list) -> dict:
     The server owns classification, persistence and the audit event. Raises on
     any failure so the caller can say nothing rather than something wrong.
     """
-    patient_ref = _only_patient_ref()
+    return _smbp_triage('reading', {
+        'patient_ref': _only_patient_ref(),
+        'systolic': systolic,
+        'diastolic': diastolic,
+        'effective': _now_iso(),
+        'symptoms': symptoms,
+    })
+
+
+def _unsaved_next_step(systolic: int, diastolic: int, symptoms: list) -> list:
+    """What a saved reading would have said to do next, for one that was not
+    saved (#1345). The server classifies it and stores nothing."""
+    if symptoms:
+        return []   # already told to call 911; no band may follow that
+    try:
+        band = _smbp_triage('classify', {
+            'systolic': systolic, 'diastolic': diastolic})['band']
+        return [_UNSAVED_BAND_LINES.get(band) or _BAND_LINES[band]]
+    except Exception as exc:
+        logger.error('smbp classify failed: %s', exc)
+        return ['I could not check how high this reading is either, and I '
+                'will not guess.']
+
+
+def _smbp_triage(route: str, body: dict) -> dict:
+    """POST to /r6/smbp/<route> and return the triage block."""
     resp = requests.post(
-        f'{FHIR_BASE_URL.replace("/r6/fhir", "")}/r6/smbp/reading',
-        json={
-            'patient_ref': patient_ref,
-            'systolic': systolic,
-            'diastolic': diastolic,
-            'effective': _now_iso(),
-            'symptoms': symptoms,
-        },
+        f'{FHIR_BASE_URL.replace("/r6/fhir", "")}/r6/smbp/{route}',
+        json=body,
         headers={
             'X-Tenant-Id': TENANT_ID,
             'X-Step-Up-Token': _get_step_up_token(),
@@ -1163,6 +1183,13 @@ _BAND_LINES = {
     'crisis': 'That is in the crisis range (180 or above / 120 or above). '
               'Rest five minutes and take it again. If it stays this high, '
               'contact your care team today.',
+}
+
+#: Where the saved wording would be wrong for a reading that was not saved.
+_UNSAVED_BAND_LINES = {
+    'at_goal': 'That is within the home target range (under 130/80).',
+    'stage1': 'That is Stage 1 (130–139 / 80–89). Worth raising at your next '
+              'visit.',
 }
 
 
