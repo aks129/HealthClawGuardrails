@@ -171,6 +171,10 @@ After ingestion completes, run Curatr evaluation on clinical resources:
 6. curatr.apply_fix(resource, fixes)   → apply with Provenance trail
 ```
 
+A `complete` job can hold 0 records: the export may have had no files, or
+files with nothing in them.
+Check `ingested_resources` before you say that records arrived.
+
 Curatr checks ingested resources for:
 - Deprecated code systems (ICD-9-CM flagged as critical)
 - Invalid RxNorm, LOINC, SNOMED, CVX codes
@@ -185,7 +189,7 @@ Curatr checks ingested resources for:
 | `patient.ehi_export_success` | Export ready | Auto-download + ingest |
 | `patient.ehi_export_failed` | Export failed | Record failure reason |
 | `patient.authorization_revoked` | Consent expired | Mark connection revoked |
-| `patient.connection_success` | Widget complete | Optional auto-register |
+| `patient.connection_success` | Widget complete | Optional auto-register; reopens a revoked connection if the tenant is open and Fasten says it is authorized |
 | `webhook.test` | Config test | Accepted silently |
 
 **Note:** Never log raw webhook payloads — `patient.request_support` events

@@ -1175,7 +1175,7 @@ export class FHIRTools {
             label: { type: "string", description: "Short label shown in SHL viewers (<=80 chars), e.g. 'Records for Winters Healthcare'. No PHI beyond what the patient approves." },
             expires_in_days: { type: "number", description: "Link lifetime in days (default 7, max 90)" },
             profile: { type: "string", enum: ["intake", "deidentified"], description: "intake = identified record for clinic check-in (default); deidentified = strips name/contact/institutional IDs" },
-            patient_id: { type: "string", description: "Optional patient id filter for multi-patient tenants" },
+            patient_id: { type: "string", description: "Patient id. Required when the account holds more than one patient record; the share is refused without it" },
           },
           required: [],
         },

@@ -31,17 +31,22 @@ import inspect
 import pathlib
 import re
 
+import pytest
+
 import r6.actions.review as review_module
 
 TEMPLATES = pathlib.Path(__file__).resolve().parent.parent / "templates"
-#: Both relayed pages; the submit handler they share lives in an include,
+#: The three relayed pages; the submit handler they share lives in an include,
 #: inlined here so the guards read what the browser runs.
-PAGES = ("action_review.html", "action_approve.html")
+PAGES = ("action_review.html", "action_approve.html",
+         "action_review_blocked.html")
 
 
-def _template() -> str:
+def _template(*names) -> str:
+    """The named pages, or all of them. Joined is right for "no page has
+    this"; a check that something IS there must read one page at a time."""
     out = []
-    for name in PAGES:
+    for name in names or PAGES:
         raw = (TEMPLATES / name).read_text(encoding="utf-8")
         out.append(re.sub(
             r'{%\s*include\s+"([^"]+)"\s*%}',
@@ -84,22 +89,26 @@ def test_no_request_header_is_built_from_a_page_credential():
             f"this header is both unread and an exposure")
 
 
-def test_the_submit_still_authenticates_by_session():
+@pytest.mark.parametrize("name", PAGES)
+def test_the_submit_still_authenticates_by_session(name):
     """Deleting credentials must not leave the POST unauthenticated.
 
     The relay is `@login_required` and the form posts same-origin to it, so
     the browser's session cookie is the credential. If that ever stops being
     true the fix is a server-side one — never putting the token back.
     """
-    assert "credentials: 'same-origin'" in _template(), (
+    assert "credentials: 'same-origin'" in _template(name), (
         "the submit must send the session cookie, which is what authorises "
         "the relay now that no token travels in the page")
 
 
-def test_the_form_still_targets_the_path_the_relay_rewrites():
+@pytest.mark.parametrize("name", PAGES)
+def test_the_form_still_targets_the_path_the_relay_rewrites(name):
     """`careagents/app.py` rewrites this exact action string. If the template
     changes it the rewrite silently stops matching, the browser posts straight
     at HealthClaw with no credentials, and the patient gets a 401 at the
-    approval moment — from a template edit."""
-    assert '/r6/actions/{{ action_id }}/review' in _template(), (
+    approval moment — from a template edit.
+
+    MUTATION: change the action in any one of the pages -> red."""
+    assert '/r6/actions/{{ action_id }}/review' in _template(name), (
         "the form action must stay the string careagents/app.py rewrites")

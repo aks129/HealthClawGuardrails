@@ -1804,6 +1804,9 @@ def test_outcome_response_is_the_shipped_shape_with_a_status(app):
 #: which is what this pin asks for.
 _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      'r6/smbp/trend_routes.py',
+                     # The triage band for a reading that is not stored
+                     # (#1345): the write grant /reading takes. A new module.
+                     'r6/smbp/classify_routes.py',
                      'r6/fasten/routes.py', 'r6/wearables/routes.py',
                      # slice 10: _tenant_or_none resolves through the kernel.
                      # r6/actions/review.py imports that helper rather than
@@ -1834,6 +1837,9 @@ _ADOPTION_ALLOWED = {'main.py', 'r6/smbp/routes.py', 'r6/shc/routes.py',
                      # The outcome read: require_grant and audit, from the
                      # start.
                      'r6/actions/call_outcome.py',
+                     # The transcript read: the same two, asking for the
+                     # approval credential.
+                     'r6/actions/call_transcript.py',
                      # slice 10a: the four FHIR resource handlers (create,
                      # read, update, search) read the tenant through the
                      # kernel. This is the god module's FIRST kernel import

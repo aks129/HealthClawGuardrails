@@ -38,6 +38,22 @@ _AUDIT_OUTCOME_DETAIL_TEXT = {
 }
 
 
+#: The one refusal sentence, on every door. "Approved", not "completed": the
+#: lock holds from the moment the approved form starts being made.
+LOCKED_RECORD_MESSAGE = ('This record belongs to an approved form and '
+                         'cannot be replaced')
+
+
+class RecordLocked(ValueError):
+    """A write to a record the server holds fixed (#1171). The message is a
+    fixed sentence, never record content; type and id are for the audit."""
+
+    def __init__(self, resource_type, resource_id):
+        super().__init__(LOCKED_RECORD_MESSAGE)
+        self.resource_type = resource_type
+        self.resource_id = resource_id
+
+
 class R6Resource(db.Model):
     """
     Minimal resource store for FHIR R6 resources.
@@ -173,7 +189,18 @@ class R6Resource(db.Model):
         Clears `source`: the tag never claims a channel we cannot vouch for,
         and rewritten content is no longer what that channel delivered.
         `_ingest_one` sets it again afterwards when the rewrite IS an ingest.
+
+        Refuses an approved form's delivered records (#1171). PUT,
+        $ingest-context and the upload/SHC/Fasten ingester all rewrite
+        through here. `curatr.apply_fix` does not: it is a direct UPDATE,
+        kept off these records only because FIXABLE_ROOTS lists neither type
+        (tests/test_curatr_fixes_are_bounded.py). Nothing yet stops another
+        write path from skipping this method (#1334).
         """
+        from r6.actions.rails.form_fill import delivered_record_locked
+        if delivered_record_locked(self.tenant_id, self.resource_type,
+                                   self.id):
+            raise RecordLocked(self.resource_type, self.id)
         self.resource_json = new_json
         self.sha256 = hashlib.sha256(new_json.encode('utf-8')).hexdigest()
         self.version_id += 1

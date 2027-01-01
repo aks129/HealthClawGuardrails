@@ -391,7 +391,7 @@ OTHER_READS = [
     ("POST", "Observation/$interpret", {}),
     ("POST", "Observation/$interpret?subject=Patient/a", {}),
     ("GET", "$inventory", None), ("GET", "$profile-adherence", None),
-    ("POST", "$share-bundle", {}),
+    ("POST", "$share-bundle", {"patient_id": "a"}),
     ("POST", "Questionnaire/$populate",
      {"resourceType": "Parameters", "parameter": [
          {"name": "subject", "valueReference": {"reference": "Patient/a"}},

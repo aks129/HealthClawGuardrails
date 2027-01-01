@@ -105,3 +105,26 @@ def test_a_connection_that_never_synced_does_not_say_updated():
     by_id = {r["id"]: r["updated"] for r in view["records"]}
     assert by_id == {"p": "", "e": "", "a": "Updated today",
                      "s": "Updated yesterday"}
+
+
+def test_change_records_tells_two_uploads_apart_as_the_source_list_does():
+    """Two active uploads were the same words twice in the picker, so a
+    person could move their assistant to the wrong one (#858).
+
+    MUTATION: drop "note" from _choice in hub.build -> red."""
+    home = {"connections": [
+                _conn("b", label="Uploaded records", connected_at=NOW + 5),
+                _conn("a", label="Uploaded records", connected_at=NOW),
+                _conn("c", label="Uploaded records",
+                      connected_at=NOW - 3 * DAY),
+                _conn("s", kind="sample", label="Sample records")],
+            "agents": [_agent("g1", "s")], "surfaces": []}
+    view = hub.build(home, NOW)
+    notes = {c["id"]: c.get("note") for c in view["move_choices"]}
+    assert len({notes[x] for x in "abc"}) == 3
+    assert all(notes[x].startswith("Added ") for x in "abc")
+    # The same words as that upload's own row, so the two can be matched.
+    subs = {r["id"]: r["sub"] for r in view["sources"]}
+    assert all(subs[x].endswith(notes[x]) for x in "abc")
+    # A name nobody shares needs no note, and gets no empty one.
+    assert {"id": "s", "label": "Sample records"} in view["move_choices"]

@@ -13,7 +13,7 @@ from flask import jsonify, request, session
 # environment variable. Re-exported so this module's own importers are
 # unchanged.
 from r6.runtime_config import is_public_tenant, read_auth_enabled
-from r6.oauth import fhir_resource, validate_bearer_token
+from r6.oauth import fhir_resource, grant_refusal, validate_bearer_token
 
 
 logger = logging.getLogger(__name__)
@@ -119,33 +119,32 @@ def authorize_tenant_read(
     auth = (request.headers.get("Authorization") or "").strip()
     bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
     if bearer and _oauth_authorizes(bearer, tenant_id):
-        if _oauth_tenant_closed(tenant_id):
+        if _oauth_grant_refused(tenant_id):
             return None
         return tenant_id
     return None
 
 
-def _oauth_tenant_closed(tenant_id: str) -> bool:
+def _oauth_grant_refused(tenant_id: str) -> bool:
     """True, with one PHI-free audit row, when a validated OAuth bearer
-    names a tenant its account holder has since disconnected.
+    names a tenant whose records it may not read now (r6.oauth.grant_refusal):
+    the account holder disconnected it, or its imported records have no
+    Patient.
 
-    An approved app's token outlives the approval's tenant otherwise: it
-    validates until it expires. Asked only after _oauth_authorizes accepted
-    the token, so an unauthenticated caller learns nothing about which
-    tenants are closed, and that is also why no refusal budget applies. A
-    failed lookup raises, so no data is served.
+    An approved app's token goes on validating until it expires otherwise.
+    Asked only after _oauth_authorizes accepted the token, so an
+    unauthenticated caller learns nothing about which tenants are refused,
+    and that is also why no refusal budget applies. A failed lookup raises,
+    so no data is served.
     """
-    # Lazy, and resolved by module attribute: r6.fasten imports the access
-    # kernel, which imports this module.
-    from r6.fasten import models as _fasten_models_mod
-
-    if not _fasten_models_mod.tenant_closed(tenant_id):
+    reason = grant_refusal(tenant_id)
+    if reason is None:
         return False
-    _audit_closed_tenant_oauth_refusal(tenant_id)
+    _audit_oauth_refusal(tenant_id, reason)
     return True
 
 
-def _audit_closed_tenant_oauth_refusal(tenant_id: str) -> None:
+def _audit_oauth_refusal(tenant_id: str, reason: str) -> None:
     """Write the refusal's one AuditEvent, as r6.access writes a refusal's.
 
     Rolls back first so nothing staged before the gate commits with the
@@ -168,12 +167,12 @@ def _audit_closed_tenant_oauth_refusal(tenant_id: str) -> None:
             event_type="read",
             outcome="failure",
             detail=(f"OAuth read refused at {request.endpoint or 'unknown'}: "
-                    "tenant disconnected"),
+                    f"{reason}"),
         )
         db.session.commit()
     except SQLAlchemyError as audit_exc:
         logger.error(
-            "closed-tenant OAuth refusal audit write failed: %s",
+            "OAuth refusal audit write failed: %s",
             type(audit_exc).__name__)
         try:
             db.session.rollback()

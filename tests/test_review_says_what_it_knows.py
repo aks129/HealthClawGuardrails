@@ -37,10 +37,11 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "templates"
-#: Both relayed pages share one submit/decline handler
+#: All three relayed pages share one submit/decline handler
 #: (templates/_review_handlers.html); every guard below runs over each page
-#: with that include inlined, so neither can drift from the other.
-PAGES = ("action_review.html", "action_approve.html")
+#: with that include inlined, so none can drift from the others.
+PAGES = ("action_review.html", "action_approve.html",
+         "action_review_blocked.html")
 SHELL = TEMPLATES / "review_base.html"
 
 
@@ -1091,7 +1092,7 @@ def test_decline_never_claims_the_answer_was_recorded_without_seeing_it(page):
 
 
 def test_every_element_the_handler_dereferences_exists_on_the_page(page):
-    """The shared handler runs on two pages with different forms. An
+    """The shared handler runs on three pages with different forms. An
     element it reaches for and uses in the same expression —
     `form.querySelector('#nka').checked` — throws on the page without that
     element, before `fetch` is called, and the button silently does nothing.

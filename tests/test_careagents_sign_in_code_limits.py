@@ -28,7 +28,7 @@ from careagents.accounts import (CODES_PER_DAY, CODES_PER_HOUR, DAY, HOUR,
 from careagents.beta_signup import mailbox
 from careagents.config import Config
 from careagents.models import Base, EmailToken, make_engine
-from tests.test_careagents import _make_account, _sink_code
+from tests.test_careagents import FakeClient, _make_account, _sink_code
 from tests.test_careagents import app as _app_fixture
 from tests.test_careagents import cfg as _cfg_fixture
 from tests.test_careagents import svc as _svc_fixture
@@ -389,10 +389,13 @@ def test_the_client_address_limit_is_a_rolling_window(app, monkeypatch):
 
 
 def test_a_racing_burst_cannot_beat_the_client_address_limit(
-        app, svc, monkeypatch):
-    # The limiter is under test. In-memory SQLite gives each thread its own
-    # empty database, so the code store is stood in for.
-    monkeypatch.setattr(svc, "start_email_code",
+        shared_svc, monkeypatch):
+    # The limiter is under test, so the code store is stood in for. The
+    # database is not in-memory SQLite: that keeps five connections and
+    # closes one another thread is using to stay there (#1351).
+    app = app_mod.create_app(config=shared_svc.cfg, client=FakeClient(),
+                             accounts=shared_svc)
+    monkeypatch.setattr(shared_svc, "start_email_code",
                         lambda email, purpose="verify": 0)
     old = sys.getswitchinterval()
     sys.setswitchinterval(1e-6)

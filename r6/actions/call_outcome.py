@@ -4,10 +4,13 @@ GET /r6/actions/<id>/outcome takes a tenant-bound token, so the agent can
 read it. A call's transcript is callee speech: untrusted input that may be
 written to steer a model. The read carries the disposition, the typed fields
 that are quoted (see typed_outcome for what that checks and what it does
-not), the names of the fields that are not, and a fixed caveat. No string
-the callee spoke. No other module under r6/ names the transcript's columns,
-and a test checks that (test_only_two_modules_touch_the_call_text); no
-page shows the transcript to a person yet either.
+not), the names of the fields that are not, whether the callee may have
+advised urgent care (see _urgent_care_possible), and a fixed caveat. No string
+the callee spoke. The words are served only by
+r6/actions/call_transcript.py, which refuses this token; its docstring says
+what that relies on the client for. No other module
+under r6/ names the transcript's columns, and a test checks that
+(test_only_these_modules_touch_the_call_text).
 """
 import json
 import re
@@ -37,7 +40,17 @@ CAVEAT = (
     'were compared; the week, month and year were not. A time without an '
     'offset is the local time of the office that was called. A field in '
     'not_quoted is unknown, not false: the call was not found to state it. '
+    'possible_urgent_care_advice true means the provider marked this call as '
+    'one where the callee advised urgent care, and that is not confirmed. '
+    'False does not mean no such advice was given: see '
+    'callee_advised_urgent_care in quoted or not_quoted. When '
+    'possible_urgent_care_advice is true, or callee_advised_urgent_care is '
+    'true in quoted, tell the person at once, so they can call the business '
+    'now. '
     'Check with the business before acting on it.')
+
+#: The one field a reader is told of when it is marked but not quoted.
+URGENT_CARE = 'callee_advised_urgent_care'
 
 #: Typeset characters read as their plain forms.
 _TYPESET = str.maketrans({
@@ -279,6 +292,31 @@ def _stored(record):
     return extracted, turns
 
 
+def _spoken(words):
+    """Whether a turn, as _words reads it, holds speech. Blank, "..." and "?"
+    are silence or audio the provider could not make out. A turn that cannot
+    be read may hold words, so it counts."""
+    return words is None or bool(_norm(words).strip())
+
+
+def _urgent_care_possible(action, extracted, turns, quoted):
+    """Whether the provider marked advice to get urgent care that `quoted`
+    does not hold, on a call where the callee said anything at all. Whose
+    words the provider's quote holds, what they say and whether they can be
+    read are not looked at. The provider may give our agent's own question as
+    the evidence, and no reply to it is safe to read as "none was given": the
+    question may be negated, and a "No." may be corrected later. A missed "go
+    to the emergency room" can hurt someone, and a false alarm costs a phone
+    call. A playbook that has changed since does not matter: this field is
+    the engine's own and is the same in every version. Never carries the
+    words, and holds for this field alone."""
+    return (URGENT_CARE in (action.payload.get('outcome_fields') or ())
+            and extracted.get(URGENT_CARE) is True
+            and URGENT_CARE not in quoted
+            and any(role == 'callee' and _spoken(_words(text))
+                    for role, text in turns))
+
+
 def typed_outcome(action, extracted, turns):
     """(quoted, not_quoted, evaluation). Only the sealed outcome field
     names are considered. A field is quoted when all of these hold:
@@ -300,9 +338,9 @@ def typed_outcome(action, extracted, turns):
     value, not that they spoke them about this field: "Yes, we are open"
     quotes a true callee_advised_urgent_care if the extractor put it there.
     Nothing here checks which question a "yes" answered, that the callee
-    was right, or that the provider read the call correctly. No page
-    shows a person the transcript yet, so a quoted value can only be checked
-    with the business. CAVEAT says so in the answer.
+    was right, or that the provider read the call correctly. This
+    read does not carry the words, so its reader can check a quoted value
+    only with the business. CAVEAT says so in the answer.
 
     `evaluation` says which case applies, so an empty result is never
     mistaken for "the callee said nothing": no_fields_declared (the plan
@@ -328,10 +366,7 @@ def typed_outcome(action, extracted, turns):
     types = {f['name']: f['type'] for f in outcome_schema(loaded)['fields']
              if not f['name'].endswith(QUOTE_SUFFIX)}
     said = [_words(text) for role, text in turns if role == 'callee']
-    # Speech only when a turn holds a word: blank, "..." and "?" are silence
-    # or audio the provider could not make out. An unreadable turn may hold
-    # words, so it counts until the next check.
-    callee = [words for words in said if words is None or _norm(words).strip()]
+    callee = [words for words in said if _spoken(words)]
     if not callee:
         return {}, names, 'no_callee_speech'
     callee = [words for words in callee if words is not None]
@@ -401,4 +436,6 @@ def call_outcome(action_id):
                     'duration_s': record.duration_s,
                     'evaluation': evaluation,
                     'quoted': quoted, 'not_quoted': not_quoted,
+                    'possible_urgent_care_advice': _urgent_care_possible(
+                        action, extracted, turns, quoted),
                     'caveat': CAVEAT})

@@ -10,7 +10,7 @@ raw FHIR shape.
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 
 from flask import request, jsonify
@@ -18,6 +18,7 @@ from flask import request, jsonify
 from r6.access import TenantSource, tenant_from_request
 from r6.models import R6Resource
 from r6.audit import record_audit_event
+from r6.medication_names import with_medication_names
 from r6.redaction import apply_redaction
 from r6 import voice as voices
 from r6.caregaps.same_person import READ_TOGETHER, asks_to_read_together
@@ -60,13 +61,24 @@ def _resources_for(tenant_id: str, resource_type: str) -> list[dict]:
     return [apply_redaction(r.to_fhir_json()) for r in rows]
 
 
+def today_everywhere(now: datetime | None = None) -> str:
+    """The latest ISO day that has begun in every time zone (UTC-12 is the
+    last), so a visit is not called past while it is still that day where
+    the person is."""
+    now = now or datetime.now(timezone.utc)
+    return (now - timedelta(hours=12)).date().isoformat()
+
+
 def _field_to_dict(f: BriefField) -> dict:
-    return {
+    out = {
         "label": f.label,
         "value": f.value,
         "sourceType": f.source_type,
         "sourceId": f.source_id,
     }
+    if f.source_ids:
+        out["sourceIds"] = f.source_ids
+    return out
 
 
 def _brief_to_extension(result: BriefResult) -> list[dict]:
@@ -244,8 +256,11 @@ def register_brief_routes(blueprint, deps):
         if voice != voices.PATIENT and not internal_secret_presented():
             voice = voices.PATIENT
 
+        # Medicines first: the reads share one small budget of live lookups
+        # (r6/terminology_resolver.py), and conditions can use all of it.
+        medication_requests = with_medication_names(
+            _resources_for(tenant_id, "MedicationRequest"), tenant_id)
         conditions = _resources_for(tenant_id, "Condition")
-        medication_requests = _resources_for(tenant_id, "MedicationRequest")
         observations = _resources_for(tenant_id, "Observation")
         encounters = _resources_for(tenant_id, "Encounter")
 
@@ -259,6 +274,7 @@ def register_brief_routes(blueprint, deps):
             care_gap_result=care_gap,
             lab_trends=_lab_trend_lines(tenant_id, voice),
             voice=voice,
+            today=today_everywhere(),
         )
 
         resource = {

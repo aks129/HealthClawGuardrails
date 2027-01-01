@@ -26,6 +26,8 @@ from typing import Optional
 
 import requests
 
+from r6.resource_ids import RESOURCE_ID
+
 logger = logging.getLogger(__name__)
 
 # Public terminology service endpoints (no auth required)
@@ -77,6 +79,30 @@ SUPPORTED_VALIDATION_SYSTEMS = {
     "http://hl7.org/fhir/sid/icd-10": "ICD-10",
     "http://www.nlm.nih.gov/research/umls/rxnorm": "RxNorm",
 }
+
+#: The format of a code in each of them. A code slot can hold a name or a
+#: note, and what we look up leaves for a public service. A number that has
+#: the format of a code cannot be told from one. QA0 and QA1 came with
+#: ICD-10-CM 2027, the first categories whose second character is a letter.
+#: LOINC groups (LG) and answer lists (LL) name no single result: left out.
+_ICD10 = re.compile(r"(?:[A-Z][0-9][0-9A-Z]|QA[0-9])(?:\.?[0-9A-Z]{1,4})?",
+                    re.I | re.A)
+CODE_SHAPES = {
+    "http://snomed.info/sct": re.compile(r"[1-9][0-9]{5,17}"),
+    "http://loinc.org": re.compile(r"(?:L[AP])?[0-9]{1,7}-[0-9]"),
+    "http://hl7.org/fhir/sid/icd-10-cm": _ICD10,
+    "http://hl7.org/fhir/sid/icd-10": _ICD10,
+    "http://www.nlm.nih.gov/research/umls/rxnorm": re.compile(r"[0-9]{1,8}"),
+}
+
+
+def fits_system(system: str, code) -> bool:
+    """Whether `code` has the format of a code in `system`. No system
+    without a format here is ever asked about."""
+    shape = CODE_SHAPES.get(system)
+    return (shape is not None and isinstance(code, str)
+            and shape.fullmatch(code) is not None)
+
 
 # Missing-field definitions for Condition
 _CONDITION_FIELDS = {
@@ -588,6 +614,28 @@ class CuratrEngine:
             if not system or not code:
                 continue
 
+            if not fits_system(system, code):
+                # Without the text: it can be a name or a note.
+                name = SUPPORTED_VALIDATION_SYSTEMS[system]
+                issues.append(CuratrIssue(
+                    field_path=cpath,
+                    severity="warning",
+                    title="Unreadable code",
+                    plain_language=(
+                        "What is written here does not have the format of "
+                        f"{name}, so it was not checked."
+                    ),
+                    impact=(
+                        "Other health systems cannot match this entry by "
+                        "its code."
+                    ),
+                    suggestion=(
+                        f"Ask your provider for the correct code in {name}."
+                    ),
+                    code_system=system,
+                ))
+                continue
+
             # Live terminology lookup
             check = self._lookup_code(system, code)
             if check:
@@ -638,7 +686,12 @@ class CuratrEngine:
     # ------------------------------------------------------------------ #
 
     def _lookup_code(self, system: str, code: str) -> Optional[dict]:
-        """Route to the right terminology API for the given system."""
+        """Route to the right terminology API for the given system.
+
+        What does not fit the system is not sent, whoever asks (#1380).
+        None then means "could not check", as for a failed request."""
+        if not fits_system(system, code):
+            return None
         if system in (
             "http://hl7.org/fhir/sid/icd-10-cm",
             "http://hl7.org/fhir/sid/icd-10",
@@ -690,7 +743,8 @@ class CuratrEngine:
                 ),
             }
         except Exception as exc:
-            logger.debug("NLM ICD-10 lookup failed for %s: %s", code, exc)
+            # Not the code or the error text, which can quote the URL.
+            logger.debug("NLM ICD-10 lookup failed (%s)", type(exc).__name__)
             return None
 
     def _validate_rxnorm(self, code: str) -> Optional[dict]:
@@ -737,7 +791,7 @@ class CuratrEngine:
                 "message": f"RxNorm concept '{code}' not found.",
             }
         except Exception as exc:
-            logger.debug("RXNAV lookup failed for %s: %s", code, exc)
+            logger.debug("RXNAV lookup failed (%s)", type(exc).__name__)
             return None
 
     def _validate_tx_fhir(
@@ -777,10 +831,8 @@ class CuratrEngine:
                 ),
             }
         except Exception as exc:
-            logger.debug(
-                "tx.fhir.org validation failed for %s|%s: %s",
-                system, code, exc,
-            )
+            logger.debug("tx.fhir.org validation failed (%s)",
+                         type(exc).__name__)
             return None
 
     # ------------------------------------------------------------------ #
@@ -1003,7 +1055,7 @@ FIXABLE_ROOTS = {
     "DiagnosticReport": frozenset({"status", "code"}),
 }
 _LINKAGE_ROOTS = frozenset({"subject", "patient"})
-_PATIENT_REF = re.compile(r"^Patient/[A-Za-z0-9\-.]{1,255}$")
+_PATIENT_REF = re.compile(rf"^Patient/{RESOURCE_ID}$")
 
 # The shape of every fix the evaluator can propose, by root (#413 P1-B).
 # A path is `Type.root`, optionally `.coding`, `.coding[i]`,

@@ -17,13 +17,19 @@ Both reach the engine through `populate_questionnaire` directly. The bound
 lives in the engine's `build_context`, so they inherit it — but nothing
 measured that, and a later change that populated the rail from the stored
 Patient directly would have kept every existing test green. These tests run
-the whole rail (propose -> commit -> review -> confirm -> download) against a
-stored Questionnaire that asks for more than the allowlist in two ways:
+the whole rail (propose -> commit -> review -> confirm -> download) against an
+intake Questionnaire that asks for more than the allowlist in two ways. The
+rail reads only the built-in intake (#1170), so the widened form stands in
+for it rather than being stored:
 
-  1. an EXISTING demographics item re-pointed at `%patient.identifier`, under
-     a linkId the review page has a label for, so the page would print it;
-  2. a NEW item asking for `%patient.contact`, which is exactly the "future
-     questionnaire item asking for something else" the issue describes.
+  1. the phone item re-pointed at `%patient.identifier`;
+  2. the city item re-pointed at `%patient.contact`.
+
+Both keep a linkId the review page lists, so the page would print whatever
+the engine populated and only the allowlist can stop it. A NEW linkId, the
+other way a form could widen the set, never reaches the page or the
+response whatever it holds: the rail copies a fixed list of items (#1172),
+which tests/actions/test_form_fill_builtin_questionnaire.py pins.
 
 Each negative assertion is paired with a positive one on the same response:
 the allowlisted family name must arrive, so a page that rendered nothing
@@ -40,6 +46,7 @@ import pytest
 
 from models import db
 from r6.models import R6Resource
+from r6.sdc import intake
 from r6.sdc.intake import INITIAL_EXPRESSION_URL, intake_questionnaire
 from tests.test_redaction_probes_multistep import pdf_text
 from tests.approval_helpers import propose_headers
@@ -53,7 +60,6 @@ CONTACT_MARKER = "PHICONTACTMARKER368"
 WITHHELD = (IDENTIFIER_MARKER, CONTACT_MARKER)
 
 PATIENT_ID = "bound-rail-patient"
-QUESTIONNAIRE_ID = "bound-rail-intake"
 
 
 def _store(resource, tenant_id):
@@ -84,20 +90,15 @@ def _expr(expression):
 def _widened_intake():
     """The canonical intake, asking for two things D10 does not allow."""
     questionnaire = copy.deepcopy(intake_questionnaire())
-    questionnaire["id"] = QUESTIONNAIRE_ID
     demographics = next(g for g in questionnaire["item"]
                         if g["linkId"] == "demographics")
     phone = next(i for i in demographics["item"]
                  if i["linkId"] == "demographics.phone")
-    # (1) The review page labels this linkId "Phone" and prints its answer.
+    city = next(i for i in demographics["item"]
+                if i["linkId"] == "demographics.address-city")
+    # (1) and (2): the review page labels both linkIds and prints both.
     phone["extension"] = _expr("%patient.identifier.value.first()")
-    # (2) A new item, the shape the issue says would widen the set silently.
-    demographics["item"].append({
-        "linkId": "demographics.emergency-contact",
-        "type": "string",
-        "text": "Emergency contact",
-        "extension": _expr("%patient.contact.name.family.first()"),
-    })
+    city["extension"] = _expr("%patient.contact.name.family.first()")
     return questionnaire
 
 
@@ -106,7 +107,7 @@ def widened_rail(app, tenant_headers, monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.test")
     with app.app_context():
         _store(_patient(), tenant_headers["X-Tenant-Id"])
-        _store(_widened_intake(), tenant_headers["X-Tenant-Id"])
+    monkeypatch.setattr(intake, "INTAKE_QUESTIONNAIRE", _widened_intake())
 
 
 def _propose_and_commit(client, tenant_headers, auth_headers):
@@ -114,7 +115,7 @@ def _propose_and_commit(client, tenant_headers, auth_headers):
         "/r6/actions/propose", headers=propose_headers(tenant_headers),
         json={"kind": "form-fill",
               "payload": {"to": "Intake portal",
-                          "questionnaire": "Questionnaire/%s" % QUESTIONNAIRE_ID,
+                          "questionnaire": "healthclaw-intake",
                           "subject": {"reference": "Patient/%s" % PATIENT_ID},
                           "body": "new patient intake form"}})
     assert proposed.status_code == 201, proposed.get_data(as_text=True)
