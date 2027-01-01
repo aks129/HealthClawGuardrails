@@ -43,11 +43,16 @@ def asks_to_read_together(args):
 
 
 def _plain(value):
-    """Letters and digits only, without case or accents; "" if not text."""
+    """Letters and digits only, without case or accents; "" if not text.
+
+    Only the accents of U+0300 to U+036F go. Other marks are part of the
+    name: without its vowel signs Reema and Roma are one word in Hindi."""
     if not isinstance(value, str):
         return ""
-    return "".join(c for c in unicodedata.normalize("NFKD", value.casefold())
-                   if c.isalnum())
+    return "".join(
+        c for c in unicodedata.normalize("NFKD", value.casefold())
+        if c.isalnum() or (unicodedata.category(c) in ("Mn", "Mc")
+                           and not "\u0300" <= c <= "\u036f"))
 
 
 def _current_name(patient):

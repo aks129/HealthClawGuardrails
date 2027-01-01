@@ -82,6 +82,7 @@ def test_two_portals_with_the_same_person_are_read_together(
     (_name("Testerly", ["Avery", "Quinn", "Lee"]),
      _name("Testerly", ["Avery", "Q", "L"])),
     (_name(), _name(use="usual")),
+    (_name("शर्मा", ["रीमा"]), _name("शर्मा", ["रीमा"])),
 ])
 def test_two_spellings_of_one_name_agree(app, client, tenant_id,
                                          tenant_headers, first, second):
@@ -135,6 +136,20 @@ def test_anything_missing_or_different_stays_ambiguous(
     assert resolution == {"state": "ambiguous-patient", "subject": None}
     assert detail == {} and consumer["lines"] == []
     assert "same person" in consumer["unevaluated_note"]
+
+
+@pytest.mark.parametrize("one, other", [
+    ("रीमा", "रोमा"),  # Reema, Roma
+    ("मीना", "मीनू"),  # Meena, Meenu
+    ("かき", "かぎ"),  # Kaki, Kagi: only the voicing mark differs
+])
+def test_names_that_differ_only_in_a_vowel_sign_or_voicing_mark_are_two(
+        app, client, tenant_id, tenant_headers, one, other):
+    """These marks are part of the name, unlike the accent in "José".
+    MUTATION: keep only letters and digits in `_plain` -> red."""
+    _store(app, tenant_id, _patient("a", _name(given=[one])),
+           _patient("b", _name(given=[other])))
+    assert _gaps(client, tenant_headers)[0]["state"] == "ambiguous-patient"
 
 
 @pytest.mark.parametrize("fields", [
