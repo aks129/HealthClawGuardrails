@@ -71,14 +71,17 @@ def test_disabled_by_default_makes_no_call(monkeypatch):
 def test_enabled_resolves_a_code_the_static_table_lacks(monkeypatch):
     rec = _Recorder({"valid": True, "display": "Psoriasis, unspecified"})
     _install(monkeypatch, rec)
-    assert terminology.lookup(ICD10, "L40.9") == "Psoriasis, unspecified"
-    assert rec.calls == [(ICD10, "L40.9")]
+    # L40.7 is not a real code, so the file of names lacks it too.
+    assert terminology.lookup(ICD10, "L40.7") == "Psoriasis, unspecified"
+    assert rec.calls == [(ICD10, "L40.7")]
 
 
 def test_the_static_table_still_wins_and_makes_no_call(monkeypatch):
-    """A hit in the dict must never reach the network."""
+    """A hit in the dict must never reach the network.
+    MUTATION: delete the (ICD10, "E78.5") row -> red."""
     _install(monkeypatch, _never_called)
-    assert terminology.lookup(ICD10, "E78.5") is not None
+    assert terminology.lookup(ICD10, "E78.5") == (
+        "High cholesterol (hyperlipidemia)")
 
 
 # --- it cannot break a read ----------------------------------------------
@@ -90,7 +93,7 @@ def test_an_exception_is_swallowed_and_reads_as_unlabelled(monkeypatch):
     on a patient's chat message.
     """
     _install(monkeypatch, _Recorder(raises=RuntimeError("tx down")))
-    assert terminology.lookup(ICD10, "L40.9") is None
+    assert terminology.lookup(ICD10, "L40.7") is None
 
 
 def test_a_malformed_response_reads_as_unlabelled(monkeypatch):
@@ -128,7 +131,7 @@ def test_an_unknown_code_is_negatively_cached(monkeypatch):
     rec = _Recorder({"valid": False, "display": None})
     _install(monkeypatch, rec)
     for _ in range(5):
-        terminology_resolver.resolve(ICD10, "ZZ.9")
+        terminology_resolver.resolve(ICD10, "Q99.7")
     assert len(rec.calls) == 1
 
 
@@ -142,7 +145,7 @@ def test_lookups_are_capped_per_request(app, monkeypatch):
     _install(monkeypatch, rec)
     with app.test_request_context("/"):
         for i in range(terminology_resolver.PER_REQUEST_MAX_LOOKUPS + 6):
-            terminology_resolver.resolve(ICD10, f"X{i}.0")
+            terminology_resolver.resolve(ICD10, f"X{i:02}.0")
     assert len(rec.calls) == terminology_resolver.PER_REQUEST_MAX_LOOKUPS
 
 
@@ -157,7 +160,7 @@ def test_the_wall_clock_budget_stops_further_lookups(app, monkeypatch):
     _install(monkeypatch, rec)
     with app.test_request_context("/"):
         for i in range(6):
-            terminology_resolver.resolve(ICD10, f"Y{i}.0")
+            terminology_resolver.resolve(ICD10, f"Y{i:02}.0")
     assert len(rec.calls) == 1
 
 
@@ -185,7 +188,7 @@ def test_the_budget_is_per_request_not_per_process(app, monkeypatch):
     for req in range(3):
         with app.test_request_context("/"):
             for i in range(4):
-                terminology_resolver.resolve(ICD10, f"R{req}-{i}")
+                terminology_resolver.resolve(ICD10, f"R{req}{i}.0")
     assert len(rec.calls) == 6
 
 

@@ -81,6 +81,21 @@ def _rxnav_stays_offline():
 
 
 @pytest.fixture(autouse=True)
+def _the_disk_has_room():
+    """A portal import looks for 10 GB of free space first. No test may pass or
+    fail by how full this machine is; one about that sets its own answer."""
+    from collections import namedtuple
+
+    from r6.fasten import ingester
+    usage = namedtuple('usage', 'total used free')
+    patch = pytest.MonkeyPatch()
+    patch.setattr(ingester.shutil, 'disk_usage',
+                  lambda _path: usage(1024 ** 5, 0, 1024 ** 5))
+    yield
+    patch.undo()
+
+
+@pytest.fixture(autouse=True)
 def _directory_stays_offline():
     """No test reaches a provider directory, for the same reason and in the
     same way as RxNav above. The client's cache is emptied too, so one
@@ -93,6 +108,20 @@ def _directory_stays_offline():
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(directory, "_session", _offline)
         directory._CACHE.clear()
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _fasten_catalog_stays_offline():
+    """No test starts a Fasten catalog lookup, in the same way as RxNav above.
+    tests/test_fasten_connection_names.py puts the starter back over a fake."""
+    from r6.fasten import catalog
+
+    def _offline():
+        pytest.fail("a test tried to reach Fasten's catalog")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(catalog, "_start_worker", _offline)
         yield
 
 

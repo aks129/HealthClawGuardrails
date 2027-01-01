@@ -1007,6 +1007,16 @@ def _symptoms_in(text: str) -> list:
             if any(p in lowered for p in phrases)]
 
 
+_EMERGENCY_LINE = (
+    '\U0001F6A8 You mentioned a symptom that needs emergency care now. '
+    '*Call 911.* Do not wait for another reading.')
+
+
+class PatientUnclear(Exception):
+    """The account holds more than one Patient record, so a reading typed in
+    the chat cannot be tied to one of them."""
+
+
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Answer a plain sentence.
 
@@ -1042,23 +1052,39 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     systolic, diastolic = reading
     symptoms = _symptoms_in(text)
 
+    # An unsaved reading must not swallow a red-flag symptom. The server calls
+    # any of these an emergency whatever the number is, so saying it here
+    # needs no band.
+    emergency = [_EMERGENCY_LINE] if symptoms else []
     try:
         triage = _smbp_reading(systolic, diastolic, symptoms)
+    except PatientUnclear:
+        logger.warning('smbp reading not saved: more than one patient record')
+        await _reply(
+            update,
+            '\n\n'.join(emergency + [
+                f'Not saved: *{systolic}/{diastolic}*. This account has more '
+                'than one patient record, and I cannot tell which one this '
+                'reading belongs to.']
+                + _unsaved_next_step(systolic, diastolic, symptoms) + [
+                'Please write it down and share it with your care team. '
+                'Sending it again here will not save it.']),
+            agent_id, parse_mode='Markdown')
+        return
     except Exception as exc:
         logger.error('smbp reading failed: %s', exc)
         await _reply(
             update,
-            f'I read that as *{systolic}/{diastolic}* but could not reach the '
-            'service that classifies it, so I have not logged it and I will '
-            'not guess. Please try again shortly.',
+            '\n\n'.join(emergency + [
+                f'I read that as *{systolic}/{diastolic}* but could not reach '
+                'the service that classifies it, so I have not logged it and '
+                'I will not guess. Please try again shortly.']),
             agent_id, parse_mode='Markdown')
         return
 
     lines = [f'Recorded: *{systolic}/{diastolic}* mmHg.']
     if triage.get('emergency'):
-        lines.append(
-            '\U0001F6A8 You mentioned a symptom that needs emergency care now. '
-            '*Call 911.* Do not wait for another reading.')
+        lines.append(_EMERGENCY_LINE)
     else:
         lines.append(_BAND_LINES.get(
             triage.get('band'),
@@ -1075,16 +1101,35 @@ def _smbp_reading(systolic: int, diastolic: int, symptoms: list) -> dict:
     The server owns classification, persistence and the audit event. Raises on
     any failure so the caller can say nothing rather than something wrong.
     """
-    patient_ref = _first_patient_ref()
+    return _smbp_triage('reading', {
+        'patient_ref': _only_patient_ref(),
+        'systolic': systolic,
+        'diastolic': diastolic,
+        'effective': _now_iso(),
+        'symptoms': symptoms,
+    })
+
+
+def _unsaved_next_step(systolic: int, diastolic: int, symptoms: list) -> list:
+    """What a saved reading would have said to do next, for one that was not
+    saved (#1345). The server classifies it and stores nothing."""
+    if symptoms:
+        return []   # already told to call 911; no band may follow that
+    try:
+        band = _smbp_triage('classify', {
+            'systolic': systolic, 'diastolic': diastolic})['band']
+        return [_UNSAVED_BAND_LINES.get(band) or _BAND_LINES[band]]
+    except Exception as exc:
+        logger.error('smbp classify failed: %s', exc)
+        return ['I could not check how high this reading is either, and I '
+                'will not guess.']
+
+
+def _smbp_triage(route: str, body: dict) -> dict:
+    """POST to /r6/smbp/<route> and return the triage block."""
     resp = requests.post(
-        f'{FHIR_BASE_URL.replace("/r6/fhir", "")}/r6/smbp/reading',
-        json={
-            'patient_ref': patient_ref,
-            'systolic': systolic,
-            'diastolic': diastolic,
-            'effective': _now_iso(),
-            'symptoms': symptoms,
-        },
+        f'{FHIR_BASE_URL.replace("/r6/fhir", "")}/r6/smbp/{route}',
+        json=body,
         headers={
             'X-Tenant-Id': TENANT_ID,
             'X-Step-Up-Token': _get_step_up_token(),
@@ -1103,13 +1148,25 @@ def _now_iso() -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
-def _first_patient_ref() -> str:
-    """The tenant's Patient, as `Patient/<id>`."""
-    bundle = _fhir_get('Patient?_count=1')
-    entries = bundle.get('entry') or []
-    if not entries:
+def _only_patient_ref() -> str:
+    """The tenant's one Patient, as `Patient/<id>`.
+
+    Asks for two, because with one the bot cannot see that there is a second,
+    and the reading lands on whichever record the server lists first (#1314).
+    Two records are refused even if they may be one person: the bot has no way
+    to tell, and the chat names nobody.
+    """
+    bundle = _fhir_get('Patient?_count=2')
+    patients = [r for r in ((e or {}).get('resource') or {}
+                            for e in bundle.get('entry') or [])
+                if r.get('resourceType') == 'Patient']
+    total = bundle.get('total')
+    # `total` too: a server may send back a shorter page than was asked for.
+    if len(patients) > 1 or (isinstance(total, int) and total > 1):
+        raise PatientUnclear
+    if not patients or not patients[0].get('id'):
         raise RuntimeError('no Patient in this tenant to attach the reading to')
-    return f"Patient/{(entries[0].get('resource') or {}).get('id')}"
+    return f"Patient/{patients[0]['id']}"
 
 
 #: One line per triage band. Navigation only — what happens next, never what
@@ -1126,6 +1183,13 @@ _BAND_LINES = {
     'crisis': 'That is in the crisis range (180 or above / 120 or above). '
               'Rest five minutes and take it again. If it stays this high, '
               'contact your care team today.',
+}
+
+#: Where the saved wording would be wrong for a reading that was not saved.
+_UNSAVED_BAND_LINES = {
+    'at_goal': 'That is within the home target range (under 130/80).',
+    'stage1': 'That is Stage 1 (130–139 / 80–89). Worth raising at your next '
+              'visit.',
 }
 
 

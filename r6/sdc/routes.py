@@ -34,6 +34,7 @@ from models import db
 from r6.models import R6Resource
 from r6.audit import add_audit_event
 from r6.redaction import apply_redaction
+from r6.safe_read import subject_reference
 from r6.sdc.populate import NOT_POPULATED, populate_questionnaire
 from r6.sdc.extract import COMMIT_WITHOUT_CONFIRMATION, extract_resources
 
@@ -326,6 +327,8 @@ def _load_stored(resource_type, resource_id, tenant_id):
 # MedicationRequest/AllergyIntolerance/Condition feed r6/sdc/populate.py's
 # list-resource population (medications/allergies/conditions repeating
 # groups on the intake Questionnaire); Observation feeds item.code matching.
+# Every Condition is listed here, repeats too: only the intake review uses
+# one_row_per_condition (#1364).
 _AUTO_LOADED_RESOURCE_TYPES = [
     ("Observation", "subject"),
     ("MedicationRequest", "subject"),
@@ -342,7 +345,7 @@ def _load_resources_for_patient(resource_type, subject_field, patient_id, tenant
     ref = f"Patient/{patient_id}"
     for row in rows:
         resource = row.to_fhir_json()
-        if resource.get(subject_field, {}).get("reference") == ref:
+        if subject_reference(resource, subject_field) == ref:
             out.append(resource)
     return out
 

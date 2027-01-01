@@ -1,7 +1,8 @@
-{# Shared by action_review.html (form-fill) and action_approve.html (every
-   other kind). The including page defines `form`, `btn`, `gateMsg` and
+{# Shared by action_review.html (form-fill), action_review_blocked.html (a
+   form we will not draft) and action_approve.html (every other kind). The
+   including page defines `form`, `btn`, `gateMsg` and
    `evaluate()` first; everything from the submit handler on is the same
-   for both, and tests/test_review_says_what_it_knows.py holds both pages
+   for all three, and tests/test_review_says_what_it_knows.py holds each page
    to it. #}
     // The server-side rule, on this side of the relay: a 4xx other than 408
     // or 429 is somebody's decision about this request, and nothing ran that

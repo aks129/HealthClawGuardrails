@@ -20,7 +20,7 @@ import re
 
 import pytest
 
-from r6.brief.engine import DOSE_NOT_LISTED
+from r6.brief.engine import DOSE_NOT_LISTED, PLANNED_DAY_PASSED
 from r6.seed import seed_demo_data
 from tests.test_brief_routes import _URL, _store
 
@@ -59,8 +59,9 @@ def _items(body):
 
 
 def _scenario(app, tenant_id, name):
-    """Four shapes of record, so every sentence family is reached: the seeded
-    sample, no Patient, two Patients, and a Patient with no sex recorded."""
+    """Five shapes of record, so every sentence family is reached: the seeded
+    sample, no Patient, two Patients, a Patient with no sex recorded, and
+    conditions we cannot name with a planned visit in the past (#1364)."""
     if name == "seeded":
         with app.app_context():
             seed_demo_data(tenant_id=tenant_id)
@@ -71,9 +72,19 @@ def _scenario(app, tenant_id, name):
     elif name == "no-sex":
         _store(app, {"resourceType": "Patient", "id": "p-nosex",
                      "birthDate": "1960-01-01"}, tenant_id)
+    elif name == "real-chart":
+        for cid in ("a", "b"):
+            _store(app, {"resourceType": "Condition", "id": cid,
+                         "clinicalStatus": {"coding": [{"code": "active"}]},
+                         "code": {"coding": [{
+                             "system": "http://hl7.org/fhir/sid/icd-10-cm",
+                             "code": "Q99.98"}]}}, tenant_id)
+        _store(app, {"resourceType": "Encounter", "id": "e",
+                     "status": "planned",
+                     "period": {"start": "2020-01-01"}}, tenant_id)
 
 
-SCENARIOS = ("seeded", "no-patient", "two-patients", "no-sex")
+SCENARIOS = ("seeded", "no-patient", "two-patients", "no-sex", "real-chart")
 
 
 #: The internal secret CareAgents holds. The engine honours the sample voice
@@ -104,6 +115,9 @@ def test_the_sample_voice_never_says_you(
     body = _get(client, tenant_headers, "?voice=sample")
     strings = _strings(body)
     assert strings, "the scenario produced no sentences to check"
+    if scenario == "real-chart":
+        assert PLANNED_DAY_PASSED in strings
+        assert "1 condition we can't name" in strings
     leaks = [s for s in strings if SECOND_PERSON.search(s)]
     assert leaks == []
 
