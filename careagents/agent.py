@@ -750,11 +750,12 @@ def _summarize_bundle(bundle: dict, limit: int = 12,
             if isinstance(status, str) and status in _STATUS.get(rt, ()):
                 item["status"] = status
             vq = res.get("valueQuantity")
-            value = vq.get("value") if isinstance(vq, dict) else None
+            vq = vq if isinstance(vq, dict) else {}
             # A number or nothing: ingest stores whatever arrived, and a
             # string here reached the model word for word (#1101 security).
-            if (isinstance(value, (int, float))
-                    and not isinstance(value, bool)):
+            # A censored one is its limit, "<3.5", never the bare 3.5 (#899).
+            value = _limited(vq, vq.get("value"))
+            if value is not None:
                 # The coded, allow-listed unit, never the free-text `unit`:
                 # upstream can write a name or an instruction there. A unit we
                 # do not recognise means no number, as on get_labs (#884 QA F1).
@@ -1060,24 +1061,49 @@ def _latest_per_analyte(consumer: dict, bundle: dict) -> list[dict] | None:
     for key, readings in groups.items():
         readings = sorted(readings, key=lambda x: x[0])
         (_, date, _), line, r = readings[-1]
-        vq = r.get("valueQuantity") or {}
-        value = vq.get("value")
+        vq = r.get("valueQuantity")
+        vq = vq if isinstance(vq, dict) else {}
+        value = _limited(vq, vq.get("value"))
         unit = _coded_unit(vq, {"key": _ANALYTE_KEY.get(key)})
-        if unit is None:
+        if unit is None or value is None:
             # A unit we do not recognise: no number rather than a number
-            # beside the wrong unit (#884 QA F1).
+            # beside the wrong unit (#884 QA F1). And no unit beside no
+            # number: a censored string carries neither once redacted, and
+            # the line says what the lab reported (#899).
             value, unit = None, ""
-        out.append({
+        row = {
             "analyte": line.get("analyte"),
             "date": date or None,
-            "value": (value if isinstance(value, (int, float))
-                      and not isinstance(value, bool) else None),
+            "value": value,
             "unit": unit,
             "flag": line.get("flag"),
             "message": line.get("message"),
             "earlier_readings": len(readings) - 1,
-        })
+        }
+        if line.get("contact_today") is True:
+            row["contact_today"] = True
+        out.append(row)
     return out
+
+
+#: The comparators that bound a value (FHIR Quantity.comparator, less "ad").
+#: The engine's r6/labs/censored.py BOUNDS; CareAgents imports nothing from
+#: the engine, so it is repeated.
+_BOUNDS = ("<", "<=", ">=", ">")
+
+
+def _limited(vq: dict, value: object) -> object:
+    """A number as given; a censored one as the limit it is, "<3.5", never
+    the bare 3.5 (#899); None for anything else, and for a comparator that
+    is not a bound ("ad"), which has no number we can stand behind."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    comparator = vq.get("comparator")
+    if not comparator:
+        return value
+    if isinstance(comparator, str) and comparator in _BOUNDS:
+        return f"{comparator}{value:g}"
+    return None
 
 
 #: The two parts of a blood pressure, by LOINC code. A reading made of
@@ -1093,10 +1119,9 @@ def _plain_value(resource: dict) -> tuple[object, str]:
     key = _ANALYTE_KEY.get(_obs_loinc(resource) or "")
     vq = resource.get("valueQuantity")
     if isinstance(vq, dict):
-        value = vq.get("value")
+        value = _limited(vq, vq.get("value"))
         unit = labs_timeline.coded_unit(vq, key)
-        if (isinstance(value, (int, float)) and not isinstance(value, bool)
-                and unit):
+        if value is not None and unit:
             # A number with no unit at all, for a test whose usual unit we
             # do not know, is a number the reader would put a unit beside.
             return value, unit
@@ -1149,25 +1174,33 @@ def _not_evaluated(consumer: dict, bundle: dict) -> list[dict] | None:
             not isinstance(name, str) or not code or _obs_loinc(r) != code
             for name, code, r in zip(names, codes, unscored)):
         return None
+    # The engine's own sentence for a reading too low to read or given as a
+    # limit (#899), in the same order as the names; anything else is none.
+    messages = consumer.get("unevaluated_messages")
+    if not isinstance(messages, list) or len(messages) != len(names):
+        messages = [None] * len(names)
     # One entry per analyte, its latest reading, as _latest_per_analyte does
     # for scored ones: listing a BP history left the model to order raw
     # dates and work out a direction itself (QA #1021, #942).
-    groups: dict[str, list[tuple[tuple, dict]]] = {}
-    for name, r in zip(names, unscored):
+    groups: dict[str, list[tuple[tuple, dict, object]]] = {}
+    for name, r, message in zip(names, unscored, messages):
         date = _obs_date(r)
         raw = str(r.get("effectiveDateTime") or r.get("issued") or "")
         groups.setdefault(name, []).append(
-            ((date is not None, date or "", raw if date else ""), r))
+            ((date is not None, date or "", raw if date else ""), r, message))
     out = []
     for name, readings in groups.items():
-        r = sorted(readings, key=lambda x: x[0])[-1][1]
+        _, r, message = sorted(readings, key=lambda x: x[0])[-1]
         value, unit = _plain_value(r)
         rng = r.get("referenceRange")
-        out.append({"analyte": name, "date": _obs_date(r), "value": value,
-                    "unit": unit,
-                    "reference_range_in_records": bool(
-                        isinstance(rng, list) and rng),
-                    "earlier_readings": len(readings) - 1})
+        row = {"analyte": name, "date": _obs_date(r), "value": value,
+               "unit": unit,
+               "reference_range_in_records": bool(
+                   isinstance(rng, list) and rng),
+               "earlier_readings": len(readings) - 1}
+        if isinstance(message, str) and message:
+            row["message"] = message
+        out.append(row)
     return out
 
 
@@ -1220,6 +1253,10 @@ def _timeline_in_words(series: dict) -> dict:
         # Readings exist but their unit could not be confirmed, so no
         # numbers: say so rather than imply there are none.
         out["readings_unit_unconfirmed"] = series["withheld"]
+    if series.get("limits"):
+        # Readings the lab gave only as a limit (">30.5"): not points, so
+        # not in the direction below, and still there (#899).
+        out["readings_reported_only_as_a_limit"] = series["limits"]
     if not series["trend_plottable"]:
         return out
     dated = [r for r in series["readings"] if r["date"]]
@@ -1446,9 +1483,11 @@ def _execute_tool(hc: HealthClawClient, tenant: str, name: str,
             # Counted as the rows are, one per test, not per reading.
             pair = dict(zip(consumer["unevaluated_analytes"],
                             consumer["unevaluated_codes"]))
+            # The engine's per-reading messages go too: each row that has
+            # one carries it, and the list is in reading order, not rows'.
             out["consumer_summary"] = {
                 **{k: v for k, v in out["consumer_summary"].items()
-                   if k != "unevaluated_note"},
+                   if k not in ("unevaluated_note", "unevaluated_messages")},
                 "unevaluated_count": len(not_evaluated),
                 "unevaluated_analytes": [r["analyte"] for r in not_evaluated],
                 "unevaluated_codes": [pair[r["analyte"]]
@@ -1472,6 +1511,15 @@ def _execute_tool(hc: HealthClawClient, tenant: str, name: str,
                 "call it normal, fine, high, low, or within range, and do not "
                 "supply a range or target of your own: the person's clinician "
                 "can say what it means for them.")
+            if any("message" in r for r in not_evaluated):
+                # A creatinine too low to read, or a limit in place of a
+                # number: "no reference range in the records" would be
+                # untrue of it (#899). The engine's sentence says what is.
+                out["note"] += (
+                    " Where a not_evaluated reading has a message, give that "
+                    "message as written instead of the reference-range "
+                    "wording above: it says what the lab reported and why "
+                    "the check did not score it.")
         elif consumer.get("unevaluated"):
             # The marker arriving is necessary and not sufficient. Care gaps
             # learned that a model handed lines plus an unevaluated note leads
@@ -1487,6 +1535,22 @@ def _execute_tool(hc: HealthClawClient, tenant: str, name: str,
                 + " you were given AND say, using unevaluated_note, which "
                 "results were not evaluated and why. Do not describe an "
                 "unevaluated result as normal, fine, or within range.")
+        if any(x.get("contact_today") is True for x in latest or ()):
+            # Our physician advisor's line for a creatinine above 10 mg/dL:
+            # never softened, never folded into "above the range" (#899).
+            out["note"] = ((out["note"] + " ") if out.get("note") else "") + (
+                "A reading marked contact_today is very abnormal. Give its "
+                "message as written, before anything else, and do not soften "
+                "it: the person should contact their clinician today."
+                + (" In a text, keep that message whole even when you "
+                   "shorten everything else." if on_text else ""))
+        values = [x.get("value") for x in (latest or []) + (not_evaluated or [])]
+        if any(isinstance(v, str) and v[:1] in ("<", ">") for v in values):
+            # "<3.5" is a limit, not 3.5 (#899).
+            out["note"] = ((out["note"] + " ") if out.get("note") else "") + (
+                "A value that starts with < or > is a limit the lab "
+                "reported, not an exact number: say it as \"below\" or "
+                "\"above\" that number, never as the number itself.")
         if trends:
             out["trends"] = trends
             out["note"] = ((out["note"] + " ") if out.get("note") else "") + (

@@ -10,11 +10,25 @@ Neither summary may be placed in audit detail (PHI).
 import copy
 import re
 
-from r6.labs.interpret import (NO_NUMERIC_VALUE, RANGE_NOT_ASSERTED,
-                               UNIT_MISMATCH, UNKNOWN_ANALYTE)
+from r6.labs.censored import BOUNDS, limit_word, said
+from r6.labs.creatinine import CREATININE_LOINC
+from r6.labs.interpret import (CENSORED, NO_NUMERIC_VALUE, NOT_INTERPRETABLE,
+                               RANGE_NOT_ASSERTED, UNIT_MISMATCH,
+                               UNKNOWN_ANALYTE)
 from r6.labs.trend import kdigo_consumer_line
 from r6.redaction import UNIT_REDACTED, unit_is_shaped
+from r6.safe_read import is_number
 from r6.terminology import LOINC, lookup
+
+#: Our physician advisor's words for a creatinine above 10 mg/dL (#899). Never
+#: softened into "above the typical range", on any surface.
+CONTACT_TODAY = ("This result is very abnormal. Please contact your clinician "
+                 "today.")
+#: The same, about "the sample person", for made-up records (r6/voice.py).
+SAMPLE_CONTACT_TODAY = ("This result is very abnormal. The sample person "
+                        "should contact their clinician today.")
+#: And for one in the typical range (#899).
+KIDNEY_NORMAL = "Your kidney function is normal."
 
 #: A LOINC code: up to five ASCII digits, a dash, and its mod-10 check
 #: digit. `\d` matched other scripts' digits, and eight digits left room
@@ -87,10 +101,16 @@ def build_interpretation_summary(results):
             # The result's unit is the stored record's, unredacted; on the
             # performing lab's range it is whatever upstream wrote.
             unit = r.get("unit")
-            flagged.append({"analyte": r.get("analyte"), "value": r.get("value"),
-                            "unit": unit if unit_is_shaped(unit)
-                            else (UNIT_REDACTED if unit else unit),
-                            "flag": flag})
+            item = {"analyte": r.get("analyte"), "value": r.get("value"),
+                    "unit": unit if unit_is_shaped(unit)
+                    else (UNIT_REDACTED if unit else unit),
+                    "flag": flag}
+            # A censored value is its bound, not the point (#899), and a
+            # creatinine past the level rules says so.
+            for key in ("comparator", "contact_today", "implausible"):
+                if r.get(key):
+                    item[key] = r[key]
+            flagged.append(item)
     return {**buckets, "flagged": flagged, "total": len(results),
             "indeterminate_analytes": _undecided_names(results)}
 
@@ -127,7 +147,59 @@ _CAUSE_NOTES = {
     UNIT_MISMATCH: "the units did not match the reference range",
     RANGE_NOT_ASSERTED: "the performing lab asserted only one bound, and the "
                         "value falls on the side it does not cover",
+    NOT_INTERPRETABLE: "the result is too low to interpret, which usually "
+                       "means a problem with the sample",
+    CENSORED: "the lab gave only a limit, not an exact number",
 }
+
+
+def _shown_unit(r):
+    """The result's unit when the engine could compare in it and it is
+    shaped like one, else None: a censored sentence never carries a unit
+    the check turned down, which is upstream text."""
+    unit = r.get("unit")
+    if r.get("indeterminate_reason") == UNIT_MISMATCH:
+        return None
+    return unit if isinstance(unit, str) and unit and unit_is_shaped(unit) \
+        else None
+
+
+def _reported(r):
+    """"Your creatinine was reported as above 30.5 mg/dL, the lab's upper
+    limit." for a censored result, else None. What the lab reported, in the
+    ruling's words (#899), before anything is said about it."""
+    comparator, value = r.get("comparator"), r.get("value")
+    if comparator not in BOUNDS or not is_number(value) or not r.get("analyte"):
+        return None
+    return (f"Your {r['analyte'].lower()} was reported as "
+            f"{said(comparator, value, _shown_unit(r))}, the lab's "
+            f"{limit_word(comparator)} limit.")
+
+
+def _undecided_label(r, name):
+    """`name`, with what the lab reported when the result is censored, for
+    the note: "Potassium (reported as below 3.5 mmol/L)"."""
+    comparator, value = r.get("comparator"), r.get("value")
+    if comparator not in BOUNDS or not is_number(value):
+        return name
+    return f"{name} (reported as {said(comparator, value, _shown_unit(r))})"
+
+
+def _unevaluated_message(r):
+    """The person's own sentence for a result the check did not score, when
+    the cause has one: a creatinine too low to read, or a limit in place of
+    a number. None for the rest, which the note covers."""
+    if r.get("indeterminate_reason") == NOT_INTERPRETABLE:
+        return (f"Your {(r.get('analyte') or 'test').lower()} result is too "
+                f"low to interpret. This usually means a problem with the "
+                f"sample. Please ask your clinician about it.")
+    reported = _reported(r)
+    if reported is None:
+        return None
+    no_unit = "" if _shown_unit(r) else (
+        " Its unit was missing or one we can't use.")
+    return (f"{reported}{no_unit} We can't tell the exact number, so this "
+            f"check did not score it. Please ask your clinician about it.")
 
 
 def _unevaluated_marker(results):
@@ -148,6 +220,9 @@ def _unevaluated_marker(results):
     if not undecided:
         return None
     names = [_undecided_name(r) for r in undecided]
+    # In the note a censored result says what the lab reported; the names
+    # list stays bare, since readers pair it with the codes.
+    labels = [_undecided_label(r, name) for r, name in zip(undecided, names)]
     causes = {r.get("indeterminate_reason") for r in undecided}
     causes.discard(None)
     plural = len(undecided) > 1
@@ -156,7 +231,7 @@ def _unevaluated_marker(results):
         why = _CAUSE_NOTES.get(reason, "it could not be interpreted")
         if plural:
             why = _plural_cause(why)
-        said = f"{', '.join(names)}, because {why}"
+        told = f"{', '.join(labels)}, because {why}"
     else:
         # Each cause in its own words. "They could not be interpreted, for
         # more than one reason" was read out as a blood pressure and a
@@ -164,49 +239,70 @@ def _unevaluated_marker(results):
         # and no use to the person.
         reason = "partly-unevaluated"
         by_cause = {}
-        for r, name in zip(undecided, names):
-            by_cause.setdefault(r.get("indeterminate_reason"), []).append(name)
-        said = "; ".join(
+        for r, label in zip(undecided, labels):
+            by_cause.setdefault(r.get("indeterminate_reason"), []).append(label)
+        told = "; ".join(
             f"{', '.join(group)}, because "
             + (_plural_cause(why) if len(group) > 1 else why)
             for group, why in (
                 (group, _CAUSE_NOTES.get(cause, "it could not be interpreted"))
                 for cause, group in by_cause.items()))
-    return {"unevaluated": reason,
-            "unevaluated_count": len(undecided),
-            "unevaluated_analytes": names,
-            # The LOINC code each name stands for, in the same order: a code
-            # is not PHI, and a reader pairing a name with its reading needs
-            # more than a position to go on.
-            "unevaluated_codes": [r.get("loinc") if _loinc_ok(r.get("loinc"))
-                                  else None for r in undecided],
-            "unevaluated_note": (
-                f"This check did not evaluate {said}. That is "
-                f"a limit on the check and not a statement about your health — "
-                f"ask your clinician to read {'them' if plural else 'it'}"
-                f" directly.")}
+    marker = {
+        "unevaluated": reason,
+        "unevaluated_count": len(undecided),
+        "unevaluated_analytes": names,
+        # The LOINC code each name stands for, in the same order: a code is
+        # not PHI, and a reader pairing a name with its reading needs more
+        # than a position to go on.
+        "unevaluated_codes": [r.get("loinc") if _loinc_ok(r.get("loinc"))
+                              else None for r in undecided],
+        "unevaluated_note": (
+            f"This check did not evaluate {told}. That is "
+            f"a limit on the check and not a statement about your health — "
+            f"ask your clinician to read {'them' if plural else 'it'}"
+            f" directly.")}
+    messages = [_unevaluated_message(r) for r in undecided]
+    if any(messages):
+        # The person's own sentence for a result too low to read or given as
+        # a limit (#899), in the same order as the names; None where the
+        # note says it all.
+        marker["unevaluated_messages"] = messages
+    return marker
 
 
 def _plural_cause(why):
     return why.replace(" for it", " for them").replace(
         "the result carried", "the results carried").replace(
-        "the value falls", "the values fall")
+        "the value falls", "the values fall").replace(
+        "the result is too low", "the results are too low").replace(
+        "only a limit, not an exact number", "only limits, not exact numbers")
 
 
 def _consumer_line(r):
+    """One sentence per scored result. A censored one says first what the lab
+    reported, then how it was read; a creatinine above 10 mg/dL gets our
+    physician advisor's words and nothing softer (#899)."""
     analyte, flag = r.get("analyte"), r.get("flag")
-    if flag == "N":
-        return {"analyte": analyte, "flag": flag,
-                "message": f"Your {analyte.lower()} is within the typical range."}
-    if r.get("critical"):
+    reported = _reported(r)
+    subject = "That" if reported else f"Your {analyte.lower()}"
+    line = {"analyte": analyte, "flag": flag}
+    if r.get("contact_today"):
+        line["contact_today"] = True
+        said_ = CONTACT_TODAY if reported else (
+            f"{subject} is well above the typical range. {CONTACT_TODAY}")
+    elif flag == "N":
+        said_ = KIDNEY_NORMAL if r.get("loinc") == CREATININE_LOINC \
+            else f"{subject} is within the typical range."
+    elif r.get("critical"):
         direction = "well above" if flag == "HH" else "well below"
-        return {"analyte": analyte, "flag": flag,
-                "message": f"Your {analyte.lower()} is {direction} the typical "
-                           f"range — contact your clinician promptly to review it."}
-    direction = "above" if flag == "H" else "below"
-    return {"analyte": analyte, "flag": flag,
-            "message": f"Your {analyte.lower()} is {direction} the typical range — "
-                       f"worth discussing with your clinician."}
+        said_ = (f"{subject} is {direction} the typical range — contact your "
+                 f"clinician promptly to review it.")
+    else:
+        direction = "above" if flag == "H" else "below"
+        said_ = (f"{subject} is {direction} the typical range — worth "
+                 f"discussing with your clinician.")
+    line["message"] = f"{reported} {said_}" if reported else said_
+    return line
 
 
 def build_consumer_summary(results, trends=None):
@@ -226,11 +322,12 @@ def build_consumer_summary(results, trends=None):
                    if line]
     if trend_lines:
         out["trends"] = trend_lines
-        # The range check and the trend check read the same result
-        # differently: a umol/L creatinine is a unit mismatch against the
-        # mg/dL range, while the trend converts it. Left alone, the note
-        # would say creatinine was not evaluated beside a line saying it
-        # rose. Both are true; say which check each one is about.
+        # The range check and the trend check can read the same result
+        # differently: a creatinine beside a one-sided lab range it falls
+        # outside is not scored, while the trend still compares it. Left
+        # alone, the note would say creatinine was not evaluated beside a
+        # line saying it rose. Both are true; say which check each one is
+        # about.
         for line in trend_lines:
             if line["analyte"] in (marker or {}).get("unevaluated_analytes", ()):
                 out["unevaluated_note"] += (

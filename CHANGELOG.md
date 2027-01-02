@@ -7,6 +7,21 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Lab results, creatinine: above 10 mg/dL (884 umol/L) the person is told
+  "This result is very abnormal. Please contact your clinician today." That
+  holds in the lab summary, the visit brief and the chat, and the brief keeps
+  the result in its list even past ten rows. Above 25 mg/dL the result is also
+  marked implausible, with the same message. Below 0.1 mg/dL it is not
+  interpretable, which usually means a problem with the sample. A normal one
+  reads "Your kidney function is normal." A creatinine in umol/L is now
+  scored too, and one in any other unit, or none, is not scored (#899).
+- Lab results given as a limit, such as ">30.5" or "<3.5", are no longer
+  scored as that number. A limit gets a flag only when every value it allows
+  would get the same flag. Otherwise it is not scored, and the person is told
+  what the lab reported. A potassium of "<3.5" used to read as within the
+  typical range. The same limit written as text (">30.5 mg/dL") is read the
+  same way by the range check and the trend check (#899).
+
 - Searches on an upstream FHIR server that sends no total: the total we fill in
   now counts only records of the type searched for, not warnings or included
   records. A warning could make the Telegram bot refuse to save a blood

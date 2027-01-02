@@ -22,6 +22,7 @@ from r6.redaction import apply_redaction
 from r6 import voice as voices
 from r6.brief.engine import (
     generate_brief,
+    lab_levels,
     BriefResult,
     BriefField,
     CARE_GAPS_UNAVAILABLE,
@@ -32,6 +33,15 @@ logger = logging.getLogger(__name__)
 
 
 def _resources_for(tenant_id: str, resource_type: str) -> list[dict]:
+    return [apply_redaction(r) for r in _raw_resources_for(tenant_id,
+                                                           resource_type)]
+
+
+def _raw_resources_for(tenant_id: str, resource_type: str) -> list[dict]:
+    """The stored resources, UNREDACTED. Only for an engine that reads them
+    and lets out nothing but its own words (`lab_levels`, as
+    `_lab_trend_lines` does); everything the brief shows comes from
+    `_resources_for`."""
     rows = (
         R6Resource.query
         .filter(
@@ -55,8 +65,9 @@ def _resources_for(tenant_id: str, resource_type: str) -> list[dict]:
     # apply_redaction strips the upstream free text and then re-labels from
     # r6/terminology.py keyed by code (r6/redaction.py calls label_codings),
     # so the brief stays readable without any of it coming from the feed —
-    # the same pair r6/routes.py and r6/labs/routes.py use.
-    return [apply_redaction(r.to_fhir_json()) for r in rows]
+    # the same pair r6/routes.py and r6/labs/routes.py use. `_resources_for`
+    # applies it to every row read here.
+    return [r.to_fhir_json() for r in rows]
 
 
 def today_everywhere(now: datetime | None = None) -> str:
@@ -244,7 +255,11 @@ def register_brief_routes(blueprint, deps):
         medication_requests = with_medication_names(
             _resources_for(tenant_id, "MedicationRequest"), tenant_id)
         conditions = _resources_for(tenant_id, "Condition")
-        observations = _resources_for(tenant_id, "Observation")
+        # One read: the engine's levels from the stored records, the rows
+        # from their redacted copies. apply_redaction copies (a JSON round
+        # trip), so the raw list is left as stored.
+        raw_observations = _raw_resources_for(tenant_id, "Observation")
+        observations = [apply_redaction(o) for o in raw_observations]
         encounters = _resources_for(tenant_id, "Encounter")
 
         care_gap = _care_gap_result(tenant_id, voice)
@@ -258,6 +273,9 @@ def register_brief_routes(blueprint, deps):
             lab_trends=_lab_trend_lines(tenant_id, voice),
             voice=voice,
             today=today_everywhere(),
+            # A creatinine above 10 mg/dL and a censored string are read
+            # before redaction, as $interpret reads them (#899).
+            lab_levels=lab_levels(raw_observations),
         )
 
         resource = {
