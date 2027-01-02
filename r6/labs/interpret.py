@@ -276,7 +276,10 @@ def interpret_observation(obs, patient=None):
         unit = coded
     measured = coded if coded is not None else unit
 
-    crit_low, crit_high = entry.get("crit_low"), entry.get("crit_high")
+    if _same_unit(measured, entry["unit"]):
+        crit_low, crit_high = entry.get("crit_low"), entry.get("crit_high")
+    else:
+        crit_low = crit_high = None
 
     resource_rng = _resource_range(obs, measured)
     if resource_rng is not None:
