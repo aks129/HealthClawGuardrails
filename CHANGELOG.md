@@ -7,6 +7,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+- Intake form: every PDF now says, above the answers, that it may not include
+  everything in the patient's record, not to read a missing item as "none",
+  and to check the full chart.
 - Searches on an upstream FHIR server that sends no total: the total we fill in
   now counts only records of the type searched for, not warnings or included
   records. A warning could make the Telegram bot refuse to save a blood
