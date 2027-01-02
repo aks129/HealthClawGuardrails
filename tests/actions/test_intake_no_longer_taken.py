@@ -14,7 +14,11 @@ from r6.actions.models import ProposedAction
 from r6.models import R6Resource
 from r6.sdc.extract import extract_resources
 from r6.sdc.intake import intake_questionnaire
-from r6.sdc.pdf import MEDICINES_LEFT_OFF, NONE_MARKED_CURRENT
+from r6.sdc.pdf import (
+    MEDICINES_LEFT_OFF,
+    NONE_MARKED_CURRENT,
+    STOPPED_NO_DATE,
+)
 from r6.sdc.populate import POPULATED_ROW_SOURCE_URL, populate_questionnaire
 from r6.stepup import generate_step_up_token
 from tests.actions.test_intake_left_off_medicines import DO_NOT, _order
@@ -32,7 +36,9 @@ from tests.approval_helpers import bound_operation
 from tests.test_redaction_probes_multistep import pdf_text
 
 CURRENT = 'Current medications'
-STOPPED = 'Medications the patient says they no longer take'
+# As the PDF writes brackets.
+STOPPED = (r'Medications the patient says they no longer take '
+           r'\(please verify\)')
 NEXT = 'Allergies'
 PAGE_SAYS = ('"Not anymore" goes on the form as a medication no longer taken. '
              '"Remove" leaves it off the form.')
@@ -97,6 +103,7 @@ def test_not_anymore_is_listed_apart_and_not_as_current(review):
     stopped = _between(pdf, STOPPED, NEXT)
     assert 'isinopril' in stopped and 'etformin' not in stopped
     assert 'Dose' not in stopped
+    assert stopped.strip().endswith(STOPPED_NO_DATE)
 
 
 def test_one_the_person_stopped_is_not_called_an_order_not_to_use(review):

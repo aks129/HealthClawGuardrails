@@ -136,7 +136,8 @@ def test_populate_says_which_medicine_may_not_be_current(
                 'reference': 'Patient/test-patient-1'}}]})
     qr = r.get_json()['parameter'][0]['resource']
     [row] = [row for group in qr['item'] for row in group['item']
-             if row['linkId'] == 'medications.item']
+             if row['linkId'] in ('medications.item',
+                                  'medications-paused.item')]
     said = [ext['valueString'] for ext in row['extension']
             if ext['url'] == MEDICINE_STATUS_UNCLEAR_URL]
     assert said == ([MEDICINE_STATUS_UNCLEAR] if marked else [])

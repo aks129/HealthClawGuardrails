@@ -17,6 +17,8 @@ Sections:
     emitting one repeat per matching resource (see
     r6/sdc/populate.py:_populate_list_group and
     tests/test_populate_lists.py).
+  - medications-paused: the orders on hold (MEDICINES_ON_HOLD_URL), never
+    under current medications.
   - medications-no-longer-taken: the medicines the person answers "Not
     anymore" about on the review page. No `definition`, and $populate leaves
     the section out (ANSWERED_IN_REVIEW_URL).
@@ -51,6 +53,12 @@ INITIAL_EXPRESSION_URL = (
 #: (tests/actions/test_intake_no_longer_taken.py::test_only_the_person_can_say_it).
 ANSWERED_IN_REVIEW_URL = (
     "http://healthclaw.io/fhir/StructureDefinition/answered-in-review")
+
+#: On a repeating medicine list. "apart": orders on hold are not in it. "only":
+#: nothing else is. A list without it has them among the others, so that a
+#: form with no place of its own for them does not lose them.
+MEDICINES_ON_HOLD_URL = (
+    "http://healthclaw.io/fhir/StructureDefinition/medicines-on-hold")
 
 # NOTE: the root definitionExtract flag below only ever names ONE target
 # resource type (see r6/sdc/extract.py:_extract_by_definition) — a v1
@@ -195,6 +203,8 @@ INTAKE_QUESTIONNAIRE = {
                 {
                     "linkId": "medications.item",
                     "type": "group",
+                    "extension": [{"url": MEDICINES_ON_HOLD_URL,
+                                   "valueCode": "apart"}],
                     "text": "Medication",
                     "repeats": True,
                     "item": [
@@ -217,6 +227,30 @@ INTAKE_QUESTIONNAIRE = {
             ],
         },
         {
+            "linkId": "medications-paused",
+            "type": "group",
+            "text": "Medications on record as paused",
+            "item": [
+                {
+                    "linkId": "medications-paused.item",
+                    "type": "group",
+                    "extension": [{"url": MEDICINES_ON_HOLD_URL,
+                                   "valueCode": "only"}],
+                    "text": "Medication",
+                    "repeats": True,
+                    "item": [
+                        {
+                            "linkId": "medications-paused.item.name",
+                            "type": "string",
+                            "text": "Medication name",
+                            "definition":
+                                f"{MED_REQUEST_DEF}.medicationCodeableConcept.text",
+                        },
+                    ],
+                },
+            ],
+        },
+        {
             # The rows the person answers "Not anymore" about (#1382). They
             # carry no `definition` and no `code`, so $extract has nothing to
             # read from them (test_nothing_is_extracted_from_it).
@@ -224,7 +258,8 @@ INTAKE_QUESTIONNAIRE = {
             "type": "group",
             "extension": [{"url": ANSWERED_IN_REVIEW_URL,
                            "valueBoolean": True}],
-            "text": "Medications the patient says they no longer take",
+            "text": "Medications the patient says they no longer "
+                    "take (please verify)",
             "item": [
                 {
                     "linkId": "medications-no-longer-taken.item",

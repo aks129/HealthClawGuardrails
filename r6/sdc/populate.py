@@ -50,7 +50,7 @@ from r6.medication_standing import LISTED, PAST, PAUSED, standing, status_note
 from r6.safe_read import (as_dict, as_list, codes, codings, is_number,
                           string_field)
 from r6.sdc.expressions import build_context, evaluate
-from r6.sdc.intake import ANSWERED_IN_REVIEW_URL
+from r6.sdc.intake import ANSWERED_IN_REVIEW_URL, MEDICINES_ON_HOLD_URL
 from r6.terminology import canonical_system, is_encounter_concept
 from r6.condition_names import join_same_name
 
@@ -167,22 +167,40 @@ def _status_codes(resource, field):
 
 def _medication_request_included(resource):
     """An order on hold, or whose status is missing or unreadable, is listed
-    (r6/medication_standing.py), since leaving it off would say nothing. The
-    review asks "Still taking?" of each row; a caller of $populate is told on
+    (r6/medication_standing.py), since leaving it off would say nothing. A
+    list can put those on hold apart (MEDICINES_ON_HOLD_URL). The review asks "Still taking?" of each row; a caller of $populate is told on
     the row (MEDICINE_STATUS_UNCLEAR_URL)."""
     return standing(resource) in (LISTED, PAUSED)
+
+
+def _on_hold(item):
+    """What a list says of orders on hold: "apart", "only" or nothing."""
+    return next((ext.get("valueCode") for ext in map(
+        as_dict, as_list(item.get("extension")))
+        if ext.get("url") == MEDICINES_ON_HOLD_URL), None)
+
+
+def _takes(item, resource):
+    rule = _on_hold(item)
+    return rule not in ("apart", "only") or (
+        (standing(resource) == PAUSED) == (rule == "only"))
+
+
+def medicine_orders(content_resources, subject):
+    """[(order, name or None)] for the subject's orders, in the order given."""
+    subject_ref = _reference(subject)
+    return [(r, _medication_name(r)) for r in content_resources or []
+            if r.get("resourceType") == "MedicationRequest"
+            and _references_subject(r, "subject", subject_ref)]
 
 
 def medicines_left_off(content_resources, subject):
     """[(standing, name or None, status note)] for each of the subject's orders that is
     not a row of the medicine list, in the order given. The caller must say
     so: a list with a hole in it looks complete (#1300)."""
-    subject_ref = _reference(subject)
-    return [(standing(r), _medication_name(r), status_note(r))
-            for r in content_resources or []
-            if r.get("resourceType") == "MedicationRequest"
-            and _references_subject(r, "subject", subject_ref)
-            and not _medication_request_included(r)]
+    return [(standing(r), name, status_note(r))
+            for r, name in medicine_orders(content_resources, subject)
+            if not _medication_request_included(r)]
 
 
 def _allergy_intolerance_included(resource):
@@ -411,6 +429,7 @@ def _populate_item(item, subject, context, observations, issues,
         left_off = any(
             child.get("repeats")
             and _list_group_resource_type(child) == "MedicationRequest"
+            and _on_hold(child) != "only"
             for child in item.get("item", [])) and any(
             why != PAST for why, *_ in medicines_left_off(
                 content_resources, subject))
@@ -503,7 +522,7 @@ def _populate_list_group(item, resource_type, subject, context, observations,
         r for r in (content_resources or [])
         if r.get("resourceType") == resource_type
         and _references_subject(r, config["subject_field"], subject_ref)
-        and config["included"](r)
+        and config["included"](r) and _takes(item, r)
     ]
 
     return [_row_with_source(

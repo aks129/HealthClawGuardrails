@@ -16,7 +16,7 @@ from r6.safe_read import referenced_id, subject_reference
 #: May be listed as a current medicine.
 LISTED = "listed"
 #: On hold, and otherwise one that would be LISTED. The intake form lists it
-#: and asks the person; the visit brief leaves it off.
+#: apart from the current ones; the visit brief leaves it off.
 PAUSED = "paused"
 #: Finished, called off, made in error, or a draft.
 PAST = "past"
@@ -62,7 +62,7 @@ PAST_STATUSES = frozenset({"ended", "stopped", "completed", "cancelled",
 _REPORTERS = ("Patient", "RelatedPerson")
 
 
-def _is_reported(order):
+def is_reported(order):
     """The record marks itself as a report of a medicine, not an order."""
     if order.get("reportedBoolean") is True or order.get("reported") is True:
         return True
@@ -101,6 +101,6 @@ def standing(order):
     intent = order.get("intent")
     if intent in ("proposal", "option"):
         return ONLY_PLANNED
-    if intent == "plan" and not _is_reported(order):
+    if intent == "plan" and not is_reported(order):
         return NOT_CONFIRMED
     return PAUSED if status == "on-hold" else LISTED
