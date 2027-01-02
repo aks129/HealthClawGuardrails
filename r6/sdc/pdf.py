@@ -42,9 +42,19 @@ _BLANK = "—"  # em dash — unanswered marker
 
 #: Words where a dash would read as "none on record" (#1393). The stored
 #: answers leave the same items without an answer.
-#: For a dose and for a reaction. The form does not know whether the record
-#: holds one, so it prints this also when there is none.
+#: The form does not know whether the record holds a dose or a reaction, so
+#: it prints these also when there is none. Redaction takes the directions
+#: out. "We could not show this" read as an error to our clinician reviewer.
+DOSE_LEFT_OUT = (
+    "This form leaves out the directions for privacy. Please confirm the "
+    "dose and how often with the patient.")
 ANSWER_NOT_SHOWN = "We could not show this. Please ask the patient."
+#: Under the section of the same name.
+PAUSED_NOT_ASKED = (
+    "The record says these are on hold. The patient was not asked about "
+    "them. Please ask if they still take any.")
+STOPPED_NO_DATE = (
+    "This form does not have the date or the reason. Please ask the patient.")
 NAME_NOT_SHOWN = ("There is a medication here, but we could not show its "
                   "name. Please ask the patient.")
 ALLERGY_NAME_NOT_SHOWN = (
@@ -53,6 +63,10 @@ ALLERGY_NAME_NOT_SHOWN = (
 NONE_MARKED_CURRENT = (
     "No medication is marked as current on this form. This does not mean "
     "that the patient takes none. Please ask the patient.")
+
+#: After the rows of a section.
+_SECTION_NOTES = {"medications-paused": PAUSED_NOT_ASKED,
+                  "medications-no-longer-taken": STOPPED_NO_DATE}
 
 #: The allergen of a row coded only with an absence concept ("Recorded entry:
 #: 'no known allergy'. ..."), as r6/terminology.py writes it.
@@ -194,6 +208,9 @@ def _render_item(item, q_index, styles, level, occurrence):
             elems.append(Paragraph(_html.escape(NONE_MARKED_CURRENT),
                                    styles["Normal"]))
         elems.extend(_render_items(item.get("item") or [], q_index, styles, level + 1))
+        note = _SECTION_NOTES.get(item.get("linkId"))
+        if note:
+            elems.append(Paragraph(_html.escape(note), styles["Normal"]))
         if _left_medicines_off(item):
             elems.append(Paragraph(_html.escape(MEDICINES_LEFT_OFF),
                                    styles["Normal"]))
@@ -239,7 +256,7 @@ def _blank(item):
         if link_id.endswith(".item.name"):
             return NAME_NOT_SHOWN
         if link_id.endswith(".item.dose"):
-            return ANSWER_NOT_SHOWN
+            return DOSE_LEFT_OUT
     return _BLANK
 
 

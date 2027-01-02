@@ -108,10 +108,11 @@ Check "I have no known allergies" if that is true for you, to continue.
                      id="med-{{ loop.index0 }}-remove" value="remove">
               <label class="btn btn-outline-danger btn-sm" for="med-{{ loop.index0 }}-remove">Remove</label>
             </div>
+            {% if voice != 'sample' %}<div class="alert alert-warning mt-2 mb-0" role="alert" data-told="med-{{ loop.index0 }}" hidden>{{ med.stopped }}</div>{% endif %}
           </div>
           {% endfor %}
           {% elif record_readable %}
-          {% if not (left_off_notes or past_orders) %}<p class="text-muted mb-0">{% if voice == 'sample' %}No medications found in the sample records.{% else %}No medications found in your records.{% endif %}</p>{% endif %}
+          {% if not (left_off_notes or past_orders or paused) %}<p class="text-muted mb-0">{% if voice == 'sample' %}No medications found in the sample records.{% else %}No medications found in your records.{% endif %}</p>{% endif %}
           {% else %}
           <p class="text-muted mb-0">{% if voice == 'sample' %}We could not read the sample records, so no medications have been listed here.{% else %}We could not read your records, so no medications have been listed here.{% endif %}</p>
           {% endif %}
@@ -127,7 +128,7 @@ Check "I have no known allergies" if that is true for you, to continue.
             <div class="mt-2" data-left-off="{{ note.why }}">
               <strong>{{ note.heading }}</strong>
               <ul class="mb-2">{% for name in note.names %}<li>{{ name }}</li>{% endfor %}</ul>
-              <div class="small">{{ note.says }}</div>
+              {% if note.says %}<div class="small">{{ note.says }}</div>{% endif %}
             </div>
             {% endfor %}
             {% if past_orders %}
@@ -137,6 +138,34 @@ Check "I have no known allergies" if that is true for you, to continue.
           {% endif %}
         </div>
       </div>
+
+      {# On hold: never with the current ones, and on the form as paused. #}
+      {% if paused %}
+      <div class="card mb-4" id="meds-paused">
+        <div class="card-header">Paused medicines</div>
+        <div class="card-body">
+          <p class="text-muted small">These go on the form as paused. &#34;Remove&#34; leaves one off the form.</p>
+          {% for med in paused %}
+          <div class="border rounded p-3 mb-2 d-flex flex-wrap justify-content-between align-items-center">
+            <div class="me-3">
+              <div class="fw-bold">{{ med.name }}</div>
+              <div>{{ med.says }}</div>
+              <div class="text-muted small">{% if voice == 'sample' %}from the sample records{% else %}from your records{% endif %}</div>
+            </div>
+            <div class="btn-group" role="group" aria-label="{{ med.name }} on the form?">
+              <input type="radio" class="btn-check" name="paused-{{ loop.index0 }}"
+                     id="paused-{{ loop.index0 }}-keep" value="keep" checked>
+              <label class="btn btn-outline-success btn-sm" for="paused-{{ loop.index0 }}-keep">Keep</label>
+
+              <input type="radio" class="btn-check" name="paused-{{ loop.index0 }}"
+                     id="paused-{{ loop.index0 }}-remove" value="remove">
+              <label class="btn btn-outline-danger btn-sm" for="paused-{{ loop.index0 }}-remove">Remove</label>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
 
       <!-- Allergies: confirm each, and the explicit NKA attestation -->
       <div class="card mb-4 border-warning">
@@ -299,6 +328,10 @@ Check "I have no known allergies" if that is true for you, to continue.
       return el ? el.value : null;
     }
     function evaluate() {
+      // What to do about a medicine, as soon as they say they stopped it.
+      form.querySelectorAll('[data-told]').forEach(function (el) {
+        el.hidden = selected(el.getAttribute('data-told')) !== 'no';
+      });
       var allMeds = medRows().every(function (n) { return selected(n) !== null; });
       var allAllergies = allergyRows().every(function (n) { return selected(n) !== null; });
       var confirmedAllergy = allergyRows().some(function (n) { return selected(n) === 'confirm' && !absenceEntry(n); });

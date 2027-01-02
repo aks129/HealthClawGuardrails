@@ -63,13 +63,16 @@ from r6.audit import add_audit_event, record_audit_event
 from r6.internal_auth import internal_secret_presented
 from r6.actions.vocabulary import MEDICINE_UNNAMED
 from r6.medication_names import with_medication_names
-from r6.medication_standing import PAST, WORDS
+from r6.medication_standing import (NOT_TO_USE, ON_HOLD, PAST, PAUSED,
+                                    UNREADABLE, WORDS, standing)
+from r6.medicine_words import (ASK_ABOUT, STOPPED, not_to_take, paused,
+                               told_us)
 from r6.models import R6Resource
 from r6.redaction import apply_redaction
 from r6.safe_read import as_dict, patient_named
 from r6.sdc.intake import intake_questionnaire
 from r6.sdc.populate import (MEDICINES_LEFT_OFF_URL, POPULATED_ROW_SOURCE_URL,
-                             medicines_left_off, one_row_per_condition,
+                             medicine_orders, medicines_left_off, one_row_per_condition,
                              populate_questionnaire)
 from r6.terminology import ABSENCE_CONCEPTS, absence_text, is_absence_coding
 from r6 import voice as voices
@@ -579,6 +582,7 @@ DEMOGRAPHIC_LABELS = {
 #: The leaves a medication, allergy or condition row may carry.
 ROW_LEAVES = {
     'medications.item': ('medications.item.name', 'medications.item.dose'),
+    'medications-paused.item': ('medications-paused.item.name',),
     'allergies.item': ('allergies.item.allergen', 'allergies.item.reaction'),
     'conditions.item': ('conditions.item.name',),
 }
@@ -649,7 +653,11 @@ def _is_absence_entry(row, absence_refs):
 def _left_off_view(resources, patient, sample):
     """What the page says of the orders that are not on the form (#1300): a
     note per standing, with each name once (and what its status leaves in
-    doubt), and how many records when there are several; and whether any order is past, which names no medicine."""
+    doubt), and how many records when there are several; and whether any order is past, which names no medicine.
+
+    For an order not to use a medicine the names are whole sentences, one a
+    medicine (r6/medicine_words.py). The sample voice tells the reader to do
+    nothing, so there they stay names."""
     names = {}
     for why, name, note in medicines_left_off(resources, patient):
         counts = names.setdefault(why, {})
@@ -660,8 +668,33 @@ def _left_off_view(resources, patient, sample):
               'names': [name + (' (%d records)' % n if n > 1 else '')
                         + (': ' + note if note else '')
                         for (name, note), n in names[why].items()]}
-             for why, (heading, says, tell) in WORDS.items() if why in names]
+             for why, (heading, says, tell) in WORDS.items() if why in names
+             and (sample or why not in (NOT_TO_USE, UNREADABLE))]
+    if sample:
+        for note in notes:
+            if note['why'] == NOT_TO_USE:
+                note['heading'] = STOPPED
+                note['says'] = 'The record says not to take this.'
+    else:
+        said = not_to_take(medicine_orders(resources, patient))
+        notes = [{'why': why, 'heading': heading, 'says': '',
+                  'names': [m for h, _, m in said if h == heading]}
+                 for why, heading in (('ask', ASK_ABOUT),
+                                      ('not-to-take', STOPPED))
+                 if any(h == heading for h, *_ in said)] + notes
     return {'left_off_notes': notes, 'past_orders': PAST in names}
+
+
+def _paused_view(draft_qr, resources, patient, sample):
+    """(name, sentence) for each row of the paused section, in its order."""
+    orders = medicine_orders(resources, patient)
+    held = [pair for pair in orders if standing(pair[0]) == PAUSED]
+    return [{'name': name or MEDICINE_UNNAMED,
+             'says': ON_HOLD if sample else paused((order, name), orders)}
+            for _row, (order, name) in zip(
+                _section_repeats(draft_qr, 'medications-paused',
+                                 'medications-paused.item'),
+                held, strict=True)]
 
 
 def _view_rows(draft_qr, absence_refs=frozenset()):
@@ -673,6 +706,7 @@ def _view_rows(draft_qr, absence_refs=frozenset()):
             'name': (_leaf_value(row, 'medications.item.name')
                      or MEDICINE_UNNAMED),
             'dose': _leaf_value(row, 'medications.item.dose'),
+            'stopped': told_us(_leaf_value(row, 'medications.item.name')),
         })
     allergies = []
     for row in _section_repeats(draft_qr, 'allergies', 'allergies.item'):
@@ -757,6 +791,8 @@ def review_form(action_id):
             template, context = 'action_review.html', dict(
                 action_id=action_id, demographics=demographics,
                 meds=meds, allergies=allergies, conditions=conditions,
+                paused=_paused_view(draft_qr, content.resources, patient,
+                                    voice == voices.SAMPLE),
                 record_readable=content.resolved, record_reason=content.reason,
                 **_left_off_view(content.resources, patient,
                                  voice == voices.SAMPLE))
@@ -857,6 +893,8 @@ def review_submit(action_id):
         return _error(422, '%s %s' % (WHOSE_FORM_UNCLEAR,
                                       WHOSE_FORM_NEXT_STEP))
     med_rows = _section_repeats(draft_qr, 'medications', 'medications.item')
+    paused_rows = _section_repeats(draft_qr, 'medications-paused',
+                                   'medications-paused.item')
     allergy_rows = _section_repeats(draft_qr, 'allergies', 'allergies.item')
     condition_rows = _section_repeats(draft_qr, 'conditions',
                                       'conditions.item')
@@ -917,11 +955,16 @@ def review_submit(action_id):
     condition_decisions = [
         submitted.get('condition-%d' % i, 'confirm').strip().lower()
         for i in range(len(condition_rows))]
+    # Nor is a paused medicine: shown, and on the form unless removed.
+    kept_paused = [
+        row for i, row in enumerate(paused_rows)
+        if submitted.get('paused-%d' % i, '').strip().lower() != 'remove']
 
     # (5) Build the reviewed QuestionnaireResponse from the human's decisions.
     reviewed_qr = _build_reviewed_qr(
         draft_qr, patient, med_rows, med_decisions, allergy_rows,
-        allergy_decisions, nka_affirmed, condition_rows, condition_decisions)
+        allergy_decisions, nka_affirmed, condition_rows, condition_decisions,
+        kept_paused)
 
     qr_row = R6Resource(resource_type='QuestionnaireResponse',
                         resource_json=json.dumps(reviewed_qr),
@@ -1034,11 +1077,11 @@ def _reviewed(response):
 
 def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
                        allergy_rows, allergy_decisions, nka_affirmed,
-                       condition_rows, condition_decisions):
+                       condition_rows, condition_decisions, kept_paused=()):
     """Assemble the completed QuestionnaireResponse: the shown demographics,
     only kept allergies/conditions included, and the NKA boolean set ONLY
     from the explicit attestation. A medicine answered "yes" is under
-    `medications`, "no" under `medications-no-longer-taken`, and "remove" is
+    `medications`, one on hold under `medications-paused`, "no" under `medications-no-longer-taken`, and "remove" is
     left out.
 
     Built item by item from fixed ids (#1170), never by copying a draft
@@ -1071,6 +1114,10 @@ def _build_reviewed_qr(draft_qr, patient, med_rows, med_decisions,
                 if ext.get('url') == MEDICINES_LEFT_OFF_URL]
     if left_off:
         meds_group['extension'] = left_off
+
+    if kept_paused:
+        items.append({'linkId': 'medications-paused',
+                      'item': [_fixed_row(row) for row in kept_paused]})
 
     # Not under "Current medications", and not left out (#1382). Held by
     # tests/actions/test_intake_no_longer_taken.py::

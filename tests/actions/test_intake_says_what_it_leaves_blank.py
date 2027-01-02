@@ -17,6 +17,7 @@ from r6.models import R6Resource
 from r6.sdc.pdf import (
     ALLERGY_NAME_NOT_SHOWN,
     ANSWER_NOT_SHOWN,
+    DOSE_LEFT_OUT,
     MEDICINES_LEFT_OFF,
     NAME_NOT_SHOWN,
     NONE_MARKED_CURRENT,
@@ -105,7 +106,7 @@ def test_a_dose_we_do_not_show_is_said_in_words(deliver):
     assert [leaf['linkId'] for leaf in row['item'] if 'answer' in leaf] == [
         'medications.item.name']
     assert section == ('Medication Medication name: Metformin 500 mg '
-                       'Dose: ' + ANSWER_NOT_SHOWN)
+                       'Dose: ' + DOSE_LEFT_OUT)
 
 
 def test_a_medicine_we_cannot_name_is_said_in_words(deliver):
@@ -114,7 +115,7 @@ def test_a_medicine_we_cannot_name_is_said_in_words(deliver):
     assert "we can't show its name" in html.replace('&#39;', "'")
     assert 'answer' not in json.dumps(group)
     assert section == ('Medication Medication name: %s Dose: %s' % (
-        NAME_NOT_SHOWN, ANSWER_NOT_SHOWN))
+        NAME_NOT_SHOWN, DOSE_LEFT_OUT))
 
 
 @pytest.mark.parametrize('reaction', [
@@ -203,13 +204,13 @@ def test_an_answer_that_is_there_is_printed():
     for answer in ('Metformin', '500 mg', 'Peanut', 'Eruption'):
         assert answer in text
     for words in (ANSWER_NOT_SHOWN, NAME_NOT_SHOWN, NONE_MARKED_CURRENT,
-                  ALLERGY_NAME_NOT_SHOWN):
+                  ALLERGY_NAME_NOT_SHOWN, DOSE_LEFT_OUT):
         assert words not in text
 
 
 @pytest.mark.parametrize('link_id,words', [
     ('medications.item.name', NAME_NOT_SHOWN),
-    ('medications.item.dose', ANSWER_NOT_SHOWN),
+    ('medications.item.dose', DOSE_LEFT_OUT),
     ('medications-other.item.name', NAME_NOT_SHOWN),
     ('medications-no-longer-taken.item.name', NAME_NOT_SHOWN),
     ('allergies.item.allergen', ALLERGY_NAME_NOT_SHOWN),

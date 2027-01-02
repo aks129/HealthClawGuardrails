@@ -45,16 +45,14 @@ NONE_FOUND = 'No medications found in your records.'
 DO_NOT = {'doNotPerform': True}
 PROPOSAL = {'intent': 'proposal'}
 PLAN = {'intent': 'plan'}
-ALSO_LISTED = (' If this medicine is also listed on this page as one to take, '
-               "your records don't agree. Ask a pharmacist or doctor before "
-               'you take it or stop it.')
 #: fields of the order -> (data-left-off, heading, a phrase of its sentence)
 LEFT_OFF = [
-    (DO_NOT, 'not-to-use', 'Order not to use', 'not to use this.' + ALSO_LISTED),
-    (dict(PLAN, reportedBoolean=True, **DO_NOT), 'not-to-use',
-     'Order not to use', 'not to use this.' + ALSO_LISTED),
-    ({'doNotPerform': 'yes'}, 'unreadable', "We can't tell",
-     "We couldn't read whether this is an order to use the medicine"),
+    (DO_NOT, 'not-to-take', 'Stopped medicines',
+     'Your clinic wrote that you should not take lisinopril 10 mg.'),
+    (dict(PLAN, reportedBoolean=True, **DO_NOT), 'ask',
+     'Medicines to ask about', 'not clear about lisinopril 10 mg.'),
+    ({'doNotPerform': 'yes'}, 'ask', 'Medicines to ask about',
+     'not clear about lisinopril 10 mg.'),
     (PROPOSAL, 'only-planned', 'Only planned', 'suggested, not prescribed'),
     ({'intent': 'option'}, 'only-planned', 'Only planned',
      'suggested, not prescribed'),
@@ -122,20 +120,19 @@ def test_a_plan_with_no_mark_is_not_called_only_planned(page):
     (['stopped'], MAY_HAVE_ENDED)], ids=repr)
 def test_a_note_says_when_the_order_may_not_apply_now(page, status, note):
     """MUTATION: leave the status out of the note -> red."""
-    _, html = page(_order(rid='a', **DO_NOT),
-                   _order(rid='b', status=status, **DO_NOT))
-    said = _notes(html)['not-to-use']
+    _, html = page(_order(rid='a', **PROPOSAL),
+                   _order(rid='b', status=status, **PROPOSAL))
+    said = _notes(html)['only-planned']
     assert said.count(note) == 1 and said.count('isinopril') == 2
 
 
 @pytest.mark.parametrize('fields', [
     dict(PLAN, reportedBoolean=True), {'status': None}, {'status': 'unknown'},
-    {'status': ['active']}, {'status': 'on-hold'}, {'intent': None}, {'intent': 'nonsense'}],
+    {'status': ['active']}, {'intent': None}, {'intent': 'nonsense'}],
     ids=repr)
 def test_one_that_may_be_current_is_asked_about(page, fields):
     """An order with no status was left off in silence (#1300).
-    MUTATION: leave off a status we do not recognise -> red.
-    MUTATION: leave off an order on hold -> red."""
+    MUTATION: leave off a status we do not recognise -> red."""
     _, html = page(_order(**fields))
     assert len(_asked(html)) == 1
     assert _notes(html) == {} and 'id="meds-left-off"' not in html
@@ -154,17 +151,17 @@ def test_a_past_order_is_not_listed_and_the_page_says_so(page, status, extra):
     assert 'isinopril' not in html
 
 
-@pytest.mark.parametrize('status', ['active', 'on-hold', None])
+@pytest.mark.parametrize('status', ['active', None])
 def test_a_medicine_listed_and_not_to_be_used_shows_in_both_places(
         page, status):
     """Which of the two is right is not ours to say.
     MUTATION: leave either one out -> red.
-    MUTATION: drop the sentence on records that don't agree -> red."""
+    MUTATION: say only that the clinic wrote not to take it -> red."""
     _, html = page(_order(rid='a', status=status), _order(rid='b', **DO_NOT))
     [asked] = _asked(html)
-    note = _notes(html)['not-to-use']
-    assert 'isinopril' in asked and 'isinopril' in note
-    assert ALSO_LISTED in note and html.count("records don't agree") == 1
+    assert 'isinopril' in asked
+    assert 'Your records say NOT to take lisinopril 10 mg.' in (
+        _notes(html)['ask'])
 
 
 def test_none_found_is_said_when_there_are_no_orders(page):
@@ -175,16 +172,16 @@ def test_none_found_is_said_when_there_are_no_orders(page):
 def test_none_found_is_not_said_beside_an_order_not_to_use(page):
     """MUTATION: say it beside a left-off order -> red."""
     _, html = page(_order(**DO_NOT))
-    assert NONE_FOUND not in html and 'not-to-use' in _notes(html)
+    assert NONE_FOUND not in html and 'not-to-take' in _notes(html)
 
 
 def test_an_unknown_code_is_not_named_from_the_source(page):
     """Two such orders are one line that says how many.
     MUTATION: drop the count -> red."""
-    _, html = page(_order(code='999999999', rid='a', **DO_NOT),
-                   _order(code='999999999', rid='b', **DO_NOT))
+    _, html = page(_order(code='999999999', rid='a', **PROPOSAL),
+                   _order(code='999999999', rid='b', **PROPOSAL))
     assert "A medicine we can't name (2 records)" in \
-        _notes(html)['not-to-use']
+        _notes(html)['only-planned']
 
 
 def test_the_sample_notes_ask_nothing_of_the_reader(
