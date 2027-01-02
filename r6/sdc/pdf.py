@@ -59,6 +59,12 @@ NONE_MARKED_CURRENT = (
 _ABSENCE_ENTRIES = frozenset(
     absence_text(system, code) for system, code in ABSENCE_CONCEPTS)
 
+#: Above the answers on every form, complete or not. It says nothing about
+#: this patient, so it cannot hint at what a form leaves out.
+MAY_BE_INCOMPLETE = (
+    "This form may not include everything in the patient's record. Do not "
+    "read a missing item as \"none\". Please check the full chart.")
+
 
 def render_questionnaire_response_pdf(questionnaire_response, questionnaire=None, *,
                                        reviewed_on=None, subject_label=None):
@@ -84,6 +90,8 @@ def render_questionnaire_response_pdf(questionnaire_response, questionnaire=None
     elems = [
         Paragraph(_html.escape(_title(questionnaire, subject_label)), styles["Title"]),
         Spacer(1, 0.2 * inch),
+        Paragraph(_html.escape(MAY_BE_INCOMPLETE), styles["Normal"]),
+        Spacer(1, 0.15 * inch),
     ]
     elems.extend(_render_items(questionnaire_response.get("item") or [],
                                 q_index, styles, level=0))
